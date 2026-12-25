@@ -7,7 +7,7 @@ A machine that the Mac app adds over SSH needs a runner binary for its OS and CP
 ## What it does
 
 1. `scripts/build-runner.ts` takes `--target` more than once, and `--sums` writes `SHA256SUMS` in the out folder, in the format of `sha256sum`: the hash, two spaces, and the file name.
-2. The Release workflow builds `agents-runner-linux-x64` and `agents-runner-linux-arm64` from the tag, with `--sums`, and the one `gh release create` call takes the `.tgz` file, the two binaries and `SHA256SUMS`. A rerun of a release that exists builds no binary.
+2. The Release workflow builds `tiller-runner-linux-x64` and `tiller-runner-linux-arm64` from the tag, with `--sums`, and the one `gh release create` call takes the `.tgz` file, the two binaries and `SHA256SUMS`. A rerun of a release that exists builds no binary.
 3. The `runner-linux` job of CI builds both Linux targets with `--sums` and runs `sha256sum --strict -c SHA256SUMS`. The Release workflow runs only on a tag, so this job is the run that reaches the build on each pull request.
 
 ## Not in this issue

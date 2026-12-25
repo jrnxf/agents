@@ -8,7 +8,7 @@ Severity: medium. These drivers get no `files` folder, so the swap of issue 20 d
 
 ## What
 
-1. **A Codex thread with no place folder.** It runs in the home folder (`place.folder ?? homedir()` in `runner/main.ts`). The driver starts Codex with `sandbox: "workspace-write"`, which lets the agent write in its working folder. The data folder `~/Library/Application Support/agents` is under it. A place folder that is the home folder, or any folder above the data folder, gives the same write.
+1. **A Codex thread with no place folder.** It runs in the home folder (`place.folder ?? homedir()` in `runner/main.ts`). The driver starts Codex with `sandbox: "workspace-write"`, which lets the agent write in its working folder. The data folder `~/Library/Application Support/tiller` is under it. A place folder that is the home folder, or any folder above the data folder, gives the same write.
 2. **An ACP thread with no place folder.** The same `cwd` (`runner/drivers/acp/agents.ts`). What the agent can write then depends on the agent and its own sandbox.
 3. Pick a fix for each driver. For Codex, check first whether a permission profile of the Codex version that the runner uses can deny a subpath of a writable root (`"none"`), as Codex already keeps `.git`, `.codex` and `.agents` read-only inside writable roots. Else give such a thread a working folder of its own outside the data folder, or refuse the thread.
 

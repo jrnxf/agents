@@ -22,7 +22,7 @@ afterAll(() => {
 })
 
 function setup(home: string, env: Record<string, string> = {}) {
-  const bundled = join(home, "download", "agents-runner")
+  const bundled = join(home, "download", "tiller-runner")
   mkdirSync(join(home, "download"), { recursive: true })
   writeFileSync(bundled, "#!/bin/sh\n")
   const calls: string[] = []
@@ -65,11 +65,11 @@ test("a home folder with a space or a % starts the runner, and the unit holds on
   const text = readFileSync(unit.unitPath, "utf8")
   const base = `${join(home, "..")}/the owner %%h`
   expect(text).toContain(
-    `ExecStart="${base}/.local/share/agents/runner/bin/agents-runner"\n`,
+    `ExecStart="${base}/.local/share/tiller/runner/bin/tiller-runner"\n`,
   )
   expect(text.match(/^Environment=.*$/gm)).toEqual([
-    `Environment="AGENTS_RUNNER_DATA=${base}/.local/share/agents/runner"`,
-    `Environment="AGENTS_RUNNER_LOGS=${base}/.local/state/agents/logs"`,
+    `Environment="AGENTS_RUNNER_DATA=${base}/.local/share/tiller/runner"`,
+    `Environment="AGENTS_RUNNER_LOGS=${base}/.local/state/tiller/logs"`,
   ])
 })
 
@@ -96,7 +96,7 @@ test("status and a second install from a shell with another XDG_DATA_HOME use th
   await setup(home, { XDG_DATA_HOME: join(home, "data") }).unit.install()
   const { unit } = setup(home)
 
-  const data = join(home, "data", "agents", "runner")
+  const data = join(home, "data", "tiller", "runner")
   expect((await unit.status()).socket).toBe(join(data, "runner.sock"))
   await unit.install()
   expect(readFileSync(unit.unitPath, "utf8")).toContain(
