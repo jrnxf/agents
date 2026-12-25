@@ -324,14 +324,17 @@ async function settle(h: Harness) {
 }
 
 /**
- * Makes each later write of a receipt fail. The store holds its file locked,
- * so the trigger goes in while the core is stopped.
+ * Makes each later write of a receipt fail, except a receipt of a `spare`
+ * command. The store holds its file locked, so the trigger goes in while the
+ * core is stopped.
  */
-async function breakReceipts(h: Harness) {
+async function breakReceipts(h: Harness, spare?: Command["type"]) {
   await h.runner.stop()
   const side = new Database(join(h.folder, STORE_FILE))
+  const when =
+    spare === undefined ? "" : `WHEN NEW.body NOT LIKE '%"type":"${spare}"%' `
   side.exec(
-    "CREATE TRIGGER crash BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT, 'crash'); END",
+    `CREATE TRIGGER crash BEFORE INSERT ON receipts ${when}BEGIN SELECT RAISE(ABORT, 'crash'); END`,
   )
   side.close()
 }
@@ -1308,7 +1311,7 @@ describe("the thread host", () => {
   // Support` as on the Mac.
   test("the agent's change of its copy leaves the stored file", async () => {
     const h = harness()
-    h.folder = join(h.folder, "Application Support", "agents")
+    h.folder = join(h.folder, "Application Support", "tiller")
     const sdk = fakeQuery([{ messages: load("attachments") }])
     h.make = ({ sink, settings, files }) =>
       makeClaudeDriver({
@@ -2034,6 +2037,83 @@ describe("the runner core", () => {
     )
     list.stop()
     expect(list.seen).toEqual(["running", "failed, needs you"])
+  })
+
+  // Bug: a window that shows the thread when a step fails keeps the stream
+  // of the stopped host. It gets no frame of the resumed turn, so it shows
+  // "running" with a Stop button until the owner opens another thread, and
+  // it never learns of a delete. Stop must hide as soon as the step fails.
+  test("a stream that is open when a step fails shows the resumed turn and the delete", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await breakReceipts(h, "thread.delete")
+    let resumes = 0
+    h.wrap = (fake) => beforeResume(fake, () => (resumes += 1))
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const follow = runner.follow(h.thread, null)
+    if (follow === null) throw new Error("The core holds no such thread.")
+    let starts = 0
+    let live = false
+    let gone = false
+    // The states that the stream shows, each change one time.
+    const seen: string[] = []
+    let crashed = false
+    let lastStop: boolean | null = null
+    let afterStart = false
+    // Stop in the first state after the resumed turn starts.
+    const stopAfterStart: boolean[] = []
+    const read = (async () => {
+      for await (const frame of follow.frames) {
+        if (frame.type === "live") live = true
+        if (frame.type === "gone") gone = true
+        if (frame.type === "state") lastStop = frame.state.can.cancel
+        if (frame.type === "state" && afterStart) {
+          stopAfterStart.push(frame.state.can.cancel)
+          afterStart = false
+        }
+        if (frame.type === "state" && seen.at(-1) !== frame.state.state) {
+          seen.push(frame.state.state)
+        }
+        if (frame.type === "entry" && frame.entry.event.type === "run.start") {
+          starts += 1
+          if (crashed && stopAfterStart.length === 0) afterStart = true
+        }
+      }
+    })()
+    try {
+      await waitFor(() => live, "the stream reads the log")
+      const before = starts
+      crashed = true
+      await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+      await Promise.resolve()
+      expect<boolean | null>(lastStop).toBe(false)
+      await waitFor(
+        () => resumes === 2,
+        "the thread starts again from the store",
+      )
+      await driver(h).held()
+      driver(h).release()
+      await waitFor(
+        () => starts === before + 1 && seen.at(-1) === "idle",
+        "the stream shows the resumed turn end",
+      )
+      // The hold keeps the turn running: the stream never shows it idle.
+      expect(seen).toEqual(["running", "idle"])
+      // The hold lasts until the restart rule settles: still no Stop.
+      expect(stopAfterStart).toEqual([false])
+      const receipt = await runner.command({
+        id: crypto.randomUUID(),
+        thread: h.thread,
+        type: "thread.delete",
+      })
+      expect(receipt.state).toBe("accepted")
+      await waitFor(() => gone, "the stream ends with gone")
+    } finally {
+      follow.close()
+      await read
+    }
   })
 
   test("a failed commit during a resume spawn runs two agents on one session", async () => {

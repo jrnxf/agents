@@ -30,7 +30,7 @@ import { makeRepositories, type Repositories } from "../repositories/list"
 import { realFolder } from "../repositories/path"
 import { threadFolders, writerOf } from "../repositories/thread-folders"
 import { openStore, type Store, type StoredSettings } from "../store/store"
-import { follow, type Follow } from "../thread/follow"
+import { follow, type Follow, type FollowSource } from "../thread/follow"
 import {
   HostStopped,
   PAUSED_REASON,
@@ -527,6 +527,11 @@ export function startRunner(options: RunnerOptions): Runner {
   let stopping: Promise<void> | null = null
   /** The count of open streams of each thread: a window shows it. */
   const shown = new Map<string, number>()
+  /**
+   * The open streams of each thread. When a failed step opens the thread
+   * again, each one goes on from the new host.
+   */
+  const followers = new Map<string, Set<FollowSource>>()
   let watch: Watch | null = null
 
   /**
@@ -645,12 +650,14 @@ export function startRunner(options: RunnerOptions): Runner {
         `The thread ${thread} did not open again within ${reopenHoldMs}ms of its failed step, so it shows failed.`,
       )
       show(thread)
+      restate(thread)
     }, reopenHoldMs)
     held.set(thread, {
       state: before.state,
       turn: before.turn ?? null,
       timer,
     })
+    restate(thread)
   }
 
   /** Ends the hold of a thread: the list shows its host as it is. */
@@ -659,6 +666,23 @@ export function startRunner(options: RunnerOptions): Runner {
     if (kept === undefined) return
     clearTimeout(kept.timer)
     held.delete(thread)
+    restate(thread)
+  }
+
+  /**
+   * The state of a thread as the core shows it. The thread opens again, so
+   * no host can stop its turn until the restart rule settles: Stop waits
+   * for it.
+   */
+  function viewOf(thread: string, state: ThreadState): ThreadState {
+    const kept = held.get(thread)
+    if (kept === undefined) return state
+    return { ...state, state: kept.state, can: { ...state.can, cancel: false } }
+  }
+
+  /** Sends each open stream of a thread its state, as a hold starts or ends. */
+  function restate(thread: string) {
+    for (const source of followers.get(thread) ?? []) source.restate()
   }
 
   /** Puts the summary of a thread in the list, or takes it out. */
@@ -752,6 +776,8 @@ export function startRunner(options: RunnerOptions): Runner {
         void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) {
+            // No host opens to tell its streams, so they end here.
+            for (const source of followers.get(thread) ?? []) source.gone()
             unhold(thread)
             show(thread)
             return
@@ -782,6 +808,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const stoppedAt = performance.now()
     const host = makeHost(thread)
     hosts.set(thread, host)
+    for (const source of followers.get(thread) ?? []) source.rebind(host)
     show(thread)
     const place = store.threads().find((row) => row.id === thread)?.place ?? {}
     // The rule is the first job of the lane: a command waits behind it.
@@ -1115,33 +1142,35 @@ export function startRunner(options: RunnerOptions): Runner {
     state: (thread) => {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const kept = held.get(thread)
-      if (kept === undefined) return host.closed ? null : host.state()
-      // The thread opens again, so no host can stop its turn until the
-      // restart rule settles: Stop waits for it.
-      const state = host.state()
-      return {
-        ...state,
-        state: kept.state,
-        can: { ...state.can, cancel: false },
-      }
+      if (!held.has(thread)) return host.closed ? null : host.state()
+      return viewOf(thread, host.state())
     },
     follow(thread, cursor, tail) {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const source = follow({ store, host, cursor, tail: tail ?? null })
+      const source = follow({
+        store,
+        host,
+        cursor,
+        tail: tail ?? null,
+        view: (state) => viewOf(thread, state),
+      })
       if (source === null) return null
       // While a window shows the thread, the watch reads at its fast pace.
       shown.set(thread, (shown.get(thread) ?? 0) + 1)
-      let open = true
+      const open = followers.get(thread) ?? new Set()
+      open.add(source)
+      followers.set(thread, open)
       return {
         frames: source.frames,
         close() {
-          if (open) {
-            open = false
+          if (open.delete(source)) {
             const left = (shown.get(thread) ?? 1) - 1
             if (left > 0) shown.set(thread, left)
             else shown.delete(thread)
+            if (open.size === 0 && followers.get(thread) === open) {
+              followers.delete(thread)
+            }
           }
           source.close()
         },

@@ -2,7 +2,7 @@
 
 Status: built in PR 480.
 
-The `agents://` scheme is temporary. Opening a link with the app closed still needs a check.
+The scheme is `tiller://`. Opening a link with the app closed still needs a check.
 
 Wave 6. Spec: [the desktop shell](../spec.md), section 5.19.
 

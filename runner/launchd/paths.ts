@@ -33,7 +33,7 @@ export function defaultDataFolder(
   if (platform !== "linux") return join(home, ...RUNNER_DATA_FOLDER)
   return join(
     xdgFolder(env, "XDG_DATA_HOME", home, ".local", "share"),
-    "agents",
+    "tiller",
     "runner",
   )
 }
@@ -44,10 +44,10 @@ export function defaultLogFolder(
   platform: NodeJS.Platform = process.platform,
   env: Env = process.env,
 ): string {
-  if (platform !== "linux") return join(home, "Library", "Logs", "agents")
+  if (platform !== "linux") return join(home, "Library", "Logs", "tiller")
   return join(
     xdgFolder(env, "XDG_STATE_HOME", home, ".local", "state"),
-    "agents",
+    "tiller",
     "logs",
   )
 }
@@ -61,7 +61,10 @@ export function defaultAgentsFolder(home = homedir()): string {
 export const SOCKET_FILE = RUNNER_SOCKET_FILE
 
 /** The installed binary in its folder (issue 07, pick 2). */
-export const BINARY_FILE = "agents-runner"
+export const BINARY_FILE = "tiller-runner"
+
+/** The binary of the old name, which `install` removes (the tiller identifiers spec). */
+export const OLD_BINARY_FILE = "agents-runner"
 
 /**
  * The marker of an update that still has to restart the runner (issue 07,

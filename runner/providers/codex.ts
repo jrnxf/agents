@@ -88,7 +88,7 @@ export async function checkCodex(
   const { userAgent } = await rpc.read(
     "initialize",
     {
-      clientInfo: { name: "agents", title: "Agents", version: "1" },
+      clientInfo: { name: "tiller", title: "tiller", version: "1" },
       capabilities: null,
     },
     initialize,

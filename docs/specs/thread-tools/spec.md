@@ -49,7 +49,7 @@ The spec is a success when all of these are true:
 | "Merge #n" and "Merge when green" are buttons with `disabled` set | `web/src/components/thread/thread-panel.tsx` |
 | The panel lists child threads from the joined list of summaries, by `parent`. A row of the sidebar shows a child count with a fork icon, from `childCounts` | `chat/client/thread-panel.ts` (`childThreadsOf`), `chat/client/threads/join.ts` line 99, `web/src/components/thin-sidebar.tsx` lines 326 to 329 |
 | The fold of a turn says "· 1 child thread" from "the tool call of the turn that started the child". That is a gap of this spec | [Thread screens](../thread-screens/spec.md) section 5.14 |
-| A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME`, a placeholder until the task of the final name | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
+| A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME` (`tiller`) | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
 | The settings of the runner live on the runner, behind its settings path (section 5.11). A row whose field the runner leaves out reads "Needs a newer runner" | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
 
 ### 2.2 The Agent SDK
@@ -334,7 +334,7 @@ The new commands `pr.merge`, `pr.ready` and `pr.fix` hold the thread, the reposi
 
 ### 5.10 References to other threads
 
-**The form.** A reference is the link of a thread in the text of a message, as a Markdown link with the title as its label: `[Fix the login bug](<scheme>://threads/<thread id>)`. The scheme is `LINK_SCHEME` of the desktop shell, until the task of the final name.
+**The form.** A reference is the link of a thread in the text of a message, as a Markdown link with the title as its label: `[Fix the login bug](<scheme>://threads/<thread id>)`. The scheme is `LINK_SCHEME` of the desktop shell (`tiller`).
 
 - The composer gets a mention picker: `@` opens a list of threads by title, from the joined list of the desktop shell. A pick puts the link in the text. The composer and the message show it as a chip with the title. The list shows the files of the thread's folder after the threads (thread screens spec 5.17). A file goes into the text as its path, not as a chip.
 - A link that the owner pastes becomes a chip too, as T3 Code does (section 2.4).
