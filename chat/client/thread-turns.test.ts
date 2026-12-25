@@ -840,6 +840,42 @@ describe("threadTurns", () => {
     ])
   })
 
+  test("a stop line ends the turn by the log alone, and a cancelled merge does not", () => {
+    const merge = {
+      turn: "a",
+      at: 2 * s,
+      body: { type: "pr.merge.cancelled", number: 214 },
+    }
+    const ran = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      merge,
+      { turn: "a", at: 6 * s, body: result("success") },
+    ])
+    expect(threadTurns({ log: ran, now: 7 * s, clock })[0]?.lineEnds).toBe(
+      false,
+    )
+    const stopped = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      merge,
+      {
+        turn: "a",
+        at: 5 * s,
+        body: {
+          type: "run.cancel",
+          from: "running",
+          step: null,
+          cause: "stop",
+        },
+      },
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: stopped, now: 7 * s, clock })[0]?.lineEnds).toBe(
+      true,
+    )
+  })
+
   test("the limit line names the window and the reset time in seconds", () => {
     // 2026-12-20 18:00 UTC, in Unix seconds as the event holds it.
     const resetsAt = Date.UTC(2026, 11, 20, 18, 0) / 1000
