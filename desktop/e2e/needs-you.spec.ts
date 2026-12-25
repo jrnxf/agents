@@ -124,7 +124,10 @@ test("5 tail streams follow the rows in view, and a failed thread gets none", as
   await expect.poll(tails).toEqual(sorted(waiting.slice(0, 5).map((t) => t.id)))
 
   // A scroll to the oldest row opens its stream and closes one out of view.
-  await row(w7).scrollIntoViewIfNeeded()
+  // The list draws only the rows near the view, so the wheel brings it in.
+  await row(w0).hover()
+  await page.mouse.wheel(0, 10_000)
+  await expect(row(w7)).toBeInViewport()
   await expect
     .poll(tails)
     .toEqual(sorted([...waiting.slice(0, 4).map((t) => t.id), w7]))

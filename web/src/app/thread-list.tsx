@@ -212,6 +212,30 @@ export function useReportInView(
   React.useEffect(() => () => report?.(view, null), [report, view])
 }
 
+/**
+ * Gives the list the ids of the rows in view of a virtual list, which knows
+ * them without an observer: its rows outside the view are not in the page.
+ * As with `useReportInView`, the list hears of the rows where a scroll stops.
+ */
+export function useReportShown(ids: readonly string[]) {
+  const report = React.useContext(ThreadListContext)?.reportInView
+  const [view] = React.useState(() => ({}))
+  const key = ids.join(" ")
+  React.useEffect(() => {
+    if (report === undefined) return
+    if (key === "") {
+      report(view, [])
+      return
+    }
+    const timer = setTimeout(
+      () => report(view, key.split(" ")),
+      IN_VIEW_SETTLE_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [report, key, view])
+  React.useEffect(() => () => report?.(view, null), [report, view])
+}
+
 /** Reads the host threads again. A host thread list has no stream. */
 export function useRefreshHostThreads(): () => void {
   return useThreadListContext().refreshHost
