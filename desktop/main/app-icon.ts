@@ -6,10 +6,9 @@
 // Finder, Launchpad and Spotlight show the custom icon of the `.app`, which
 // the main process sets as Get Info does. macOS 26 restyles the icon of the
 // bundle in its Dark, Clear and Tinted icon styles, but not a custom icon.
-// The choice lives in the
-// localStorage of the window, as the theme does. So the main process keeps
-// a copy in a file of its own, and sets the Dock again at each start, before
-// the window shows.
+// The choice lives in the localStorage of the window, as the theme does. So
+// the main process keeps a copy in a file of its own, and sets the Dock again
+// at each start, before the window shows.
 //
 // The tiles are PNGs at the largest Dock size, 256 pt at 2x
 // (desktop/assets/dock, made from the SVG beside each one).
@@ -54,10 +53,10 @@ function imageOf(icon: AppIcon): NativeImage {
 let current: AppIcon = DEFAULT_APP_ICON
 
 /** The key of the user defaults that the Dock tile plug-in reads. */
-export const DOCK_TILE_KEY = "AppIcon"
+const DOCK_TILE_KEY = "AppIcon"
 
 /** The notification that tells the plug-in to draw the tile again. */
-export const DOCK_TILE_NOTE = `${APP_ID}.app-icon`
+const DOCK_TILE_NOTE = `${APP_ID}.app-icon`
 
 /**
  * Hands the icon to the Dock tile plug-in, for the Dock of the closed app.

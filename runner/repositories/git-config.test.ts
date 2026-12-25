@@ -95,6 +95,22 @@ test("each config file, included file, hooks folder and program of a config coun
     "url.ext::/srv/w/Rewrite.sh %G.insteadof\nmine:",
     "file:.git/config",
     "remote.origin.pushurl\nhttps://example.com/repo.git",
+    // A remote that names a local repository, also through an `insteadOf`.
+    "file:.git/config",
+    "remote.lib.url\n../lib.git",
+    "file:.git/config",
+    "remote.lib.pushurl\nfile://localhost/srv/a%20b.git",
+    "file:.git/config",
+    "branch.main.pushremote\nmine:x.git",
+    "file:.git/config",
+    "url./srv/mirror/.insteadof\nmine:",
+    "file:.git/config",
+    "remote.gh.url\ngit@github.com:org/repo.git",
+    "file:.git/config",
+    "remote.home.url\n~/repos/x.git",
+    // Git decodes a `file://` address before it finds the `/` of the path.
+    "file:.git/config",
+    "remote.pct.url\nfile://%2Fsrv%2Fp.git",
     "command line:",
     "core.fsmonitor\nfalse",
     "",
@@ -149,6 +165,15 @@ test("each config file, included file, hooks folder and program of a config coun
     unsafe: false,
     commands: true,
     keys: expect.any(Map),
+    remotes: [
+      "../lib.git",
+      "/srv/a b.git",
+      "/srv/mirror/x.git",
+      "/home/user/repos/x.git",
+      "/srv/p.git",
+      "/srv/mirror/",
+    ],
+    legacy: new Map(),
   })
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
@@ -157,6 +182,8 @@ test("each config file, included file, hooks folder and program of a config coun
     unsafe: false,
     commands: false,
     keys: new Map(),
+    remotes: [],
+    legacy: new Map(),
   })
 })
 
@@ -182,6 +209,8 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
     ["alias.st", "!$PWD/../st.sh"],
     ["remote.origin.url", "ext::/srv/w/my% remote.sh"],
+    ["remote.origin.url", "file://[::1]/srv/b.git"],
+    ["remote.origin.url", "file:///srv/a%00b.git"],
     // The output of a command, with no `/` in sight.
     ["core.editor", "$(printf x)"],
     ["core.pager", "sh -c 'exec `printf x`'"],

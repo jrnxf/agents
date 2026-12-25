@@ -19,6 +19,7 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { ownerCommit } from "../github/commit"
+import { EXIT_TIMEOUT_S } from "../launchd/plist"
 import { providerModes } from "../providers"
 import {
   makeAcpAgents,
@@ -147,12 +148,13 @@ export type RunnerOptions = {
 
 /**
  * The longest time that a thread keeps its state from before a failed step
- * while it opens again (runner spec rule 3). It is the time that the launch
- * agent gives a stop of the runner (`ExitTimeOut`, 30s), which closes each
- * host by the same stop as a failed step. A stop and restart check that
- * take longer in total show the failure.
+ * while it opens again (runner spec rule 3). It is the stop time that the
+ * launch agent and the systemd unit give the runner (`EXIT_TIMEOUT_S`:
+ * `ExitTimeOut`, `TimeoutStopSec`), which closes each host by the same stop
+ * as a failed step. A stop and restart check that take longer in total show
+ * the failure.
  */
-export const REOPEN_HOLD_MS = 30_000
+export const REOPEN_HOLD_MS = EXIT_TIMEOUT_S * 1_000
 
 export type Runner = {
   /** The id of the runner, from the store (runner spec 5.2). */
@@ -639,6 +641,9 @@ export function startRunner(options: RunnerOptions): Runner {
     if (before === undefined) return
     const timer = setTimeout(() => {
       held.delete(thread)
+      console.log(
+        `The thread ${thread} did not open again within ${reopenHoldMs}ms of its failed step, so it shows failed.`,
+      )
       show(thread)
     }, reopenHoldMs)
     held.set(thread, {
@@ -724,10 +729,12 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
-        // The thread opens again next and resumes its turn, so the list
-        // keeps the state from before the failure. A failure inside the
-        // restart check leaves the thread stopped, and a failed delete
-        // resumes no turn: both show at once.
+        // The thread opens again next. Its restart rule resumes the turn
+        // when the setting of its place allows it (`resumesCutTurn`). When no
+        // recover runs and resume is true, the list keeps the old state and
+        // hides Stop until the new host settles, even if the rule resumes no
+        // turn. A failed restart check leaves the thread stopped, and a failed
+        // delete resumes no turn: both show at once.
         if (hosts.get(thread) === host) {
           if (!recovering && resume) hold(thread)
           show(thread)
@@ -741,6 +748,7 @@ export function startRunner(options: RunnerOptions): Runner {
         // step that keeps failing cannot loop.
         if (recovering) return
         const start = !reopenStarts.has(thread)
+        const failedAt = performance.now()
         void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) {
@@ -748,7 +756,7 @@ export function startRunner(options: RunnerOptions): Runner {
             show(thread)
             return
           }
-          await open(thread, { resume })
+          await open(thread, { resume, failedAt })
           const again = hosts.get(thread)
           if (!start || stopped || store.settings().paused) return
           if (again === undefined || again.closed || again.deleting) return
@@ -767,7 +775,11 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
-  function open(thread: string, { resume = true } = {}): Promise<void> {
+  function open(
+    thread: string,
+    { resume = true, failedAt }: { resume?: boolean; failedAt?: number } = {},
+  ): Promise<void> {
+    const stoppedAt = performance.now()
     const host = makeHost(thread)
     hosts.set(thread, host)
     show(thread)
@@ -776,6 +788,18 @@ export function startRunner(options: RunnerOptions): Runner {
     const settle = () => {
       countTurns()
       if (hosts.get(thread) !== host) return
+      // A failed restart check halts the host, so a closed host did not
+      // open again.
+      if (failedAt !== undefined && host.closed) {
+        console.log(
+          `The thread ${thread} did not open again after its failed step: the restart check failed.`,
+        )
+      } else if (failedAt !== undefined) {
+        const now = performance.now()
+        console.log(
+          `The thread ${thread} opened again ${Math.round(now - failedAt)}ms after its failed step: the stop took ${Math.round(stoppedAt - failedAt)}ms and the restart check ${Math.round(now - stoppedAt)}ms (hold ${reopenHoldMs}ms).`,
+        )
+      }
       unhold(thread)
       show(thread)
     }
@@ -1090,10 +1114,17 @@ export function startRunner(options: RunnerOptions): Runner {
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)
-      if (host === undefined || host.closed) return null
-      const state = host.state()
+      if (host === undefined) return null
       const kept = held.get(thread)
-      return kept === undefined ? state : { ...state, state: kept.state }
+      if (kept === undefined) return host.closed ? null : host.state()
+      // The thread opens again, so no host can stop its turn until the
+      // restart rule settles: Stop waits for it.
+      const state = host.state()
+      return {
+        ...state,
+        state: kept.state,
+        can: { ...state.can, cancel: false },
+      }
     },
     follow(thread, cursor, tail) {
       const host = hosts.get(thread)

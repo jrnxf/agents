@@ -863,6 +863,54 @@ test("a Codex thread can write the shared temp folder", async () => {
   })
 })
 
+// Bug: a Codex thread with no folder runs in the home folder, and the auto
+// mode lets its agent write each file there, so it can plant a hook in a
+// repository that the owner's git then runs outside the sandbox (runner
+// issue 29, case 2).
+test("a Codex thread with no folder takes the read-only sandbox in the auto mode", async () => {
+  let mode = "auto"
+  const record = recordingSink()
+  const { driver, dir } = make(
+    [
+      ...boot(),
+      startTurn("t1", answer("t1", "Hi.")),
+      startTurn("t2", answer("t2", "Hi again.")),
+      startTurn("t3", answer("t3", "Once more.")),
+      startTurn("t4", answer("t4", "And again.")),
+    ],
+    record.sink,
+    { options: () => ({ model: "", mode }), folderless: true },
+  )
+  const params = (method: string) =>
+    receivedBy(dir)
+      .filter((one) => one.method === method)
+      .map((one) => one.params as Record<string, unknown>)
+  await driver.start("turn-1", draft("d1", "Say hi."))
+  await record.ended("turn-1")
+  expect(params("thread/start")[0]?.sandbox).toBe("read-only")
+  // The full access that the owner picks still applies.
+  mode = "full-access"
+  await driver.start("turn-2", draft("d2", "Say hi again."))
+  await record.ended("turn-2")
+  expect(params("turn/start")[1]?.sandboxPolicy).toMatchObject({
+    type: "dangerFullAccess",
+  })
+  // A change back to the auto mode sends the read-only policy.
+  mode = "auto"
+  await driver.start("turn-3", draft("d3", "Once more."))
+  await record.ended("turn-3")
+  expect(params("turn/start")[2]?.sandboxPolicy).toMatchObject({
+    type: "readOnly",
+  })
+  // A mode that the driver does not know fails closed to read-only.
+  mode = "no-such-mode"
+  await driver.start("turn-4", draft("d4", "And again."))
+  await record.ended("turn-4")
+  expect(params("turn/start")[3]?.sandboxPolicy).toMatchObject({
+    type: "readOnly",
+  })
+})
+
 // Bug: the driver sends Codex no trust decision, so Codex trusts the folder
 // of each thread by itself and writes that to the owner's Codex config. A
 // `.codex/config.toml` that another thread wrote below its own folder then
