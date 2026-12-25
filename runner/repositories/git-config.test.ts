@@ -652,7 +652,7 @@ test("each folder of a search path counts", () => {
       "/h",
     )
   expect(paths("PATH=/usr/bin:/srv/w edit").programs).toContain("/srv/w")
-  expect(paths("PATH=/usr/bin:bin edit").unsafe).toBe(true)
+  expect(paths("PATH=/usr/bin:bin edit").asks).toHaveLength(1)
 })
 
 // Bug: the rule split each command value as a shell does, but git runs some
