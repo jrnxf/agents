@@ -19,7 +19,8 @@
     "web/dist/",
     "playwright-report/",
     "test-results/",
-    ".claude/"
+    ".claude/",
+    "evals/agent/cases/*/fixture/"
   ],
   "rules": {
     "no-unused-vars": [
