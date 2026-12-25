@@ -39,7 +39,7 @@ One runner test, bug name "a read that throws keeps the old list with no sign of
 
 ## Dependencies
 
-PR 826 (merged) added the lstat check in `unreadable()` and the commit diff of the branch view in the same reader. Thread protocol issue 22 changes the same file.
+PR 826 (merged) added the lstat check in `unreadable()` and the commit diff of the branch view in the same reader. Thread protocol issue 22 changes the same file. Open PR 850 changes the same file, `PlaceFile` in `chat/protocol/session.ts`, the field table of section 5.3 and the `Changes` list of `thread-panel.tsx`. Open PR 859 changes `noFilters` in the same file. Each one that lands later rebases on the ones before it.
 
 <!--
 Sources of each fact:

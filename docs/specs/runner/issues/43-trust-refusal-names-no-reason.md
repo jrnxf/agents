@@ -39,7 +39,7 @@ One runner test, bug name "a marked folder that another user can write asks the 
 
 ## Dependencies
 
-Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It changes the return value of `ownPath`, which item 2 changes. It does not change `canHoldMark`, the `untrusted` kind or its text. The one that lands second rebases on the other.
+PR 851 (merged) changed the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts`, `host.ts` and `list.test.ts`) and in section 5.11 of the runner spec. It changed the return value of `ownPath`, which item 2 changes. It did not change `canHoldMark`, the `untrusted` kind or its text. Open PR 861 adds one case to the `git_folder_exposed` tests in `list.test.ts`. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:

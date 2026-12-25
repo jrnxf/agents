@@ -1,6 +1,6 @@
 # The trust step on the runner's mark
 
-Status: not built; waits on runner issue 12.
+Status: not built. Runner issue 12 is built (PR 549), so this issue no longer waits on it.
 
 Spec: [the screens of a thread](../spec.md), sections 5.13 and 5.14. Runner: [the runner](../../runner/spec.md), rule 9 and section 5.11, and [runner issue 12](../../runner/issues/12-trust-mark.md). Desktop shell: [the desktop shell](../../desktop-shell/spec.md), section 5.13 (the Repositories row and "Add a repository").
 
@@ -13,7 +13,7 @@ The app does not call that path yet:
 - The dialog "Trust this folder?" (issue 06) keeps its marks in a store of the app, under the key `agents.trusted-folders.v1` of the window storage (`chat/client/trust.ts`, `web/src/api/new-thread-ports.ts`). The runner never sees them.
 - The desktop shell hides "Add a repository", because the runner had no list.
 
-So after runner issue 12 lands, the runner refuses each thread in a new folder, and no screen can trust the folder. "Trust and start" sets a mark in the app, and then the runner refuses the same `thread.create`. This issue connects the screens to the runner's mark.
+Runner issue 12 landed in PR 549, so the runner refuses each thread in a new folder, and no screen can trust the folder. "Trust and start" sets a mark in the app, and then the runner refuses the same `thread.create`. This issue connects the screens to the runner's mark.
 
 ## What
 

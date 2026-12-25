@@ -34,7 +34,7 @@ One runner test, bug name "a committed file in a closed folder gets the not comm
 
 ## Dependencies
 
-PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark.
+PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark. Open PR 850 changes `uncountUnsearchable` and `readDiff` in `runner/thread/changes.ts`, and adds the `unreadable` mark ("name not readable") to `PlaceFile` and `FileRow`. Open PR 859 changes `noFilters` in the same file. Each one that lands later rebases on the ones before it.
 
 <!--
 Sources of each fact:

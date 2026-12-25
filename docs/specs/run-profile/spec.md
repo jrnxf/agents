@@ -27,7 +27,7 @@ The success points:
 
 ## 2. Facts
 
-Each fact has a plain name. "No data" means that nothing was measured and no source was found.
+Each fact has a plain name. Each fact held on 2026-12-10, before the tasks of section 10, unless its row names a later date. "No data" means that nothing was measured and no source was found.
 
 | Name | Fact | Source |
 |---|---|---|
