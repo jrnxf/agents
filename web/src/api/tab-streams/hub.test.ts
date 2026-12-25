@@ -380,8 +380,8 @@ test("after a max-age end one new request resumes from the cursor, and a gap cha
   for (const tab of tabs) tab.leave()
 })
 
-// The bug: the tail streams of closed tabs hold their connections for good,
-// and fill the cap.
+// The bug: the tail of a closed tab held its connection for 5s, so a tail
+// swap went past the cap of 2 over HTTP/1.1 and stalled reads.
 test("the last tab to leave closes the request soon, and a tab inside 5s resumes from the cache", async () => {
   const service = fakeService()
   const hub = createStreamHub({ fetch: service.fetch, origin: ORIGIN })

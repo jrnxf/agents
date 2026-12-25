@@ -10,9 +10,10 @@
 // - An asker that joins an open request first gets the catch-up of the
 //   replay cache (./replay), then each new message.
 // - The request closes `CLOSE_REQUEST_MS` after its last asker leaves, so
-//   it frees its connection at once. The cache and the cursor stay until
-//   `CLOSE_AFTER_MS`, so an asker that comes back in that time gets the
-//   catch-up, and the next request resumes from the cursor.
+//   it frees its connection within `CLOSE_REQUEST_MS`. The cache and the
+//   cursor stay until `CLOSE_AFTER_MS`, so an asker that comes back in that
+//   time gets the catch-up of the list, and the next request resumes from
+//   the cursor.
 import {
   sseMessages,
   type Fetch,
