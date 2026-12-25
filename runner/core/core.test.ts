@@ -2042,7 +2042,7 @@ describe("the runner core", () => {
   // Bug: a window that shows the thread when a step fails keeps the stream
   // of the stopped host. It gets no frame of the resumed turn, so it shows
   // "running" with a Stop button until the owner opens another thread, and
-  // it never learns of a delete.
+  // it never learns of a delete. Stop must hide as soon as the step fails.
   test("a stream that is open when a step fails shows the resumed turn and the delete", async () => {
     const h = harness()
     await cutTurn(h)
@@ -2059,22 +2059,36 @@ describe("the runner core", () => {
     let gone = false
     // The states that the stream shows, each change one time.
     const seen: string[] = []
+    let crashed = false
+    let lastStop: boolean | null = null
+    let afterStart = false
+    // Stop in the first state after the resumed turn starts.
+    const stopAfterStart: boolean[] = []
     const read = (async () => {
       for await (const frame of follow.frames) {
         if (frame.type === "live") live = true
         if (frame.type === "gone") gone = true
+        if (frame.type === "state") lastStop = frame.state.can.cancel
+        if (frame.type === "state" && afterStart) {
+          stopAfterStart.push(frame.state.can.cancel)
+          afterStart = false
+        }
         if (frame.type === "state" && seen.at(-1) !== frame.state.state) {
           seen.push(frame.state.state)
         }
         if (frame.type === "entry" && frame.entry.event.type === "run.start") {
           starts += 1
+          if (crashed && stopAfterStart.length === 0) afterStart = true
         }
       }
     })()
     try {
       await waitFor(() => live, "the stream reads the log")
       const before = starts
+      crashed = true
       await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+      await Promise.resolve()
+      expect<boolean | null>(lastStop).toBe(false)
       await waitFor(
         () => resumes === 2,
         "the thread starts again from the store",
@@ -2087,6 +2101,8 @@ describe("the runner core", () => {
       )
       // The hold keeps the turn running: the stream never shows it idle.
       expect(seen).toEqual(["running", "idle"])
+      // The hold lasts until the restart rule settles: still no Stop.
+      expect(stopAfterStart).toEqual([false])
       const receipt = await runner.command({
         id: crypto.randomUUID(),
         thread: h.thread,

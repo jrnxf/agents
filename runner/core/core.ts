@@ -657,6 +657,7 @@ export function startRunner(options: RunnerOptions): Runner {
       turn: before.turn ?? null,
       timer,
     })
+    restate(thread)
   }
 
   /** Ends the hold of a thread: the list shows its host as it is. */
