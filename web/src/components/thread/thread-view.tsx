@@ -5,6 +5,7 @@
 // fake source of a dev build and a real runner look the same to it.
 import {
   formatDuration,
+  limitResetsOf,
   repositoryLabel,
   summaryStatus,
   threadStartOf,
@@ -136,14 +137,36 @@ export function useThreadView(): ThreadViewState {
   return state
 }
 
-/** The time now on the clock of the runner. It ticks while `live`. */
-function useRunnerNow(live: boolean, offsetMs: number): number {
+/** The longest delay of `setTimeout`: a longer one fires at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/**
+ * The time now on the clock of the runner. It ticks while `live`, and at
+ * each time of `wakes` (on the clock of the runner) after now.
+ */
+function useRunnerNow(
+  live: boolean,
+  offsetMs: number,
+  wakes: readonly number[],
+): number {
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
     if (!live) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
+  const wake = wakes.find((at) => at > now + offsetMs)
+  React.useEffect(() => {
+    if (wake === undefined) return
+    // A wake can be weeks away: past the longest delay, the timer fires
+    // early, and the next wake arms it again.
+    const delay = Math.max(0, wake - offsetMs - Date.now()) + 1
+    const timer = setTimeout(
+      () => setNow(Date.now()),
+      Math.min(delay, MAX_TIMEOUT_MS),
+    )
+    return () => clearTimeout(timer)
+  }, [wake, offsetMs])
   return now + offsetMs
 }
 
@@ -1218,7 +1241,13 @@ export function ThreadView({
   const { log, connection, earlier } = useThreadLog(source, history)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
-  const now = useRunnerNow(working, log.clockOffsetMs)
+  // A limit line goes at its reset time, also in a thread with no turn
+  // that runs (spec 5.3).
+  const limitResets = React.useMemo(
+    () => limitResetsOf(log.entries),
+    [log.entries],
+  )
+  const now = useRunnerNow(working, log.clockOffsetMs, limitResets)
   const placeFolder = summary?.place.folder ?? null
   const turns = React.useMemo(
     () => threadTurns({ log, now, placeFolder }),

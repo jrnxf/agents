@@ -14,6 +14,7 @@ import {
   replayQuestions,
   runCancelEventSchema,
   turnEndFacts,
+  turnEndsOf,
   threadStartEventSchema,
   type ApprovalEvent,
   type QuestionCard,
@@ -34,7 +35,7 @@ import {
   type OpenCard,
 } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
-import { limitWindowName, resetClockTime } from "./owner-label"
+import { limitHolds, limitWindowName, resetClockTime } from "./owner-label"
 import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
 import {
   activeMs,
@@ -533,6 +534,17 @@ function limitLine(
 }
 
 /**
+ * The fold of a turn at `now`: a limit holds until its reset time (spec
+ * 5.3). After it, "It resets at" is false, so the turn reads as if no limit
+ * came: it ends with its own line, as the owner label does (spec 5.8).
+ */
+function foldAt(fold: TurnFold, now: number): TurnFold {
+  return fold.limit === null || limitHolds(fold.limit, now)
+    ? fold
+    : { ...fold, limit: null }
+}
+
+/**
  * "You stopped this turn." after a `run.cancel`. Its `cause` decides
  * (protocol spec 5.19): `stop` shows the line, and `send_now` shows none,
  * because the next turn shows, even when the runner refused its message.
@@ -964,8 +976,9 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       ? now
       : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
     const steps = shown.map((s) => threadStep(s, folder, waits, end))
-    // The end of the turn, by the fold that the runner sets `failed` with.
-    const turnEnd = foldTurn(entries.map((e) => e.event))
+    // The end of the turn, by the fold that the runner sets `failed` with,
+    // at the time now.
+    const turnEnd = foldAt(foldTurn(entries.map((e) => e.event)), now)
     const refusals = refusalLines(entries)
     const limit = limitLine(turnEnd, clock)
     const said = entries.map((e) => e.event).filter(isUserMessage)
@@ -1078,6 +1091,19 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       failed,
     }
   })
+}
+
+/**
+ * The reset times of the limit lines of a log, in ms on the clock of the
+ * runner, in order: the view draws again at each one, as the line goes then.
+ */
+export function limitResetsOf(entries: readonly ThreadEntry[]): number[] {
+  const resets = new Set<number>()
+  for (const fold of turnEndsOf(entries).turns.values()) {
+    const at = fold.result === null ? null : fold.limit?.resetsAt
+    if (at != null) resets.add(at * 1000)
+  }
+  return [...resets].toSorted((a, b) => a - b)
 }
 
 /** The `thread.start` of the log: the first entry of a thread. */

@@ -62,7 +62,10 @@ export type OwnerInput = {
   lastCardAnswer?: SummaryCardAnswer | null
   /** The pull requests of the thread. A closed or merged one is left out. */
   pullRequests?: readonly PullRequestView[]
-  /** The time now, in ms, for the time of a running check. Absent: no time. */
+  /**
+   * The time now, in ms, for the time of a running check and the end of a
+   * limit. Absent: no time, and a limit holds.
+   */
   now?: number
   /** The time zone of a reset time, as `Europe/Berlin`. Absent: the local one. */
   timeZone?: string
@@ -225,6 +228,19 @@ export function resetClockTime(unixSeconds: number, timeZone?: string): string {
   }
 }
 
+/**
+ * Whether a limit still holds at `now` (spec 5.8): until its reset time. A
+ * limit with no reset time, or a reader with no time, holds.
+ */
+export function limitHolds(
+  limit: Pick<LimitStop, "resetsAt">,
+  now: number | undefined,
+): boolean {
+  return limit.resetsAt === null || now === undefined
+    ? true
+    : now < limit.resetsAt * 1000
+}
+
 function limitText(limit: LimitStop, timeZone: string | undefined): string {
   const name = limitWindowName(limit.window)
   const head = name === null ? "Usage" : name === "weekly" ? "Weekly" : name
@@ -385,7 +401,12 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   const cutLine =
     noTurnRuns && result !== null ? CUT_WAITS.get(result.subtype) : undefined
   const cutWaits = cutLine !== undefined
-  const limit = noTurnRuns ? (input.limit ?? null) : null
+  // A limit holds until its reset (spec 5.8). After it, the label is the
+  // one with no limit.
+  const limit =
+    noTurnRuns && input.limit != null && limitHolds(input.limit, input.now)
+      ? input.limit
+      : null
   const denied = answer?.answer === "deny" && result?.status === "error"
   const resultFailed =
     result !== null &&
