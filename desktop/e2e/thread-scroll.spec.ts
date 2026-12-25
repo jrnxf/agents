@@ -418,7 +418,7 @@ test("sending a picked chip must preserve its Markdown link", async () => {
       )
       return request && JSON.parse(request.body).draft.text
     })
-    .toBe(`Read [A short thread](agents://threads/${SHORT})`)
+    .toBe(`Read [A short thread](tiller://threads/${SHORT})`)
 })
 
 // Value 75: browser selection and Backspace can leave a partial link in
@@ -437,7 +437,7 @@ test("Backspace must remove the whole pasted chip without leaving a partial link
         cancelable: true,
       }),
     )
-  }, `agents://threads/${LONG}`)
+  }, `tiller://threads/${LONG}`)
   await expect(field).toContainText("A long thread")
   await field.press("Backspace")
   await expect(field).toHaveText("Read")

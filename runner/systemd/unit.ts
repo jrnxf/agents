@@ -33,8 +33,8 @@ import {
 import { EXIT_TIMEOUT_S, THROTTLE_S } from "../launchd/plist"
 import { systemTool } from "../system/tools"
 
-/** The name of the unit. "agents" stays until the final name (decision 0014). */
-export const UNIT_NAME = "agents-runner.service"
+/** The name of the unit (the tiller identifiers spec, section 5.5). */
+export const UNIT_NAME = "tiller-runner.service"
 
 /** Runs `systemctl --user` with these arguments, and gives its exit status. */
 export type Systemctl = (args: readonly string[]) => Promise<number>
@@ -155,9 +155,9 @@ function pinned(text: string | null) {
  */
 export function makeUnit(program: string, data: string, logs: string): string {
   return [
-    "# Written by `agents-runner service install` (runner spec 5.18).",
+    "# Written by `tiller-runner service install` (runner spec 5.18).",
     "[Unit]",
-    "Description=agents runner",
+    "Description=tiller runner",
     "",
     "[Service]",
     `ExecStart=${execWord(program)}`,

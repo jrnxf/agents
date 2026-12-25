@@ -120,7 +120,7 @@ export const restartMarginMs = 10 * 60_000
  */
 export function shellRecords(): string {
   const user = process.getuid?.() ?? "user"
-  return join(tmpdir(), `agents-runner-shells-${user}`)
+  return join(tmpdir(), `tiller-runner-shells-${user}`)
 }
 
 /**
@@ -212,7 +212,7 @@ export function shellWrapper(real: string, records: string): string {
   const path = join(folder, basename(real).includes("bash") ? "bash" : "zsh")
   const script = [
     "#!/bin/sh",
-    "# The agents runner records the session of this shell, to end what it",
+    "# The tiller runner records the session of this shell, to end what it",
     "# leaves running at the end of the turn. A failed write prints nothing",
     "# into the output of the command.",
     `{ LC_ALL=C TZ=UTC ps -o lstart= -p "$$" > ${quote(records)}/"$PPID"/"$$"; } 2>/dev/null`,
@@ -273,7 +273,7 @@ export function spawnInGroup(
     const shell = real !== null && safe ? shellWrapper(real, records) : null
     // The record folder names the scope, so a scope needs a safe folder.
     const unit =
-      safe && canStartScope() ? `agents-runner-${randomUUID()}.scope` : null
+      safe && canStartScope() ? `tiller-runner-${randomUUID()}.scope` : null
     // The start of the process is after this time, at whole seconds.
     const since = Math.floor(Date.now() / 1_000) * 1_000
     const shellEnv = shell === null ? env : { ...env, CLAUDE_CODE_SHELL: shell }

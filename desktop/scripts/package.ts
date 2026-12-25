@@ -15,7 +15,7 @@
 // The release job (spec section 10) can wrap this config in Forge later.
 //
 // The `.app` lands in build/desktop/. Its Resources folder holds `web/` (the
-// web build) and `runner/agents-runner` (issue 15 copies it out of the
+// web build) and `runner/tiller-runner` (issue 15 copies it out of the
 // bundle at install).
 
 import { packager } from "@electron/packager"
@@ -84,8 +84,8 @@ if (!values["no-runner"]) {
   ])
   // build-runner names the binary by its CPU. The shell reads one name.
   await rename(
-    join(built, `agents-runner-darwin-${cpu}`),
-    join(stage, "runner", "agents-runner"),
+    join(built, `tiller-runner-darwin-${cpu}`),
+    join(stage, "runner", "tiller-runner"),
   )
   await rm(built, { recursive: true, force: true })
 }

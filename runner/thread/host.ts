@@ -14,6 +14,7 @@
 import {
   decide,
   effortOption,
+  HIDDEN_CHAR,
   REFUSAL,
   type AttachmentCapability,
   type AttachmentRef,
@@ -105,6 +106,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
+import type { Setting } from "../repositories/git-config"
 import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
@@ -686,32 +688,130 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
+/** The words joined as a list: "a", "a and b", "a, b and c". */
+function listed(words: readonly string[]): string {
+  const last = words.at(-1) ?? ""
+  return words.length < 2
+    ? last
+    : `${words.slice(0, -1).join(", ")} and ${last}`
+}
+
+/**
+ * The name as it is, or in double quotes with each hidden character as
+ * `\uXXXX`, as git quotes a path (`core.quotePath`): a key or a file name
+ * can hold a line break, a terminal escape or a bidi control.
+ */
+function quoted(name: string): string {
+  if (!HIDDEN_CHAR.test(name)) return name
+  const body = name
+    .replaceAll(/["\\]/g, "\\$&")
+    .replaceAll(new RegExp(HIDDEN_CHAR.source, "gu"), (char) =>
+      // Each UTF-16 unit, as JSON writes it.
+      [...Array(char.length).keys()]
+        .map((at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`)
+        .join(""),
+    )
+  return `"${body}"`
+}
+
+/**
+ * The room for the names of the settings in a refusal, in characters. It
+ * holds one setting with a file at the longest path that macOS takes
+ * (PATH_MAX, 1024 bytes). The text says how many settings it leaves out.
+ */
+const NAMES_ROOM = 2000
+
+/**
+ * The parts of the lines that the owner removes to clear the settings, by
+ * config file in the order git reads them: "each core.pager and
+ * core.editor line from <file>", "each core.fsmonitor line from <other
+ * file>".
+ */
+function lineParts(settings: readonly Setting[]): string[] {
+  const files = new Map<string, string[]>()
+  for (const { key, file } of settings) {
+    const keys = files.get(file) ?? []
+    if (!keys.includes(key)) keys.push(key)
+    files.set(file, keys)
+  }
+  return [...files].map(
+    ([file, keys]) =>
+      `each ${listed(keys.map(quoted))} line from ${quoted(file)}`,
+  )
+}
+
+/** The unique keys of the settings, quoted, in config order. */
+function keysOf(settings: readonly Setting[]): string[] {
+  return [...new Set(settings.map((setting) => setting.key))].map(quoted)
+}
+
+/**
+ * The first settings whose names fit in `NAMES_ROOM`, in config order. A
+ * tracked file that the config includes can hold any count of keys, of any
+ * length.
+ */
+function fitting(settings: readonly Setting[]): Setting[] {
+  const shown: Setting[] = []
+  for (const one of settings) {
+    const next = [...shown, one]
+    const size = listed(keysOf(next)).length + listed(lineParts(next)).length
+    if (size > NAMES_ROOM) break
+    shown.push(one)
+  }
+  return shown
+}
+
 /** The refusal of a folder that the trust rule does not trust. */
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
-  const { writer, key, file } = trust
+  const { settings, file } = trust
+  const writer = quoted(trust.writer)
+  const shown = fitting(settings)
+  const left = settings.length - shown.length
+  const keys = keysOf(shown)
+  const one = keys.length + left === 1
+  const setting =
+    shown.length === 0
+      ? `${left} git ${one ? "setting" : "settings"}`
+      : `the git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
+  const names = one ? "names" : "name"
+  const remove =
+    shown.length === 0
+      ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
+      : listed([
+          ...lineParts(shown),
+          ...(left === 0
+            ? []
+            : [
+                `the lines of ${left} more ${left === 1 ? "setting" : "settings"}`,
+              ]),
+        ])
+  const more =
+    left === 0
+      ? ""
+      : " Run git config --show-origin --list to see each line with its file."
   if (file !== undefined) {
     return {
       code: REFUSAL.gitFolderExposed,
-      message: `A thread in ${writer} can write the repository that ${file} names as a remote. Archive or delete that thread, or remove that file.`,
+      message: `A thread in ${writer} can write the repository that ${quoted(file)} names as a remote. Archive or delete that thread, or remove that file.`,
     }
   }
-  if (writer === trust.folder) {
+  if (trust.writer === trust.folder) {
     return {
       code: REFUSAL.gitFolderExposed,
       message:
-        key === null
+        settings.length === 0
           ? "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository."
-          : `This thread can write a path that the git setting ${key} of its repository names. Remove each ${key} line from the git config file that sets it, or start the thread in a folder that does not hold that path.`,
+          : `This thread can write a path that ${setting} of its repository ${names}. Remove ${remove}, or start the thread in a folder that does not hold that path.${more}`,
     }
   }
   return {
     code: REFUSAL.gitFolderExposed,
     message:
-      key === null
+      settings.length === 0
         ? `A thread in ${writer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`
-        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove each ${key} line from the git config file that sets it.`,
+        : `A thread in ${writer} can write a path that ${setting} of this repository ${names}. Archive or delete that thread, or remove ${remove}.${more}`,
   }
 }
 

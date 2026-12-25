@@ -11,6 +11,7 @@ const parallel: Check[] = [
   { label: "typecheck", cmd: ["bun", "run", "typecheck"] },
   { label: "tests", cmd: ["bun", "run", "test"] },
   { label: "registry", cmd: ["bun", "run", "registry:build"] },
+  { label: "old names", cmd: ["bun", "run", "scripts/old-names.ts"] },
 ]
 
 const serial: Check[] = [

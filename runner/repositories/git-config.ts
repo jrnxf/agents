@@ -31,7 +31,8 @@ import { ownerTool, trustedPath } from "../system/tools"
  * `remote.<name>.vcs` holds a `/`, which makes git run `git-remote-<vcs>`
  * as a path. `commands` is true when the config holds a command: a key
  * whose value git runs, or an `ext::` address, whose words git runs.
- * `keys` gives the first key that names each path, as git spells it: the
+ * `keys` gives each key that names each path, with the config file that
+ * sets it (`Setting`), in config order. A key is as git spells it: the
  * section and the name in lower case, and a quoted subsection as the config
  * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
  * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
@@ -45,10 +46,17 @@ export type ConfigPaths = {
   programs: string[]
   unsafe: boolean
   commands: boolean
-  keys: Map<string, string>
+  keys: Map<string, Setting[]>
   remotes: string[]
   legacy: Map<string, string>
 }
+
+/**
+ * A key of the config, and the absolute path of the config file that sets
+ * it, as `git config --show-origin` gives it: `git config --file <file>
+ * --unset-all <key>` removes it.
+ */
+export type Setting = { key: string; file: string }
 
 /**
  * The keys whose value is a command that git runs (git-config(1)): a
@@ -319,16 +327,23 @@ export function configPaths(
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
-  const keys = new Map<string, string>()
+  const keys = new Map<string, Setting[]>()
   const remotes = new Set<string>()
-  // Each address with the key that names it, or the old remote file.
-  const addresses: [string, string, boolean][] = legacy.map(
-    ([address, file]) => [address, file, true],
+  // Each address with the key that names it and the config file that sets
+  // the key, or with the old remote file.
+  const addresses: [string, Setting | string][] = legacy.map(
+    ([address, file]) => [address, file],
   )
   const legacyFiles = new Map<string, string>()
-  const rewrites: [string, string, string][] = []
-  const keyOf = (paths: Iterable<string>, key: string) => {
-    for (const path of paths) if (!keys.has(path)) keys.set(path, key)
+  const rewrites: [string, string, Setting][] = []
+  const keyOf = (paths: Iterable<string>, key: string, file: string) => {
+    for (const path of paths) {
+      const list = keys.get(path) ?? []
+      if (!list.some((one) => one.key === key && one.file === file)) {
+        list.push({ key, file })
+      }
+      keys.set(path, list)
+    }
   }
   let unsafe = false
   let commands = false
@@ -373,17 +388,20 @@ export function configPaths(
       continue
     }
     if (ext !== null) {
+      // The paths of this entry alone, so the key names no earlier program.
+      const mine = new Set<string>()
       const words = extWordsOf(ext.slice(EXT.length))
-      if (words === null || !addPrograms(words, home, programs)) unsafe = true
-      keyOf(programs, named)
+      if (words === null || !addPrograms(words, home, mine)) unsafe = true
+      for (const path of mine) programs.add(path)
+      keyOf(mine, named, file)
       commands = true
       continue
     }
     // A push to a local repository runs its hooks. Git rewrites an address
     // that starts with the value of an `insteadOf` (an empty one matches
     // each address) to start with its base.
-    if (REMOTE_KEY.test(key)) addresses.push([value, named, false])
-    if (base !== undefined) rewrites.push([base, value, named])
+    if (REMOTE_KEY.test(key)) addresses.push([value, { key: named, file }])
+    if (base !== undefined) rewrites.push([base, value, { key: named, file }])
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
     // a `/` runs as a path from the work tree, which the rule does not read.
@@ -412,49 +430,48 @@ export function configPaths(
     if (key === "include.path") {
       const included = path.startsWith("/") ? path : `${folderOf(file)}/${path}`
       files.add(included)
-      keyOf([included], named)
+      keyOf([included], named, file)
     } else if (key === "core.hookspath") {
       hooks.add(path)
-      keyOf([path], named)
+      keyOf([path], named, file)
     } else if (
       COMMAND_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
     ) {
       // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
       // folder of git itself, after it strips a leading `:(optional)`.
-      if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
+      const mine = new Set<string>()
+      if (/^[%:]\(/.test(value) || !addCommand(value, home, mine)) {
         unsafe = true
       }
-      keyOf(programs, named)
+      for (const path of mine) programs.add(path)
+      keyOf(mine, named, file)
       commands = true
     }
   }
   // Each address counts as it is and with each rewrite, and so does each
-  // base, as the rest of an address may come from another config.
-  const candidates: [string, string, boolean][] = [
-    ...addresses.flatMap(([address, key, old]) => [
-      [address, key, old] as [string, string, boolean],
+  // base, as the rest of an address may come from another config. A
+  // rewritten address names the key of the rewrite: without that line, git
+  // takes the address as it is, which counts on its own.
+  const candidates: [string, Setting | string][] = [
+    ...addresses.flatMap(([address, by]) => [
+      [address, by] as [string, Setting | string],
       ...rewrites
         .filter(([, prefix]) => address.startsWith(prefix))
-        .map(([base, prefix, rewrite]): [string, string, boolean] => [
+        .map(([base, prefix, rewrite]): [string, Setting] => [
           base + address.slice(prefix.length),
           rewrite,
-          false,
         ]),
     ]),
-    ...rewrites.map(([base, , key]): [string, string, boolean] => [
-      base,
-      key,
-      false,
-    ]),
+    ...rewrites.map(([base, , rewrite]): [string, Setting] => [base, rewrite]),
   ]
-  for (const [address, key, old] of candidates) {
+  for (const [address, by] of candidates) {
     const path = localPath(address, home)
     if (path === false) unsafe = true
     else if (path !== null) {
       remotes.add(path)
-      if (!old) keyOf([path], key)
-      else if (!legacyFiles.has(path)) legacyFiles.set(path, key)
+      if (typeof by !== "string") keyOf([path], by.key, by.file)
+      else if (!legacyFiles.has(path)) legacyFiles.set(path, by)
     }
   }
   return {

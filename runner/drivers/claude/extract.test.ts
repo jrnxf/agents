@@ -73,7 +73,7 @@ test("a symlink in place of the hash folder is refused", async () => {
   const elsewhere = join(root, "elsewhere")
   mkdirSync(elsewhere)
   mkdirSync(base, { mode: 0o700 })
-  const name = `agents-runner-cli-${cli.sha256.slice(0, 16)}`
+  const name = `tiller-runner-cli-${cli.sha256.slice(0, 16)}`
   symlinkSync(elsewhere, join(base, name))
 
   await expect(extractCli(cli, { base })).rejects.toThrow("symlink")
@@ -89,7 +89,7 @@ test("the clean-up removes only old runner copies, never a symlink or the SDK's 
   const target = join(root, "target")
   mkdirSync(target)
   writeFileSync(join(target, "keep"), "")
-  symlinkSync(target, join(base, "agents-runner-cli-0000000000000000"))
+  symlinkSync(target, join(base, "tiller-runner-cli-0000000000000000"))
   // A folder of the SDK's own extract, which another SDK app may use.
   mkdirSync(join(base, "claude-agent-sdk-1111111111111111"))
 
@@ -101,7 +101,7 @@ test("the clean-up removes only old runner copies, never a symlink or the SDK's 
   expect(existsSync(join(target, "keep"))).toBe(true)
   expect(
     lstatSync(
-      join(base, "agents-runner-cli-0000000000000000"),
+      join(base, "tiller-runner-cli-0000000000000000"),
     ).isSymbolicLink(),
   ).toBe(true)
   expect(existsSync(join(base, "claude-agent-sdk-1111111111111111"))).toBe(true)
