@@ -387,6 +387,16 @@ describe("the owner commit", () => {
     })
   })
 
+  // Review of PR 850: the reset after the commit took the quoted path as a
+  // pathspec, matched nothing, and left the old entry in the index.
+  test("a quoted name leaves the index stale after its commit", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a\tb"), "tab\n")
+
+    expect(await commit(folder, [String.raw`"a\tb"`])).toBeNull()
+    expect(git(folder, "status", "--porcelain")).toBe("")
+  })
+
   test("an owner commit on the base branch or a detached HEAD commits", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "main")

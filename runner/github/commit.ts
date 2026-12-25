@@ -93,7 +93,8 @@ function pathBytes(path: string): Buffer | null {
     /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
       path,
     )?.[1]
-  if (body === undefined) return null
+  // Git quotes a name only when it needs an escape.
+  if (body === undefined || !body.includes("\\")) return null
   const bytes: number[] = []
   for (const part of body.split(/(\\[0-3][0-7]{2}|\\.)/)) {
     if (!part.startsWith("\\")) {
@@ -376,16 +377,27 @@ async function commit(
       }
     }
     // The index takes the committed files, as `git commit --only` does.
+    // The names go by their bytes on stdin, as `update-index` takes them.
     const reset = await git(
       top,
-      ["reset", "-q", made.out.trim(), "--", ...paths],
+      [
+        "reset",
+        "-q",
+        made.out.trim(),
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+      ],
       {
         env,
+        input: Buffer.from(
+          [...named.keys()].map((name) => `${name}\0`).join(""),
+          "latin1",
+        ),
       },
     )
     if (reset.code !== 0) {
       return failed(
-        "The commit landed, but git could not update the index, as another git command holds it. Run git status in a terminal.",
+        "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
       )
     }
     return null
