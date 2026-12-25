@@ -440,7 +440,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 
   | Code | Reason | When | The runner then |
   |---|---|---|---|
-  | 4400 | `frame_invalid` | A frame of a known type fails its schema, or a frame comes before `welcome` | Connects again with the backoff |
+  | 4400 | `frame_invalid` | A frame of a known type fails its schema, or a frame comes before `welcome`. The runner also closes with it on a frame of the hub other than `ping` or `pong` before `welcome` | Connects again with the backoff |
   | 4401 | `signin_required` | The credential was removed while the line was open | Stops |
   | 4403 | `runner_mismatch` | The credential belongs to another runner (sign-in spec) | Stops |
   | 4409 | `replaced` | A newer line of the same runner opened | Does not connect again from this line |
