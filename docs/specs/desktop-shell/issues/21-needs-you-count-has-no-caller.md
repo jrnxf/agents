@@ -8,7 +8,7 @@ Spec: [the desktop shell](../spec.md), section 5.10 (Needs you). The row "Needs 
 
 `useNeedsYouCount` (`web/src/api/queries.ts:337-341`) adds the run profiles that wait for approval to the count of threads that need the owner. No code calls it. So no count in the app includes a waiting profile.
 
-The thread sidebar never lists a profile row, in any state. The only place that shows a waiting profile is "Waits for you" on the Repositories screen. So an owner who looks only at the sidebar does not see that a profile waits for them.
+The thread sidebar never lists a profile row, in any state. A waiting profile shows in three places, and none of them is in the sidebar: "Waits for you" on the Repositories screen, the line "The profile waits for approval" in a run transcript (`web/src/api/transcript.ts:78`, placed at `:586-592`), and the approve button on the repository profile page (`web/src/routes/repository-profile.tsx:100-114`). So an owner who looks only at the sidebar does not see that a profile waits for them.
 
 ## What to do
 
@@ -34,6 +34,7 @@ The pull request names what comparable products do, or says that no data exists.
 None. PR 835 (merged) added the `removed` profile state to the same sidebar read.
 
 <!--
+- A waiting profile shows in the run transcript and on the repository profile page: read, web/src/api/transcript.ts:78 and :586-592, and web/src/routes/repository-profile.tsx:100-114, on origin/main 16bfeec55.
 Sources of each fact:
 - useNeedsYouCount adds data.profiles.length to the needs-you total: read, web/src/api/queries.ts:337-341 on origin/main 16bfeec55.
 - No caller: read, `git grep useNeedsYouCount -- web chat desktop` on origin/main 16bfeec55 finds only its definition. The PR 835 writer reported the same.

@@ -17,6 +17,8 @@ An agent can cause this on purpose:
 
 PR 826 (merged) closes this one path: it counts a path that is not a regular file or a link as blocked (`unreadable`, `runner/thread/changes.ts:990-1029`), so the read no longer throws for a FIFO. Any other error in a read still leaves the old list on screen with no sign.
 
+A first read that fails keeps `"reading"`. After 15s the panel shows "Couldn’t read changes yet. Retrying…" (`PendingChanges`, `web/src/components/thread/thread-panel.tsx:682-697`). A refusal that will not clear still shows "Retrying", and the text does not say why.
+
 ## Why
 
 The changes view is how the owner sees what a push will send. A list that goes stale with no mark can hide a change from the owner before a push.
@@ -35,6 +37,7 @@ The changes view is how the owner sees what a push will send. A list that goes s
 - A read that throws after a successful read shows the "could not read" line, and the old rows stay.
 - The next successful read removes the line.
 - A failed first read keeps `"reading"`, as the spec says today.
+- A first read that fails with a refusal that will not clear shows a text that names the cause, not "Retrying".
 
 ## Tests
 
@@ -52,4 +55,5 @@ Sources of each fact:
 - PR 826 counts a non-regular file (not a link) as blocked: read, runner/thread/changes.ts:990-996 (doc comment of unreadable) on origin/main 16bfeec55, and measured by the round 3 writer (mutation: lstat removed gives 1 fail).
 - The changes field forms ("reading", object, left out) and "A failed first read keeps reading": read, docs/specs/thread-protocol/spec.md:141-149 on origin/main 16bfeec55.
 - chat/protocol on the stop list: read, the coordinator's note on the re-check verdict.
+- A failed first read shows "Couldn’t read changes yet. Retrying…" after 15s: read, web/src/components/thread/thread-panel.tsx:682-697 on origin/main 16bfeec55.
 -->

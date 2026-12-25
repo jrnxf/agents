@@ -28,7 +28,7 @@ So after runner issue 12 lands, the runner refuses each thread in a new folder, 
    | `folder_untrusted` on the receipt of `thread.create` | Mac | Opens the dialog for the folder again. The mark is gone, or the app read another path than the runner |
    | `folder_untrusted` on the receipt of `thread.create` | Phone | The runner's text under the composer: "Trust this folder on the Mac first." |
    | 400 `folder_missing` from `POST` | Mac | Closes the dialog. "This folder is not on this Mac. Choose another folder." |
-   | 400 `folder_too_wide` from `POST` | Mac | Keeps the dialog open. "This folder is too wide to trust. Pick a repository folder inside it." |
+   | 400 `folder_too_wide` from `POST` | Mac | Keeps the dialog open, and shows the runner's message of `folder_too_wide` |
    | 400 `body_invalid` from `POST` | Mac | Closes the dialog and shows the runner's message. It is a bug of the app, so it gets no text of its own |
    | 404 `path_unknown` from `GET` or `POST` | Mac | An older runner, with no list and no refusal. The app uses the fallback of item 7, and "Trust and start" sends `thread.create` with no `POST` |
    | 503 `runner_unreachable` or 504 `runner_timeout` of the bridge | Mac | Closes the dialog. The line "The runner did not answer. Send works when it answers." No `thread.create` |

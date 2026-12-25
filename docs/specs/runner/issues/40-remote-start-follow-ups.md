@@ -10,7 +10,7 @@ These three items are small, and they touch the start and stop commands. One pul
 
 ### What happens
 
-Three texts tell the host admin to put `KillUserProcesses=no` in "a file under `/etc/systemd/logind.conf.d/`":
+Three texts tell the host admin to put `KillUserProcesses=no` in a file under `/etc/systemd/logind.conf.d/`. The sheet says "a file under", and both specs say "a drop-in file under":
 
 - the notice of the machine card (`web/src/components/machines/ssh-machine-sheet.tsx:395`),
 - the desktop shell spec (`docs/specs/desktop-shell/spec.md:690`),

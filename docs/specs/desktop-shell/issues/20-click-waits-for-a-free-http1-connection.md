@@ -1,6 +1,6 @@
 # A click waits about 20s for a free HTTP/1.1 connection
 
-Status: open. The cause on main is measured, and the fix waits for the owner's pick. Found in the repro of PR 835 (a deleted profile waits for approval).
+Status: open. The cause is measured on main 4c045c32, an older commit than 16bfeec55, and the fix waits for the owner's pick. Found in the repro of PR 835 (a deleted profile waits for approval).
 
 Spec: [the desktop shell](../spec.md), section 5.10. It says: "Over HTTP/1.1, 5 thread streams and the list stream use all 6 connections, so a hub must serve HTTP/2 (section 2)." Section 8 lists "HTTP/2 on the hub" as work that waits on the sign-in spec or the hub copy spec.
 
