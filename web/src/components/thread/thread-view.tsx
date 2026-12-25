@@ -158,13 +158,15 @@ function useRunnerNow(
   const wake = wakes.find((at) => at > now + offsetMs)
   React.useEffect(() => {
     if (wake === undefined) return
-    // A wake can be weeks away: past the longest delay, the timer fires
-    // early, and the next wake arms it again.
-    const delay = Math.max(0, wake - offsetMs - Date.now()) + 1
-    const timer = setTimeout(
-      () => setNow(Date.now()),
-      Math.min(delay, MAX_TIMEOUT_MS),
-    )
+    // A timer can fire before the wake: past the longest delay, or after the
+    // clock steps back. It then arms again for the time that is left.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      const left = wake - offsetMs - Date.now()
+      if (left < 0) setNow(Date.now())
+      else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
+    }
+    arm()
     return () => clearTimeout(timer)
   }, [wake, offsetMs])
   return now + offsetMs

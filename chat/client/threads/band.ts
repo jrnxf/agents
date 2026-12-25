@@ -5,6 +5,7 @@
 // output of `ownerOf` as it is: the band copies no table of it.
 import { latestLineOf } from "../latest-line"
 import {
+  lastTurnFailed,
   ownerOf,
   pullRequestStatus,
   type OwnerLabel,
@@ -95,6 +96,11 @@ export function thinStatusOf(
     case "failed":
       return { state, text: "Failed", ring: false }
     case "idle":
+      // After a limit resets, the runner state stays `idle`, and the turn
+      // reads as failed (spec 5.8): the status says so, as the label does.
+      if (lastTurnFailed(ownerInputOf(summary, { seenSeq: 0, now }))) {
+        return { state: "failed", text: "Failed", ring: false }
+      }
       return {
         state,
         text: ageSince(summary.lastAt, now) ?? "",

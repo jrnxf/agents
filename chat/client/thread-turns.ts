@@ -1220,5 +1220,12 @@ export function threadStatus(
   // its `result`), the pill shows no time: a "0s" would be false.
   if (working) return { kind: "working", ms: running?.workMs ?? null }
   if (state === "failed") return { kind: "failed" }
+  // After a limit resets, the runner state stays `idle`, and the last turn
+  // ends with its failed line or its cut line with Retry (spec 5.8).
+  const last = turns.at(-1)
+  const limited = last?.lines.some((line) => line.kind === "limit") === true
+  if (last?.failed != null || (last?.cut?.action === "retry" && !limited)) {
+    return { kind: "failed" }
+  }
   return { kind: "done" }
 }

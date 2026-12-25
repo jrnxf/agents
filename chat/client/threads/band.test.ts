@@ -6,6 +6,7 @@ import {
   OWNER_TABLE_CASES,
 } from "../owner-label.fixtures"
 import { bandOf } from "./band"
+import { needsYouSet } from "./needs-you"
 import { gapSummary, lastResult, NOW, summary } from "./summaries.fixtures"
 
 import type { SessionState } from "../../protocol"
@@ -201,4 +202,31 @@ test("part 2 sums two or more pull requests and gives a chip each", () => {
     [215, false, "lint runs"],
     [216, false, "Ready to merge"],
   ])
+})
+
+// Bug: after a limit reset, the row still said "5h limit · resets 18:00",
+// counted as needs you, and its status said the turn was done.
+test("a limit that stopped the turn holds until its reset time", () => {
+  const resetsAt = NOW + 6 * 60 * MINUTE
+  const limited = gapSummary({
+    seenSeq: 12,
+    lastResult: lastResult("error", "error_during_execution"),
+    limit: { window: "five_hour", resetsAt: resetsAt / 1000 },
+  })
+  const at = (now: number) => {
+    const band = bandOf({ summary: limited, seenSeq: 12, now })
+    const thread = {
+      source: "runner",
+      sourceKind: "runner",
+      place: "mac",
+      summary: limited,
+    } as const
+    const needsYou = needsYouSet([thread], {
+      marks: { seen: {}, snoozes: {} },
+      now,
+    })
+    return [band.status?.text, band.owner.text, needsYou.has(limited.id)]
+  }
+  expect(at(resetsAt - 1)).toEqual(["6h", "5h limit · resets 18:00", true])
+  expect(at(resetsAt)).toEqual(["Failed", "The run failed", false])
 })

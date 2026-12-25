@@ -382,6 +382,41 @@ function needsYou(
 // --- The function -----------------------------------------------------------
 
 /**
+ * Whether the last turn failed, by the rules of spec 5.8 at `now`: the state
+ * `failed`, or, while no turn runs, a failed last `result` with no cut turn
+ * that waits and no limit that holds. A source that sets no `failed` (an
+ * older runner, a hub copy, or a limit that reset) leaves it to the last
+ * result, by the rule that the runner uses to set it.
+ */
+export function lastTurnFailed(input: OwnerInput): boolean {
+  const { state } = input
+  const result = input.lastResult ?? null
+  const noTurnRuns = state === "idle" || state === "failed"
+  const cutWaits =
+    noTurnRuns && result !== null && CUT_WAITS.has(result.subtype)
+  const limited =
+    noTurnRuns && input.limit != null && limitHolds(input.limit, input.now)
+  const denied =
+    input.lastCardAnswer?.answer === "deny" && result?.status === "error"
+  const resultFailed =
+    result !== null &&
+    turnFailed({
+      status: result.status,
+      subtype: result.subtype,
+      cancelled: result.cancelled === true,
+      denied,
+      // The limit is checked below.
+      limited: false,
+    })
+  // A cancel or a deny of an older turn never hides a real `failed` state.
+  return (
+    !cutWaits &&
+    !limited &&
+    (state === "failed" || (noTurnRuns && resultFailed))
+  )
+}
+
+/**
  * Who owns the next step of a thread: the first case of the table of spec
  * 5.8 that holds wins. It never throws.
  */
@@ -395,12 +430,8 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   // `ended` takes no more messages, so it gets only the Done row.
   const noTurnRuns = state === "idle" || state === "failed"
 
-  // The rules of a failed turn (spec 5.8): a source that sets no `failed`
-  // (an older runner, a hub copy) leaves it to the last result, by the rule
-  // that the runner uses to set it.
   const cutLine =
     noTurnRuns && result !== null ? CUT_WAITS.get(result.subtype) : undefined
-  const cutWaits = cutLine !== undefined
   // A limit holds until its reset (spec 5.8). After it, the label is the
   // one with no limit.
   const limit =
@@ -408,21 +439,7 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
       ? input.limit
       : null
   const denied = answer?.answer === "deny" && result?.status === "error"
-  const resultFailed =
-    result !== null &&
-    turnFailed({
-      status: result.status,
-      subtype: result.subtype,
-      cancelled: result.cancelled === true,
-      denied,
-      // `failed` below checks the limit itself.
-      limited: false,
-    })
-  // A cancel or a deny of an older turn never hides a real `failed` state.
-  const failed =
-    !cutWaits &&
-    limit === null &&
-    (state === "failed" || (noTurnRuns && resultFailed))
+  const failed = lastTurnFailed(input)
 
   const failedPrs = prs.filter((pr) => pullRequestStatus(pr) === "failed")
   const fixing = failedPrs.find((pr) => pr.fixer === "agent")
