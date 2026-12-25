@@ -1,5 +1,5 @@
 # Checks each push and pull request: the types, the tests, and a load of the
-# agents as `agents start` loads them. It needs no key. The tests start a
+# agents as `tiller start` loads them. It needs no key. The tests start a
 # throwaway Postgres 17, so the job installs its programs.
 name: ci
 
@@ -31,7 +31,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y --no-install-recommends postgresql-17
 
-      # --frozen-lockfile works once @jrnxf/agents is on npm. With a `file:`
+      # --frozen-lockfile works once @jrnxf/tiller is on npm. With a `file:`
       # tarball, commit the tarball at the path in package.json, or the
       # install fails here.
       - run: bun install --frozen-lockfile

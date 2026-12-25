@@ -10,7 +10,7 @@ import {
   PROTOCOL_VERSION,
   type SessionInfo,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
 import {

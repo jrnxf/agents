@@ -5,7 +5,7 @@ import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { expect, test, type APIRequestContext } from "@playwright/test"
 
 import { createDb } from "../platform/db/pool"

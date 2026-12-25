@@ -2,7 +2,7 @@
 // Mac that the hub copies the thread from (`owner.name`, hub copy spec
 // 5.13). A hub of today gives no name, so the chip says "Remote". The thin
 // sidebar, the phone list and the Archived view show the same chip.
-import { type ListThread } from "@jrnxf/agents/chat/client"
+import { type ListThread } from "@jrnxf/tiller/chat/client"
 import { LaptopIcon, ServerIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"

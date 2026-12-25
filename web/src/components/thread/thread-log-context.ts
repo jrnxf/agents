@@ -2,7 +2,7 @@
 // reads the stream of the view here, so it opens no second stream.
 import * as React from "react"
 
-import type { ThreadLog } from "@jrnxf/agents/chat/client"
+import type { ThreadLog } from "@jrnxf/tiller/chat/client"
 
 export const ThreadLogContext = React.createContext<ThreadLog | null>(null)
 

@@ -1,6 +1,6 @@
 // Records the SDK message stream of a real run whose `claude` runs in its
 // Podman sandbox with its built-in tools (M4 8), as a test fixture.
-// Usage: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run scripts/record-sandbox.ts [--raw <folder>]
+// Usage: TILLER_LIVE_PLAN_TOKEN_FILE=<path> bun run scripts/record-sandbox.ts [--raw <folder>]
 //
 // It runs one agent of tests/live through the live harness: the real model
 // proxy, the real sandbox image and a local bare repository. Only the model
@@ -55,7 +55,7 @@ const rawDir = rawAt >= 0 ? process.argv[rawAt + 1] : undefined
 const token = planToken()
 if (token === undefined) {
   console.error(
-    "Set AGENTS_LIVE_PLAN_TOKEN_FILE to the path of the plan token file.",
+    "Set TILLER_LIVE_PLAN_TOKEN_FILE to the path of the plan token file.",
   )
   process.exit(1)
 }

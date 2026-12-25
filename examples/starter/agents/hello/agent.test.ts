@@ -2,7 +2,7 @@ import {
   createToolCaller,
   memoryLedger,
   prepareCall,
-} from "@jrnxf/agents/testing"
+} from "@jrnxf/tiller/testing"
 import { expect, test } from "bun:test"
 
 import hello, { greet } from "./agent"

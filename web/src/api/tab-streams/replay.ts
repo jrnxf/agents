@@ -11,7 +11,7 @@
 //   `reset`, up to `LOG_CAP`. A late asker gets `reset`, then the log.
 import { parseLiveFrame, reduceLiveRuns } from "../live-frames"
 
-import type { SseMessage } from "@jrnxf/agents/chat/client"
+import type { SseMessage } from "@jrnxf/tiller/chat/client"
 import type { ApiLiveRun } from "@platform/http/api-types"
 
 import type { StreamKind } from "./routes"

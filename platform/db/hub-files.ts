@@ -4,7 +4,7 @@
 // `hub_files`, the names of the entries in `thread_files`, and the commands
 // of the mailbox that name a file.
 
-import { namedFiles } from "@jrnxf/agents/chat/protocol"
+import { namedFiles } from "@jrnxf/tiller/chat/protocol"
 import { and, eq, exists, inArray, isNull, lt, not, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"

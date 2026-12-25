@@ -6,7 +6,7 @@ import {
   COMMIT_MESSAGE_MAX,
   gitCommitSchema,
   type Command,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import {
   chmodSync,

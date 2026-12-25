@@ -28,7 +28,7 @@ import { resetDb } from "@/platform/testing/reset-db"
 import { listRunSamples } from "@/tests/support/samples"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { RateLimitSampleEvent } from "@jrnxf/agents/chat/protocol"
+import type { RateLimitSampleEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { UsageResponse } from "../http/api-types"
 import type { Registry } from "../registry"

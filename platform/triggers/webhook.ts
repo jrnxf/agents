@@ -29,7 +29,7 @@ import {
 } from "../tickets/sub-issues"
 import { detectCiRed, dryRunPrefix } from "./ci-red"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Agent, RunSubject, WebhookTrigger } from "../define"

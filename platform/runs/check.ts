@@ -7,7 +7,7 @@ import { countCheckRefusals } from "../db/checks"
 import { SandboxError, type Sandbox } from "../sandbox/types"
 import { checkFailedTimes, checkLimits } from "../tools/check"
 
-import type { ServiceLineEvent } from "@jrnxf/agents/chat/protocol"
+import type { ServiceLineEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { ToolCheck } from "../define"

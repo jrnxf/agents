@@ -5,7 +5,7 @@
 import { attachmentLimits } from "../attachments/limits"
 import { followUpRefusalOf } from "../controls/follow-up"
 
-import type { SessionInfo } from "@jrnxf/agents/chat/protocol"
+import type { SessionInfo } from "@jrnxf/tiller/chat/protocol"
 
 import type { RunRecord } from "../db/runs"
 

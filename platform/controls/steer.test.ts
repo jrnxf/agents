@@ -25,8 +25,8 @@ import {
 import echo from "@/tests/fixtures/agents/echo/agent"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { NoteEvent, PlatformEvent } from "@jrnxf/agents/chat/protocol"
-import type { ImageBlock } from "@jrnxf/agents/chat/server"
+import type { NoteEvent, PlatformEvent } from "@jrnxf/tiller/chat/protocol"
+import type { ImageBlock } from "@jrnxf/tiller/chat/server"
 
 import type { Attachments } from "../attachments/service"
 import type {

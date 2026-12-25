@@ -9,8 +9,8 @@ import type {
   ServiceLineEvent,
   PlatformEvent,
   ResultEvent,
-} from "@jrnxf/agents/chat/protocol"
-import type { ImageBlock, MessageAttachments } from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/protocol"
+import type { ImageBlock, MessageAttachments } from "@jrnxf/tiller/chat/server"
 import type { UUID } from "node:crypto"
 
 import type { BlockedAttempt } from "../blocked/detect"

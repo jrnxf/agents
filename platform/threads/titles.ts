@@ -11,7 +11,7 @@
 // The job never blocks a run. A failed or slow call keeps the title that is
 // there. No call runs with no text, such as a scheduled run with no input.
 
-import { RENAME_MAX } from "@jrnxf/agents/chat/protocol"
+import { RENAME_MAX } from "@jrnxf/tiller/chat/protocol"
 
 import { replyCostUsd, resolveModel } from "../budget/prices"
 import {

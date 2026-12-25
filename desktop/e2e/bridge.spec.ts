@@ -4,7 +4,7 @@
 // can run code, and only the page of the app may send one. The stream and
 // the abort are the core promise of a live thread.
 
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { expect, test, type Frame, type Page } from "@playwright/test"
 
 import { AGENT_FRAME_SANDBOX, APP_ORIGIN } from "../contract"
@@ -34,7 +34,7 @@ test.describe.configure({ mode: "serial" })
 test.beforeAll(async () => {
   runner = await startFakeRunner()
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   page = hidden.page
   page.on("console", (message) => consoleLines.push(message.text()))
@@ -311,7 +311,7 @@ test("agent HTML in its frame runs a script or reaches the runner", async () => 
     { url: ATTACHMENT, headers },
   )
   // The document of the page frame, as web/src/components/notes/
-  // page-document.ts builds it. The `agents/desktop-wall` lint rule keeps
+  // page-document.ts builds it. The `tiller/desktop-wall` lint rule keeps
   // desktop/ from importing the web app, and the browser test of the page
   // frame proves that builder (e2e/page-frame.spec.ts).
   const layer = `${APP_ORIGIN}/page-layer.js`

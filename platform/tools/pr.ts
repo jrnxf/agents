@@ -405,7 +405,7 @@ export function profileLines(
   checkFiles: readonly string[],
 ): string[] {
   const paths = files.map((file) => file.path)
-  const profile = paths.filter((path) => underPath(path, ".agents/"))
+  const profile = paths.filter((path) => underPath(path, ".tiller/"))
   const check = paths.filter((path) =>
     checkFiles.some((entry) => underPath(path, entry)),
   )

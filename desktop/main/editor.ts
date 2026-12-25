@@ -21,7 +21,7 @@
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { app, shell } from "electron"
 import { execFile } from "node:child_process"
 import { lstat, realpath, stat } from "node:fs/promises"

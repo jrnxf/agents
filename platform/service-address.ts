@@ -1,10 +1,10 @@
-// The address of the service that the client commands (`agents runs`,
-// `agents tickets`) call. It imports no npm package: a machine that is not the
+// The address of the service that the client commands (`tiller runs`,
+// `tiller tickets`) call. It imports no npm package: a machine that is not the
 // service host runs these commands from a copy of the source with no
 // node_modules (platform/runs/no-packages.test.ts).
 
 /**
- * The origin of the service, from the environment: AGENTS_URL, else the
+ * The origin of the service, from the environment: TILLER_URL, else the
  * service of LISTEN_HOST and LISTEN_PORT. A wildcard listen address is not an
  * address to call, so it becomes loopback. A `--url` flag of the command
  * comes before this value. Returns an error line for a bad LISTEN_PORT.
@@ -12,7 +12,7 @@
 export function serviceUrl(
   env: Record<string, string | undefined>,
 ): { url: string } | { error: string } {
-  const url = env.AGENTS_URL ?? ""
+  const url = env.TILLER_URL ?? ""
   if (url !== "") return { url }
   const listenHost = env.LISTEN_HOST || "127.0.0.1"
   const port = Number(env.LISTEN_PORT || 3000)

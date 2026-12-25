@@ -20,7 +20,7 @@ import {
   type Turn,
   workedMs,
   writesUnseen,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   ChevronRightIcon,
   ListChecksIcon,

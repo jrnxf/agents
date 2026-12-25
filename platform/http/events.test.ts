@@ -37,7 +37,7 @@ import type {
   JsonObject,
   PlatformEvent,
   StoredEventBody,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 import type {

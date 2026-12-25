@@ -30,7 +30,7 @@ import {
   type ThinStatus,
   type ThreadGroup,
   type TreeNode,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
   ChevronDownIcon,

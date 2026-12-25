@@ -10,7 +10,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   and,
   asc,

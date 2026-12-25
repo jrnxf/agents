@@ -1,4 +1,4 @@
-import { defineAgent, manual } from "@jrnxf/agents/define"
+import { defineAgent, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // An agent whose passed run offers a handoff to pr-agent, for a UI check of

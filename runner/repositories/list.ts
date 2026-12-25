@@ -15,7 +15,7 @@ import { originOf } from "../github/git"
 import { canHoldMark, ownPath, realFolder } from "./path"
 import { threadFolders, writerOf } from "./thread-folders"
 
-import type { Repository } from "@jrnxf/agents/chat/protocol"
+import type { Repository } from "@jrnxf/tiller/chat/protocol"
 
 import type { StoredRepository, Store } from "../store/store"
 import type { Setting } from "./git-config"

@@ -42,7 +42,7 @@ import {
 import type {
   ModelRefusalEvent,
   ServiceLineEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 const PLAN_TOKEN = "fake-plan-token-0123456789"
 const API_KEY = "fake-api-key-0123456789"

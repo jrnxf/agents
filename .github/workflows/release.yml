@@ -1,6 +1,6 @@
 # Publishes a release: a version tag on main, a GitHub release that carries
 # the packed app as a .tgz file with the runner binaries and their
-# SHA256SUMS, and the same .tgz file on npm as @jrnxf/agents.
+# SHA256SUMS, and the same .tgz file on npm as @jrnxf/tiller.
 # docs/release.md has the steps around it.
 #
 # A pushed v* tag starts it. A manual run (workflow_dispatch) publishes a tag
@@ -78,7 +78,7 @@ jobs:
             echo "::error::package.json at $TAG has the version $version, not ${TAG#v}."
             exit 1
           fi
-          # bun pm pack names @jrnxf/agents 0.1.0 jrnxf-agents-0.1.0.tgz.
+          # bun pm pack names @jrnxf/tiller 0.1.0 jrnxf-tiller-0.1.0.tgz.
           {
             echo "version=$version"
             echo "name=$(jq -r .name package.json)"

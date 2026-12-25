@@ -15,13 +15,30 @@ test("the check finds each old name and leaves the names that stay", () => {
     "~/.local/share/agents/runner",
     "$XDG_STATE_HOME/agents/logs",
     'clientInfo: { name: "agents", version: "1" }',
+    'import { defineAgent } from "@jrnxf/agents/define"',
+    '"agents-source": "./platform/define/index.ts"',
+    "https://github.com/jrnxf/agents",
+    "AGENTS_RUNNER_DATA=/home/user/data",
+    "the folder .agents/profile.jsonc",
+    "// oxlint-disable-next-line agents/no-raw-sql -- a PRAGMA",
+    "scripts/lint/agents-plugin.ts",
+    'meta: { name: "agents" },',
+    "mcp_servers.agents_thread",
+    "skills/agents-runs/SKILL.md",
+    '"agents": "./platform/cli.ts"',
+    "Usage: agents <command>",
+    "./node_modules/.bin/agents check",
+    "Run it by hand: agents check",
+    "the agents service",
   ]
   const kept = [
     "~/Library/LaunchAgents/co.jrnxf.tiller.runner.plist",
     "https://agents.example.com",
     '<PageHeader title="Agents" />',
-    "AGENTS_RUNNER_DATA=/home/user/data",
     "~/.claude/agents/reviewer.md",
+    ".agents/skills/tiller-runs",
+    "AGENTS.md",
+    "the loader reads the agents start file",
   ]
   for (const line of old) expect(oldNames("a.ts", line)).toHaveLength(1)
   for (const line of kept) expect(oldNames("a.ts", line)).toEqual([])

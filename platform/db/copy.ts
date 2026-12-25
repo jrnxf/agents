@@ -22,7 +22,7 @@ import {
   type Log,
   namedFiles,
   type Refusal,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   and,
   asc,

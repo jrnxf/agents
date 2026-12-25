@@ -50,7 +50,7 @@ export async function openCredentialPauses(
 }
 
 // The paused pools (credential health spec 4.5, 4.7). GET lists the open
-// pauses for the console banner and `agents runs list`. POST runs the
+// pauses for the console banner and `tiller runs list`. POST runs the
 // resume check now, for the "Check now" button. The check waits at most
 // 10s, under the idle timeout of the server.
 export function credentialRoutes(deps: {
@@ -61,7 +61,7 @@ export function credentialRoutes(deps: {
     {
       method: "GET",
       path: "/api/credentials",
-      // `agents runs list` from a machine that is not trusted (guards.ts).
+      // `tiller runs list` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async () => {
         const body: CredentialsResponse = {

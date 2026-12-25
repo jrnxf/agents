@@ -15,7 +15,7 @@ import {
   type CeilingState,
 } from "./rules"
 
-import type { TokenCounts } from "@jrnxf/agents/chat/protocol"
+import type { TokenCounts } from "@jrnxf/tiller/chat/protocol"
 
 const now = new Date("2026-11-28T12:00:00Z")
 const hourMs = 60 * 60 * 1000

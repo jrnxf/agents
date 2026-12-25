@@ -2,7 +2,7 @@
 // hub is, which the pairing page and a runner read before they hold a
 // credential. So the path is public, and it gives no data of a thread.
 
-import { PROTOCOL_VERSION, type SourceInfo } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, type SourceInfo } from "@jrnxf/tiller/chat/protocol"
 
 import { hubIdReader } from "../../db/access"
 import { json, type Route } from "../router"

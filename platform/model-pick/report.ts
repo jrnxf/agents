@@ -1,4 +1,4 @@
-// `agents model-picks [--days 30]` (model pick spec 9): per model, the runs
+// `tiller model-picks [--days 30]` (model pick spec 9): per model, the runs
 // that a pick started, with their fallbacks, overrides, mean cost, the share
 // that succeeded and, for tickets, the share merged on the first attempt.
 
@@ -6,7 +6,7 @@ import { modelPickReport, type ModelPickReportRow } from "../db/model-picks"
 
 import type { Db } from "../db/pool"
 
-export const modelPicksUsage = "Usage: agents model-picks [--days N]"
+export const modelPicksUsage = "Usage: tiller model-picks [--days N]"
 
 const defaultDays = 30
 const dayMs = 24 * 60 * 60 * 1000

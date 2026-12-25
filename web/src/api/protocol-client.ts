@@ -6,7 +6,7 @@ import {
   parseSseFrame,
   readLimits,
   readProviders,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -38,7 +38,7 @@ import {
   type TerminalFrame,
   type TerminalRow,
   type TerminalSize,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 /** Answers one request: `fetch` of the network, or a source in the page. */

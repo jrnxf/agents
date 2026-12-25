@@ -68,12 +68,12 @@ import {
   type StoredEvent,
   type StoredEventBody,
   type ThreadTask,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   createEventMapper,
   initialMapperState,
   type UserContent,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
@@ -1940,7 +1940,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 export class DataFolderRefused extends Error {
   constructor(path: string) {
     super(
-      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set AGENTS_RUNNER_DATA to a folder with no such character above its last one.`,
+      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set TILLER_RUNNER_DATA to a folder with no such character above its last one.`,
     )
     this.name = "DataFolderRefused"
   }

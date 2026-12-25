@@ -25,7 +25,7 @@ import { kvLimits } from "../../tools/kv"
 import { HttpError, json, type Route } from "../router"
 import { parseBody, readBody } from "./runs"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"

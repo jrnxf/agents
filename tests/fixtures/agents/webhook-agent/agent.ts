@@ -1,4 +1,4 @@
-import { defineAgent, webhook } from "@jrnxf/agents/define"
+import { defineAgent, webhook } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // Started by a signed POST to /hooks/webhook-agent. The secret comes from

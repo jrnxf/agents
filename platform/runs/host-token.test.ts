@@ -1,5 +1,5 @@
 // The bug this guards: after the sign-in (sign-in spec 5.13), loopback no
-// longer proves the owner, so `agents runs` on the host gets 401 on each call
+// longer proves the owner, so `tiller runs` on the host gets 401 on each call
 // when it sends no token. On the host, the command runs with the env file of
 // the service (docs/host.md), and must send RUNS_API_TOKEN from it as a
 // bearer. With no token there, it must say so, and call nothing.
@@ -23,7 +23,7 @@ afterAll(() => {
 })
 
 // Runs the command as the host does: bun reads the env file, as for
-// `agents migrate` in docs/host.md.
+// `tiller migrate` in docs/host.md.
 async function runOnHost(envFile: string, args: string[]) {
   const child = Bun.spawn(["bun", `--env-file=${envFile}`, cli, ...args], {
     cwd: dir,
@@ -39,7 +39,7 @@ async function runOnHost(envFile: string, args: string[]) {
   return { code, stdout: stdout.trim(), stderr: stderr.trim() }
 }
 
-test("agents runs on the host sends no token after the sign-in", async () => {
+test("tiller runs on the host sends no token after the sign-in", async () => {
   const seen: (string | null)[] = []
   // A hub after the sign-in: a request with no valid bearer gets 401.
   const hub = Bun.serve({
@@ -67,7 +67,7 @@ test("agents runs on the host sends no token after the sign-in", async () => {
   try {
     const url = `http://127.0.0.1:${hub.port}`
     const withToken = join(dir, "with-token.env")
-    writeFileSync(withToken, `AGENTS_URL=${url}\nRUNS_API_TOKEN=${token}\n`)
+    writeFileSync(withToken, `TILLER_URL=${url}\nRUNS_API_TOKEN=${token}\n`)
     expect(await runOnHost(withToken, ["runs", "list"])).toEqual({
       code: 0,
       stdout: "No runs.",
@@ -78,7 +78,7 @@ test("agents runs on the host sends no token after the sign-in", async () => {
 
     seen.length = 0
     const noToken = join(dir, "no-token.env")
-    writeFileSync(noToken, `AGENTS_URL=${url}\nRUNS_API_TOKEN=\n`)
+    writeFileSync(noToken, `TILLER_URL=${url}\nRUNS_API_TOKEN=\n`)
     expect(await runOnHost(noToken, ["runs", "list"])).toEqual({
       code: 1,
       stdout: "",

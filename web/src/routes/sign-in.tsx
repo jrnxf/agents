@@ -10,7 +10,7 @@ import { Field } from "@base-ui/react/field"
 import {
   sourceInfoSchema,
   type RedeemAnswer,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 

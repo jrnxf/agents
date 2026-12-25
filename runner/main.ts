@@ -3,9 +3,9 @@
 // runs a runner by hand. launchd runs the compiled binary of
 // `scripts/build-runner.ts` (issue 07), and stops it with `SIGTERM`.
 //
-// - AGENTS_RUNNER_DATA: another data folder, for tests.
-// - AGENTS_RUNNER_LOGS: another log folder, for tests.
-// - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
+// - TILLER_RUNNER_DATA: another data folder, for tests.
+// - TILLER_RUNNER_LOGS: another log folder, for tests.
+// - TILLER_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
 //
@@ -20,7 +20,7 @@ import {
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
@@ -72,21 +72,20 @@ import {
 } from "./remote/start"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
+import { runnerVersion } from "./version"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
-/** The version of `package.json`, set by the build. A runner from source has none. */
-declare const RUNNER_VERSION: string | undefined
 /** The SHA-256 (hex) and the size of the embedded CLI, set by the build. */
 declare const RUNNER_CLI_SHA256: string | undefined
 declare const RUNNER_CLI_SIZE: number | undefined
 
 function dataFolder(): string {
-  return process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+  return process.env.TILLER_RUNNER_DATA ?? defaultDataFolder()
 }
 
 function logFolder(): string {
-  return process.env.AGENTS_RUNNER_LOGS ?? defaultLogFolder()
+  return process.env.TILLER_RUNNER_LOGS ?? defaultLogFolder()
 }
 
 /**
@@ -152,7 +151,7 @@ const fakeTurnSchema = z.object({
   result: resultEventSchema,
 })
 
-/** The file of AGENTS_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
+/** The file of TILLER_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
 const fakeScriptSchema = z.object({
   start: fakeTurnSchema,
   resume: fakeTurnSchema,
@@ -224,7 +223,7 @@ async function makeDriver(
   given: string,
   folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
-  const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
+  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
   // The host checks the effort of a new Codex thread against the models of
@@ -396,7 +395,7 @@ async function main() {
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
-  const version = typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null
+  const version = runnerVersion
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Out of the env before any driver starts an agent, which would pass it on.
   const plain = process.env[PLAIN_ENV] === "1"
@@ -515,7 +514,7 @@ if (process.argv[2] === "mcp-bridge") {
     await runRemote(process.argv[2], process.argv.slice(3), {
       command,
       folder: dataFolder(),
-      version: typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null,
+      version: runnerVersion,
     }),
   )
 } else {

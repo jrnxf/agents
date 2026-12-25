@@ -14,7 +14,7 @@ import {
   type MailboxEvent,
   moveMailbox,
   type Refusal,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { and, asc, count, eq, inArray, or, type SQL } from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"

@@ -1,7 +1,7 @@
 // The transcript of the run view as plain data (spec 7), from the run
 // record of agents and the stream view: the markers of a run, the messages
 // of the owner, the head line and the totals. The parts that need only the
-// stream are chat code (@jrnxf/agents/chat/client). No React and no DOM, so
+// stream are chat code (@jrnxf/tiller/chat/client). No React and no DOM, so
 // `bun test` covers it.
 import {
   activeMs,
@@ -17,14 +17,14 @@ import {
   type PlacedItem,
   type RunView,
   type Turn,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { formatCost } from "./view"
 
 import type {
   AttachmentRef,
   CheckStepRecord,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type {
   ApiAttachment,
   ApiJson,

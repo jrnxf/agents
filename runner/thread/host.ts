@@ -56,7 +56,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"

@@ -1,4 +1,4 @@
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 
 import { inWords } from "./home-view"
 import { localDay, localTime, startedLabel } from "./view"

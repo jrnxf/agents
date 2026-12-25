@@ -7,7 +7,7 @@ import {
   terminalInputSchema,
   terminalSizeSchema,
   type TerminalFrame,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import {
   TerminalRefused,

@@ -25,7 +25,7 @@ import {
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
-import type { DiffView, StreamStep } from "@jrnxf/agents/chat/client"
+import type { DiffView, StreamStep } from "@jrnxf/tiller/chat/client"
 
 /** The segmented control of the diff layout: unified or split. */
 export function DiffLayoutToggle() {

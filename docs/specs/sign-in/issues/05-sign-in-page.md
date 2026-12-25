@@ -28,7 +28,7 @@ The security rules of the spec that this issue builds, word for word:
 
 Checks:
 
-- `agents pair` prints a link. A browser opens it, gets the cookie, and the console works. The same link fails a second time with `pairing_invalid`. ("Done when" item 2.)
+- `tiller pair` prints a link. A browser opens it, gets the cookie, and the console works. The same link fails a second time with `pairing_invalid`. ("Done when" item 2.)
 - A typed code signs in a page with no fragment, in a WebKit browser test, as the installed web app does. ("Done when" item 3.)
 - The `Set-Cookie` header of a browser redeem holds exactly these attributes, from spec section 5.5: the name `__Host-agents_session`, `Path=/`, `Secure`, `HttpOnly`, `SameSite=Strict` and `Max-Age=34560000` (400 days, the cap of Chromium), and no `Domain`. A test reads the header and fails on a missing, a changed or an extra attribute.
 - `document.cookie` on the signed-in page holds no `__Host-agents_session`.

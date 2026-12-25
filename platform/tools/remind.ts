@@ -14,7 +14,7 @@ import {
 import { atHelp } from "../reminders/at"
 import { reminderLimits } from "../reminders/check"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 const NAME = "reminders.set"
 

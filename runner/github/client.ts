@@ -23,7 +23,7 @@ import {
 import type {
   GithubSignIn,
   PullRequestCheck,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /** The time limit of one `gh` call, in ms. */
 export const GH_LIMIT_MS = 20_000

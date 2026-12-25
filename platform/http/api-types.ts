@@ -9,7 +9,7 @@ import type {
   ChangeSummary,
   FileChange,
   RunState,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Effort } from "../define/run-model"
 import type { DiagramModel } from "../diagram/types"
@@ -322,10 +322,10 @@ export type RepositoryWorkflowsResponse = {
 // The run profile of a repository (docs/specs/run-profile/spec.md 3.2). The
 // text of its two files, as the profiles table keeps it.
 export type ApiProfileFiles = {
-  // `profile.jsonc` or `profile.json`, in `.agents/`.
+  // `profile.jsonc` or `profile.json`, in `.tiller/`.
   fileName: "profile.jsonc" | "profile.json"
   profile: string
-  // Null when the repository has no `.agents/Containerfile`.
+  // Null when the repository has no `.tiller/Containerfile`.
   containerfile: string | null
 }
 // The limits of a profile, with the platform default for each missing one.
@@ -1337,7 +1337,7 @@ export type {
   StoredEvent,
   ToolInputEvent,
   ToolResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 // GET /api/runs/:id/events: the frames of the run stream are part of the
 // chat protocol (chat/protocol/stream.ts).
@@ -1353,7 +1353,7 @@ export type {
   ApiStepStart,
   ApiToolInput,
   ApiToolOutput,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 // GET /api/events.
 // - `snapshot`: the first frame. All runs in `queued`, `running`, `waiting`.

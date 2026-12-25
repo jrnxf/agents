@@ -17,7 +17,7 @@ import {
   type PullRequestChip,
   type ThreadListSnapshot,
   type WorkLine,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   ArrowUpIcon,
   CheckIcon,

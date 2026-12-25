@@ -1,6 +1,6 @@
 // What the Usage screen and the quota of the Workspace row show, from GET
 // /api/usage.
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 
 import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
 

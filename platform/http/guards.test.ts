@@ -1,4 +1,4 @@
-import { ACCESS_REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { ACCESS_REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import {

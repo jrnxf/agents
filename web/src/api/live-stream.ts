@@ -8,7 +8,7 @@ import {
   sseMessages,
   type Connection,
   type Fetch,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 const firstRetryMs = 1000
 const maxRetryMs = 15_000

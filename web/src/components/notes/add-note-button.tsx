@@ -7,8 +7,8 @@
 // under the selection, so the menu of the system above it stays clear. A
 // web page cannot add an item to that menu.
 import { Popover } from "@base-ui/react/popover"
-import { addDraftNote } from "@jrnxf/agents/chat/client"
-import { knownAnchor, type TextAnchor } from "@jrnxf/agents/chat/protocol"
+import { addDraftNote } from "@jrnxf/tiller/chat/client"
+import { knownAnchor, type TextAnchor } from "@jrnxf/tiller/chat/protocol"
 import { MessageSquarePlusIcon } from "lucide-react"
 import * as React from "react"
 import { flushSync } from "react-dom"

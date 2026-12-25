@@ -24,7 +24,7 @@ export type RunProfile = {
   /** The paths that the check depends on (`checkFiles`). */
   checkFiles: readonly string[]
   /**
-   * The approved image file (`.agents/Containerfile`), or null: the run then
+   * The approved image file (`.tiller/Containerfile`), or null: the run then
    * starts from the base image (3.1, 3.6).
    */
   containerfile: string | null

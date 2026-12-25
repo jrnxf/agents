@@ -9,8 +9,8 @@ import {
   SourceError,
   titleOf,
   type ListThread,
-} from "@jrnxf/agents/chat/client"
-import { RENAME_MAX } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { RENAME_MAX } from "@jrnxf/tiller/chat/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import {
   AlarmClockIcon,

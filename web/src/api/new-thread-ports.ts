@@ -9,7 +9,7 @@ import {
   type RunsOn,
   type SettingsPort,
   type TrustMarks,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { shell } from "../lib/shell"

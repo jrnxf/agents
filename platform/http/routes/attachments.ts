@@ -9,7 +9,7 @@ import {
   disposition,
   nameBreaksLine,
   nameHasSeparator,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 
 import { attachmentLimits } from "../../attachments/limits"
 import { UploadError, type AttachmentStore } from "../../attachments/store"

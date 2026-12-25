@@ -6,7 +6,7 @@ import {
   type Entry,
   type Log,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { join } from "node:path"
 

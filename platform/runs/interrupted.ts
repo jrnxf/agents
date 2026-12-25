@@ -50,7 +50,7 @@ import {
   type CallScope,
 } from "./approvals"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 

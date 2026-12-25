@@ -19,7 +19,7 @@ import {
   type ProviderInfo,
   type Receipt,
   type RunnerCommand,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"

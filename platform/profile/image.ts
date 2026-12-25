@@ -2,7 +2,7 @@
 //
 // The service builds the image file of an approved profile on top of the
 // base image, with an empty folder as the build context. The base goes in
-// by its image id, as the build argument AGENTS_BASE, so the profile cannot
+// by its image id, as the build argument TILLER_BASE, so the profile cannot
 // name another base, and a new base makes a new build.
 //
 // The tag is `agents-profile:<first 16 characters of the build key>`. The
@@ -14,7 +14,7 @@
 // and a repository name may hold upper case or start with a dot.
 //
 // The service builds the image when the owner approves the profile, and again
-// at the start of a run when the image is missing. `agents sandbox ensure
+// at the start of a run when the image is missing. `tiller sandbox ensure
 // --profiles` builds every approved profile after a deploy. The sweeper
 // removes a profile image that no profile in use needs, but not one that a
 // call of `ensure` gave in the last ENSURE_GRACE_MS: a run start creates its
@@ -106,7 +106,7 @@ export function profileBuildArgs(build: {
     build.tag,
     "--file",
     build.containerfilePath,
-    `--build-arg=AGENTS_BASE=${build.baseImageId}`,
+    `--build-arg=TILLER_BASE=${build.baseImageId}`,
     build.contextDir,
   ]
 }
@@ -273,7 +273,7 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
     if (base !== undefined) {
       return {
         ok: false,
-        reason: `The base image ${defaultImage} ${base}. Run: agents sandbox ensure`,
+        reason: `The base image ${defaultImage} ${base}. Run: tiller sandbox ensure`,
         output: "",
       }
     }
@@ -353,7 +353,7 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
       if (baseImageId === undefined) {
         return {
           ok: false,
-          reason: `The base image ${defaultImage} is not on this machine. Run: agents sandbox ensure`,
+          reason: `The base image ${defaultImage} is not on this machine. Run: tiller sandbox ensure`,
           output: "",
         }
       }

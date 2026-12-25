@@ -14,7 +14,7 @@ import {
   segmentOf,
   sseFrames,
   type SessionSegment,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { api, ApiRequestError } from "./client"
 
@@ -23,7 +23,7 @@ import type {
   SessionFrame,
   SessionInfo,
   SessionSource,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type {
   AnswerApprovalRequest,
   AnswerApprovalResponse,

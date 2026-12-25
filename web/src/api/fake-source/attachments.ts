@@ -6,7 +6,7 @@
 // body is the raw bytes, with the name in `?name=`, as the host route takes
 // it. The answer is `201 {attachment}`, with the reference that a draft
 // holds.
-import { attachmentRefSchema } from "@jrnxf/agents/chat/protocol"
+import { attachmentRefSchema } from "@jrnxf/tiller/chat/protocol"
 
 import { problem, type FakeModule } from "./http"
 import { attachmentKind } from "@/api/attachments"

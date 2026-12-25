@@ -88,7 +88,7 @@ describe("causeView", () => {
     expect(memory.say).toContain("killed claude at step 107")
     expect(memory.say).toContain("2048 MB of 2048 MB")
     expect(memory.fix[0]).toBe(
-      "Raise `limits.memoryMb` in the run profile of the repository (`.agents/profile.jsonc`).",
+      "Raise `limits.memoryMb` in the run profile of the repository (`.tiller/profile.jsonc`).",
     )
     expect(memory.retry).toMatchObject({ from: "start", first: false })
   })

@@ -20,7 +20,7 @@ import {
   type ResultEvent,
   type ThreadSummary,
   turnFailed,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { readCopyRow, readPushEntries, readStopSeq } from "../db/copy-reads"
 import { claimThreadPush, pruneThreadPushClaims } from "../db/push"

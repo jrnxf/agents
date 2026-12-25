@@ -1,5 +1,5 @@
-// The build of the sandbox image (M4 6.2, 6.12), for `agents sandbox build`
-// and `agents sandbox ensure`.
+// The build of the sandbox image (M4 6.2, 6.12), for `tiller sandbox build`
+// and `tiller sandbox ensure`.
 // The files of the image ship with the app, so the paths resolve from this
 // file, not from the working folder.
 
@@ -99,7 +99,7 @@ export async function buildSandboxImage(
       `--build-context=claude=${claude.dir}`,
       `--build-arg=CLAUDE_VERSION=${claude.version}`,
       `--build-arg=CLAUDE_SHA256=${claude.sha256}`,
-      `--build-arg=AGENTS_BUILD=${sandboxBuildHash()}`,
+      `--build-arg=TILLER_BUILD=${sandboxBuildHash()}`,
       ...flags,
       sandboxContextDir,
     ],

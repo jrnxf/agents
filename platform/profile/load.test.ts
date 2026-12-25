@@ -15,7 +15,7 @@ import { profileLimits } from "./schema"
 
 // The first profile of jrnxf/tiller (spec section 4).
 const profile = `{
-  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   // 4096 MB: the checks of bun preflight peaked at 2124 MiB.
   "limits": { "memoryMb": 4096, "cpus": 2, "pids": 512, "diskGb": 4, "commandSec": 600 },
@@ -27,8 +27,8 @@ const profile = `{
 }
 `
 
-const containerfile = `ARG AGENTS_BASE
-FROM \${AGENTS_BASE}
+const containerfile = `ARG TILLER_BASE
+FROM \${TILLER_BASE}
 # The Postgres 17 programs for the throwaway test clusters.
 ARG POSTGRESQL_VERSION=17.12-0+deb13u1
 RUN apt-get -o APT::Sandbox::User=root update \\
@@ -64,8 +64,8 @@ async function hashOf(files: Record<string, string>): Promise<string> {
 
 test("the first profile of the spec loads, with its limits", async () => {
   const read = await load({
-    ".agents/profile.jsonc": profile,
-    ".agents/Containerfile": containerfile,
+    ".tiller/profile.jsonc": profile,
+    ".tiller/Containerfile": containerfile,
   })
   expect(read.kind).toBe("valid")
   if (read.kind !== "valid") return
@@ -88,8 +88,8 @@ test("a repository with no profile file has none", async () => {
 
 test("a repository with both profile files gets the two-file error", async () => {
   const read = await load({
-    ".agents/profile.jsonc": profile,
-    ".agents/profile.json": '{ "version": 1 }',
+    ".tiller/profile.jsonc": profile,
+    ".tiller/profile.json": '{ "version": 1 }',
   })
   expect(read).toEqual({
     kind: "invalid",
@@ -126,26 +126,26 @@ describe("the profile schema refuses", () => {
     ["no version", '{ "limits": {} }'],
     ["text that is not JSONC", "{ version: 1 }"],
   ])("%s", async (_, text) => {
-    expect(await reasons({ ".agents/profile.jsonc": text })).not.toEqual([])
+    expect(await reasons({ ".tiller/profile.jsonc": text })).not.toEqual([])
   })
 
   test("another version, and names the version it knows", async () => {
     expect(
-      await reasons({ ".agents/profile.json": '{ "version": 2 }' }),
+      await reasons({ ".tiller/profile.json": '{ "version": 2 }' }),
     ).toEqual([
-      ".agents/profile.json: version: 2 is not known. This service reads version 1",
+      ".tiller/profile.json: version: 2 is not known. This service reads version 1",
     ])
   })
 })
 
 describe("the image file checks refuse", () => {
-  const base = "ARG AGENTS_BASE\nFROM ${AGENTS_BASE}\n"
+  const base = "ARG TILLER_BASE\nFROM ${TILLER_BASE}\n"
   test.each([
     ["another base", "FROM debian:13\n"],
-    ["a base with no ARG before it", "FROM ${AGENTS_BASE}\n"],
+    ["a base with no ARG before it", "FROM ${TILLER_BASE}\n"],
     [
       "a default for the base",
-      "ARG AGENTS_BASE=debian:13\nFROM ${AGENTS_BASE}\n",
+      "ARG TILLER_BASE=debian:13\nFROM ${TILLER_BASE}\n",
     ],
     ["COPY", `${base}COPY secrets /secrets\n`],
     ["ADD", `${base}add https://example.com/x /x\n`],
@@ -157,7 +157,7 @@ describe("the image file checks refuse", () => {
       "a quoted label of the platform",
       `${base}LABEL other=1 "agents.build"=x\n`,
     ],
-    ["a second stage", `${base}RUN true\nFROM \${AGENTS_BASE}\n`],
+    ["a second stage", `${base}RUN true\nFROM \${TILLER_BASE}\n`],
     ["a parser directive", `# escape=\`\n${base}`],
     // The builder joins a continued line with no space.
     ["COPY split over two lines", `${base}CO\\\nPY x /x\n`],
@@ -175,8 +175,8 @@ describe("the image file checks refuse", () => {
   ])("%s", async (_, text) => {
     expect(
       await reasons({
-        ".agents/profile.jsonc": '{ "version": 1 }',
-        ".agents/Containerfile": text,
+        ".tiller/profile.jsonc": '{ "version": 1 }',
+        ".tiller/Containerfile": text,
       }),
     ).not.toEqual([])
   })
@@ -184,28 +184,28 @@ describe("the image file checks refuse", () => {
 
 test("an image file that the builder joins to a RUN argument loads", async () => {
   const read = await load({
-    ".agents/profile.jsonc": '{ "version": 1 }',
-    ".agents/Containerfile": `${containerfile}RUN echo \\\nCOPY x /x\nLABEL org.example.k="agents.x"\n`,
+    ".tiller/profile.jsonc": '{ "version": 1 }',
+    ".tiller/Containerfile": `${containerfile}RUN echo \\\nCOPY x /x\nLABEL org.example.k="agents.x"\n`,
   })
   expect(read.kind).toBe("valid")
 })
 
 test("a profile file with a zero byte is not text", async () => {
   expect(
-    await reasons({ ".agents/profile.jsonc": '{ "version": 1 }\0' }),
+    await reasons({ ".tiller/profile.jsonc": '{ "version": 1 }\0' }),
   ).toEqual(["A profile file is not UTF-8 text"])
 })
 
 test("an image file needs a profile file", async () => {
   expect(
-    await reasons({ ".agents/Containerfile": containerfile }),
+    await reasons({ ".tiller/Containerfile": containerfile }),
   ).toHaveLength(1)
 })
 
 describe("the profile hash", () => {
   const files = {
-    ".agents/profile.jsonc": profile,
-    ".agents/Containerfile": containerfile,
+    ".tiller/profile.jsonc": profile,
+    ".tiller/Containerfile": containerfile,
   }
 
   test("is the same for the same content", async () => {
@@ -215,15 +215,15 @@ describe("the profile hash", () => {
   test("changes with the profile, the image file and the file name", async () => {
     const hashes = new Set([
       await hashOf(files),
-      await hashOf({ ...files, ".agents/profile.jsonc": `${profile} ` }),
+      await hashOf({ ...files, ".tiller/profile.jsonc": `${profile} ` }),
       await hashOf({
         ...files,
-        ".agents/Containerfile": `${containerfile}RUN true\n`,
+        ".tiller/Containerfile": `${containerfile}RUN true\n`,
       }),
-      await hashOf({ ".agents/profile.jsonc": profile }),
+      await hashOf({ ".tiller/profile.jsonc": profile }),
       await hashOf({
-        ".agents/profile.json": profile,
-        ".agents/Containerfile": containerfile,
+        ".tiller/profile.json": profile,
+        ".tiller/Containerfile": containerfile,
       }),
     ])
     expect(hashes.size).toBe(5)

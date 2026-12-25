@@ -17,7 +17,7 @@
 // not in the service, so a stand-in for `claude` makes their commit in the
 // workspace when the runner attaches it.
 
-import { toSdkName } from "@jrnxf/agents/chat/protocol"
+import { toSdkName } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs"

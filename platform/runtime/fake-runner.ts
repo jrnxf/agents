@@ -56,7 +56,7 @@ import type {
   ModelSpendEvent,
   PlatformEvent,
   ResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Agent } from "../define"
 import type { AttachedProcess } from "../sandbox/types"

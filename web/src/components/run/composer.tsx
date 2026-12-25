@@ -43,7 +43,7 @@ import {
 import { useUploads } from "@/hooks/use-uploads"
 import { cn } from "@/lib/utils"
 
-import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
+import type { RunView as RunStream, RunSteer } from "@jrnxf/tiller/chat/client"
 import type {
   ApiRun,
   ApiRunState,

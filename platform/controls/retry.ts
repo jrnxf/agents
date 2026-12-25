@@ -60,7 +60,7 @@ import {
   type CopyRefusal,
 } from "./workspace-copy"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Registry } from "../registry"

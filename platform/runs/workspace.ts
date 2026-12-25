@@ -135,7 +135,7 @@ import type {
   SandboxEvent,
   SandboxState,
   StoredEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Agent, ToolSandbox } from "../define"
@@ -647,7 +647,7 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
 
   // The image must hold the `claude` of the pinned SDK (M4 6.12): the SDK
   // and the binary speak one protocol. It must also come from the build
-  // files of this service. `agents sandbox ensure` uses the same check.
+  // files of this service. `tiller sandbox ensure` uses the same check.
   function expected(): ExpectedImage {
     if ("error" in cli) {
       throw new Error(
@@ -678,8 +678,8 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
       // built from.
       throw new Error(
         image === defaultImage
-          ? `The sandbox image ${why}. Build it with: agents sandbox ensure. If a deploy of a new version built this image, restart the service instead.`
-          : `The sandbox image ${image} ${why}. Build ${defaultImage} with: agents sandbox ensure, then build ${image} again from it.`,
+          ? `The sandbox image ${why}. Build it with: tiller sandbox ensure. If a deploy of a new version built this image, restart the service instead.`
+          : `The sandbox image ${image} ${why}. Build ${defaultImage} with: tiller sandbox ensure, then build ${image} again from it.`,
       )
     }
   }

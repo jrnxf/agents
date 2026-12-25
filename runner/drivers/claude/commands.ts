@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { COMMAND_TEXT_MAX } from "../../thread/slash-commands"
 
 import type { SlashCommand as SdkCommand } from "@anthropic-ai/claude-agent-sdk"
-import type { SlashCommand } from "@jrnxf/agents/chat/protocol"
+import type { SlashCommand } from "@jrnxf/tiller/chat/protocol"
 
 /** The tags of the `init` message of a query. */
 export type CommandTags = {

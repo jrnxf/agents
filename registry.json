@@ -1,6 +1,6 @@
 {
   "$schema": "https://ui.shadcn.com/schema/registry.json",
-  "name": "agents",
+  "name": "tiller",
   "homepage": "https://github.com/jrnxf/tiller",
   "items": [
     {
@@ -9,7 +9,7 @@
       "title": "Chat elements",
       "description": "The AI Elements that the chat parts build on: conversation, message, prompt input, queue, tool, reasoning and thinking, with the theme tokens of the chat.",
       "dependencies": [
-        "@jrnxf/agents",
+        "@jrnxf/tiller",
         "lucide-react",
         "remark-breaks",
         "streamdown"
@@ -217,12 +217,12 @@
       "title": "Chat transcript",
       "description": "The transcript of a chat session: turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card. It takes the state of the chat client as props.",
       "dependencies": [
-        "@jrnxf/agents",
+        "@jrnxf/tiller",
         "@tanstack/react-pacer",
         "lucide-react"
       ],
       "registryDependencies": [
-        "@agents/chat-elements",
+        "@tiller/chat-elements",
         "button",
         "code-block",
         "collapsible",
@@ -331,9 +331,9 @@
       "type": "registry:block",
       "title": "Chat composer",
       "description": "The composer shell of a chat session: the text box, the attachments slot, the send and cancel buttons, and the queue of messages that wait.",
-      "dependencies": ["@jrnxf/agents", "lucide-react"],
+      "dependencies": ["@jrnxf/tiller", "lucide-react"],
       "registryDependencies": [
-        "@agents/chat-elements",
+        "@tiller/chat-elements",
         "button",
         "input-group",
         "spinner"

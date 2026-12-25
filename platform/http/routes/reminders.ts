@@ -1,6 +1,6 @@
 // The reminders API (reminders spec 4.8): the owner, the CLI and a Claude
 // session set, list, move and cancel reminders from outside a run. Each route
-// takes the runs token, so `agents reminders` works from a machine that the
+// takes the runs token, so `tiller reminders` works from a machine that the
 // service does not trust. A refused set answers 400 with the reason. The note
 // and the input go only to the owner: a caller with the runs token is a peer,
 // and the note is for run B and the owner's screen.

@@ -7,7 +7,7 @@
 // over SSH, and each one has a card after This Mac (spec 5.26). Its numbers
 // wait for the tunnel to its runner (spec 5.24). "Pause new runs" is hidden:
 // no source carries it yet (spec 5.24).
-import { shortAge, type ListThread } from "@jrnxf/agents/chat/client"
+import { shortAge, type ListThread } from "@jrnxf/tiller/chat/client"
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
@@ -73,7 +73,7 @@ import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { HostMetrics } from "@/routes/machine"
 
-import type { RunnerAccessRow } from "@jrnxf/agents/chat/protocol"
+import type { RunnerAccessRow } from "@jrnxf/tiller/chat/protocol"
 import type { ApiLiveRun, MachineResponse } from "@platform/http/api-types"
 
 import type { RemoteMachine } from "../../../desktop/contract"

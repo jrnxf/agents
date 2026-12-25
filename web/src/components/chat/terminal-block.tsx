@@ -4,7 +4,7 @@ import {
   formatLiveDuration,
   type TerminalEnd,
   type TerminalView,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { ChevronDownIcon, TimerIcon } from "lucide-react"
 import * as React from "react"
 

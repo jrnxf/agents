@@ -7,7 +7,7 @@ import { stoppedResult } from "../queue/types"
 import { redactedSink } from "./redact"
 import { makeTokenRegistry } from "./registry"
 
-import type { DeltaEvent, ResultEvent } from "@jrnxf/agents/chat/protocol"
+import type { DeltaEvent, ResultEvent } from "@jrnxf/tiller/chat/protocol"
 
 const success: ResultEvent = {
   type: "result",

@@ -8,7 +8,7 @@
 //
 // Each path family is one module. A later issue adds its module to
 // `modules` with one line, and its fixtures as files of `./fixtures`.
-import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
+import { readRequestVersion } from "@jrnxf/tiller/chat/protocol"
 
 import { acpAgentsModule } from "./acp-agents"
 import { attachmentsModule, seedFile } from "./attachments"

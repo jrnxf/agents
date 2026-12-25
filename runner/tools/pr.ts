@@ -10,7 +10,7 @@
 // through a shell. A failure comes back as one sentence of the runner,
 // never the output of `gh` or git: it can hold a URL with a token.
 
-import { commitShaSchema } from "@jrnxf/agents/chat/protocol"
+import { commitShaSchema } from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 import {
@@ -35,7 +35,7 @@ import {
   type ToolResult,
 } from "./tool"
 
-import type { PrLinkEvent, ThreadPlace } from "@jrnxf/agents/chat/protocol"
+import type { PrLinkEvent, ThreadPlace } from "@jrnxf/tiller/chat/protocol"
 
 /** The most lines of a log that `check_log` gives. */
 export const LOG_LINES = 300

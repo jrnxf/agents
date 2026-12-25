@@ -30,7 +30,7 @@ import {
   type ChangesWatch,
 } from "./changes"
 
-import type { PlaceChanges } from "@jrnxf/agents/chat/protocol"
+import type { PlaceChanges } from "@jrnxf/tiller/chat/protocol"
 
 /** The work tree, the git folder and its refs. */
 const WATCHERS = 3

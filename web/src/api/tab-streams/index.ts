@@ -2,7 +2,7 @@
 // stream hub of the page, and each other request goes to the network.
 import { createStreamHub, type StreamHub } from "./hub"
 
-import type { Fetch } from "@jrnxf/agents/chat/client"
+import type { Fetch } from "@jrnxf/tiller/chat/client"
 
 let hub: StreamHub | null = null
 

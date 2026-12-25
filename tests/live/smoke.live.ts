@@ -46,7 +46,7 @@ import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import { checkInitTools, expectedSdkTools } from "@/platform/runtime/init-check"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
 const apiVariable = "ANTHROPIC_API_KEY"

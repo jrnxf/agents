@@ -524,7 +524,7 @@ describe("the workspace of a run", () => {
       create: async () => {
         throw new SandboxError(
           "no_image",
-          "The sandbox image agents-sandbox:2 is not on this machine. Build it with: agents sandbox ensure",
+          "The sandbox image agents-sandbox:2 is not on this machine. Build it with: tiller sandbox ensure",
         )
       },
     }
@@ -537,7 +537,7 @@ describe("the workspace of a run", () => {
       failureKind: "start",
       failedStep: null,
     })
-    expect(run.failureMessage).toContain("agents sandbox ensure")
+    expect(run.failureMessage).toContain("tiller sandbox ensure")
   })
 
   // Bug: an agent with no workspace starts a sandbox or a proxy.
@@ -617,7 +617,7 @@ describe("the run profile of a run", () => {
     })
     const { executor } = setup({
       sandbox: spy.sandbox,
-      mirrors: fakeMirrors({ files: { ".agents/profile.jsonc": head } })
+      mirrors: fakeMirrors({ files: { ".tiller/profile.jsonc": head } })
         .mirrors,
     })
 
@@ -640,7 +640,7 @@ describe("the run profile of a run", () => {
   // starts from the base image, so the tools of the image are missing; or a
   // failed build starts it anyway.
   test("a run starts from the image of its profile, and a failed build fails its start", async () => {
-    const containerfile = "ARG AGENTS_BASE\nFROM ${AGENTS_BASE}\nRUN true\n"
+    const containerfile = "ARG TILLER_BASE\nFROM ${TILLER_BASE}\nRUN true\n"
     const hash = await approveLimits(db, "example/imaged", {}, containerfile)
     const asked: unknown[] = []
     let build: "ok" | "fails" = "ok"
@@ -703,7 +703,7 @@ describe("the run profile of a run", () => {
     const waiting = setup({
       sandbox: spySpecs().sandbox,
       mirrors: fakeMirrors({
-        files: { ".agents/profile.jsonc": '{ "version": 1 }' },
+        files: { ".tiller/profile.jsonc": '{ "version": 1 }' },
       }).mirrors,
     })
     const next = await finished(waiting.executor, "ws-bare")

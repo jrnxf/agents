@@ -4,7 +4,7 @@
 // that it closes sets the short timeout. That Bun then closes the socket is
 // measured in PR 703.
 
-import { CLOSED_IDLE_SECONDS } from "@jrnxf/agents/chat/server"
+import { CLOSED_IDLE_SECONDS } from "@jrnxf/tiller/chat/server"
 import { expect, test } from "bun:test"
 import { once } from "node:events"
 import { createBrotliDecompress } from "node:zlib"

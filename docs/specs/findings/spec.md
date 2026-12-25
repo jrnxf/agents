@@ -189,7 +189,7 @@ How the two consumers use it:
 
 ### 5.7 The tools
 
-Three built-in tools, exported from `@jrnxf/agents/tools` as `findings`, like `kv`. They reach the service through a new `findings` field of the tool context, which the executor binds to the run and its agent (fact 9). The input of no tool names a run or an agent.
+Three built-in tools, exported from `@jrnxf/tiller/tools` as `findings`, like `kv`. They reach the service through a new `findings` field of the tool context, which the executor binds to the run and its agent (fact 9). The input of no tool names a run or an agent.
 
 | Tool | Effect | Input | What it does |
 |---|---|---|---|
