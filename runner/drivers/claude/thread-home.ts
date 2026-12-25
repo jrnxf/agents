@@ -4,7 +4,7 @@
 // `<parent of the data folder>/homes/<thread>`: in the data folder, the
 // deny rule of runner spec 5.9 would block each write of the agent.
 //
-// The runner makes and removes the folder outside the sandbox. So, as for
+// The runner makes and removes the folder itself. So, as for
 // the copies of runner spec 5.9, it follows no link that it did not make: a
 // link or a file in place of a folder stops the start, and a remove takes
 // such an entry away, never what a link names.

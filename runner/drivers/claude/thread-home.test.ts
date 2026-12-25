@@ -1,6 +1,6 @@
 // The remove of the own folder of a thread (runner issue 29, case 2). The
-// runner removes it outside the sandbox of the agent, so it takes a link
-// away as the entry alone.
+// runner removes the folder itself, so it takes a link away as the entry
+// alone.
 import { expect, test } from "bun:test"
 import {
   existsSync,
