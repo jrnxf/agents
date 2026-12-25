@@ -1,6 +1,6 @@
 # A commit test name reads as the opposite of its check
 
-Status: open. Found in the review of PR 850. Not built.
+Status: done in PR 872. Found in the review of PR 850.
 
 Spec: [the owner's git buttons](../spec.md), section 5.2, the commit.
 

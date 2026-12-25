@@ -1,6 +1,6 @@
 # The failed-mark comment leaves out its reason, one guard is dead, and two cases have no test
 
-Status: open. Found in the review of PR 865. Not built.
+Status: done in PR 872. Found in the review of PR 865. The two tests were scored by `docs/testing.md` and not added: a failed write of the mark scored 10, and a process death during the halt scored 40.
 
 Spec: [the runner](../spec.md), section 5.5, the restart rule.
 
