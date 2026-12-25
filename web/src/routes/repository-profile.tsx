@@ -227,14 +227,15 @@ export function RepositoryProfileScreen({
                   default sandbox.
                 </p>
               )}
-              {profile.status === "removed" && (
+              {profile.status === "removed" && profile.approved !== null && (
                 <p
                   data-slot="profile-removed"
                   className="border-t px-3.5 py-3 text-xs text-muted-foreground"
                 >
-                  The default branch has no .agents/profile.jsonc. Runs still
-                  use the approved profile. Approve the removal to use the
-                  default sandbox.
+                  The default branch has no .agents/
+                  {profile.approved.files.fileName}. Runs still use the approved
+                  profile. Approve the removal to run in the default sandbox,
+                  with no profile image and no check.
                 </p>
               )}
             </div>
