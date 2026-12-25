@@ -54,6 +54,11 @@ export type LimitedOptions = {
   tailBytes?: number
   /** Stops the run: it kills the group and throws `RunAborted`. */
   signal?: AbortSignal
+  /**
+   * Gets each chunk of stdout as it comes, in place of the run keeping it:
+   * `out` is then empty and never cut.
+   */
+  onStdout?: (chunk: Uint8Array) => void
 }
 
 type Read = { text: string; cut: boolean }
@@ -61,12 +66,14 @@ type Read = { text: string; cut: boolean }
 /**
  * Reads a stream to its end, or until the reader is cancelled. With a
  * tail, it drops the oldest chunks past it, so it holds at most about the
- * tail and one chunk.
+ * tail and one chunk. With `onChunk`, it hands each chunk to it and keeps
+ * none.
  */
 async function readAll(
   stream: ReadableStream<Uint8Array>,
   cancels: (() => Promise<void>)[],
   tailBytes: number | undefined,
+  onChunk?: (chunk: Uint8Array) => void,
 ): Promise<Read> {
   const reader = stream.getReader()
   cancels.push(() => reader.cancel())
@@ -76,6 +83,10 @@ async function readAll(
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
+    if (onChunk !== undefined) {
+      onChunk(value)
+      continue
+    }
     chunks.push(value)
     size += value.length
     if (tailBytes === undefined) continue
@@ -120,7 +131,7 @@ export async function runLimited(
   const none: Read = { text: "", cut: false }
   const done = Promise.all([
     typeof stdout === "object"
-      ? readAll(stdout, cancels, options.tailBytes)
+      ? readAll(stdout, cancels, options.tailBytes, options.onStdout)
       : none,
     typeof stderr === "object"
       ? readAll(stderr, cancels, options.tailBytes)

@@ -1,5 +1,5 @@
 # Publishes a release: a version tag on main, a GitHub release that carries
-# the packed app as a .tgz file with the Linux runner binaries and their
+# the packed app as a .tgz file with the runner binaries and their
 # SHA256SUMS, and the same .tgz file on npm as @jrnxf/agents.
 # docs/release.md has the steps around it.
 #
@@ -127,7 +127,7 @@ jobs:
       # call as the .tgz file: an immutable release takes no file later.
       - name: Build the runner binaries
         if: steps.release.outputs.packed == 'true'
-        run: bun scripts/build-runner.ts --out "$RUNNER_TEMP/runner" --target linux-x64 --target linux-arm64 --sums
+        run: bun scripts/build-runner.ts --out "$RUNNER_TEMP/runner" --target linux-x64 --target linux-arm64 --target arm64 --sums
 
       # npm publishes the version inside the file, not the one in its name.
       - name: Check the file
