@@ -347,6 +347,12 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(programs("core.editor", `sh -c "~'/x'"`).unsafe).toBe(true)
   // In double quotes, a shell keeps most backslashes.
   expect(programs("core.editor", `"\\l"/x`).programs).toContain("\\l/x")
+  // A nested command keeps the thread path.
+  const joined = "sh -c '/srv/w/a\\'\"\n\"'b/x'"
+  expect(programs("core.editor", joined).programs).toContain("/srv/w/ab/x")
+  // A nested home path in quotes is unsafe.
+  const deep = String.raw`sh -c "sh -c \"sh -c \\\"~'/x'\\\"\""`
+  expect(programs("core.editor", deep).unsafe).toBe(true)
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")

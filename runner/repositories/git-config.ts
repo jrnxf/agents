@@ -125,7 +125,9 @@ function wordsOf(command: string): string[] {
     const char = text[at] ?? ""
     if (quote !== null) {
       if (char === quote) quote = null
-      else if (
+      else if (char === "\\" && quote === '"' && text[at + 1] === "\n") {
+        at += 1
+      } else if (
         char === "\\" &&
         quote === '"' &&
         /[$`"\\\n]/.test(text[at + 1] ?? "")
@@ -135,6 +137,8 @@ function wordsOf(command: string): string[] {
       } else word += char
     } else if (char === '"' || char === "'") {
       quote = char
+    } else if (char === "\\" && text[at + 1] === "\n") {
+      at += 1
     } else if (char === "\\" && at + 1 < text.length) {
       at += 1
       word += text[at] ?? ""
