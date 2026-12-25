@@ -33,7 +33,7 @@ function alive(pid: number): boolean {
  */
 export function markableHomeDir(): string {
   if (root !== undefined) return root
-  const parent = join(homedir(), ".cache", "agents-runner-tests")
+  const parent = join(homedir(), ".cache", "tiller-runner-tests")
   mkdirSync(parent, { recursive: true, mode: 0o700 })
   for (const name of readdirSync(parent)) {
     const pid = /^run-(\d+)-/.exec(name)?.[1]

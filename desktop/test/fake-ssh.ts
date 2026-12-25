@@ -33,9 +33,9 @@ export const FAKE_FINGERPRINT =
   "SHA256:9xQd4mLr2VbT7kZcN1wYhF0sPaE6uGjR3oXtIq5Ue8M"
 
 const ASSETS = [
-  "agents-runner-linux-x64",
-  "agents-runner-linux-arm64",
-  "agents-runner-darwin-arm64",
+  "tiller-runner-linux-x64",
+  "tiller-runner-linux-arm64",
+  "tiller-runner-darwin-arm64",
 ]
 
 export type FakeSsh = {

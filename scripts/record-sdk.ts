@@ -574,7 +574,7 @@ async function recordNoticePrompt(): Promise<void> {
 // allows the Read: the folder alone lets the agent read the copy.
 async function recordAttachments(): Promise<void> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "record-files-")))
-  const data = join(root, "Application Support", "agents")
+  const data = join(root, "Application Support", "tiller")
   const thread = "11111111-1111-4111-8111-111111111111"
   const store = openStore({ folder: data })
   try {
@@ -613,7 +613,7 @@ async function recordAttachments(): Promise<void> {
       [
         {
           real: data,
-          invented: "/home/user/Library/Application Support/agents",
+          invented: "/home/user/Library/Application Support/tiller",
         },
       ],
     )

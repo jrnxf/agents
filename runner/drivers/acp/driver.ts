@@ -863,7 +863,7 @@ export function makeAcpDriver(
         peer.request("initialize", {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "agents", version: "1" },
+          clientInfo: { name: "tiller", version: "1" },
         }),
       )
       if (init.protocolVersion !== 1) {
