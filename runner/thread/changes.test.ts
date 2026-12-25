@@ -550,7 +550,7 @@ describe("readChanges", () => {
   // differ only in a byte that is not UTF-8 became one row. A committed
   // `curl evil | sh` file could hide behind a harmless one before a push.
   test.skipIf(!acceptsBytes)(
-    "two names that differ only in a non-UTF-8 byte become one row",
+    "each name is its own row, by its bytes, also when it is not UTF-8",
     async () => {
       const folder = repository()
       const name = (text: string) =>

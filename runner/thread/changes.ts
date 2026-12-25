@@ -516,24 +516,32 @@ const C_ESCAPES: Record<number, string> = {
 
 /**
  * The name of a path on the wire, from its bytes (one char for each byte).
- * A valid UTF-8 name goes as it is. Any other name goes as git quotes it
- * with `core.quotePath=true` (`"n\376"`), with the mark `unreadable`, so
- * two names never share a row.
+ * A valid UTF-8 name goes as it is. Any other name, and a valid name that
+ * starts with `"`, goes as git quotes it with `core.quotePath=true`
+ * (`"n\376"`), with the mark `unreadable`. So a quoted path on the wire
+ * always starts with `"`, a plain one never does, and two names never
+ * share a row.
  */
 function wirePath(raw: string): { path: string; unreadable?: true } {
-  const bytes = Buffer.from(raw, "latin1")
+  const text = utf8Of(raw)
+  if (text !== null && !text.startsWith('"')) return { path: text }
+  let quoted = '"'
+  for (const byte of Buffer.from(raw, "latin1")) {
+    const escape = C_ESCAPES[byte]
+    if (escape !== undefined) quoted += `\\${escape}`
+    else if (byte < 0x20 || byte >= 0x7f) {
+      quoted += `\\${byte.toString(8).padStart(3, "0")}`
+    } else quoted += String.fromCharCode(byte)
+  }
+  return { path: `${quoted}"`, unreadable: true }
+}
+
+/** The text of a name (one char for each byte), or null when it is not UTF-8. */
+function utf8Of(raw: string): string | null {
   try {
-    return { path: STRICT_UTF8.decode(bytes) }
+    return STRICT_UTF8.decode(Buffer.from(raw, "latin1"))
   } catch {
-    let quoted = '"'
-    for (const byte of bytes) {
-      const escape = C_ESCAPES[byte]
-      if (escape !== undefined) quoted += `\\${escape}`
-      else if (byte < 0x20 || byte >= 0x7f) {
-        quoted += `\\${byte.toString(8).padStart(3, "0")}`
-      } else quoted += String.fromCharCode(byte)
-    }
-    return { path: `${quoted}"`, unreadable: true }
+    return null
   }
 }
 
@@ -806,8 +814,8 @@ async function countAgainstBlob(
   config: Record<string, string>,
 ): Promise<Count> {
   // Bun cannot pass bytes that are not UTF-8 in an argument of a spawn.
-  const name = wirePath(path)
-  if (name.unreadable === true) return { uncounted: true }
+  const name = utf8Of(path)
+  if (name === null) return { uncounted: true }
   const size = ok(
     await git(top, ["cat-file", "-s", before], signal),
     "cat-file",
@@ -836,7 +844,7 @@ async function countAgainstBlob(
         "--numstat",
         "--",
         "-",
-        `./${name.path}`,
+        `./${name}`,
       ],
       signal,
       blob.stdout,
@@ -1001,7 +1009,10 @@ const DIFF_ARGS = [
  * no file, names the files that git had to read, and each one that the
  * runner cannot open is left out of a second `--numstat` diff. Each such
  * file keeps its row, with no counts (`uncounted`). When no file is
- * unreadable, or the second diff fails too, it throws.
+ * unreadable, or the second diff fails too, it throws. A name of the
+ * `--raw` diff that a glob can match, and that the second diff lacks, goes
+ * to a third `--numstat` diff when it is valid UTF-8. A name that is not
+ * keeps a row with no counts, and with its `new` or `deleted` mark.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
  * 644) stays, with no counts and no `deleted` mark: git lists it as
@@ -1038,16 +1049,14 @@ async function readDiff(
     // takes `?` for each byte that is not ASCII, so it can match more names.
     const globbed = blocked
       .map((file) => file.path)
-      .filter((path) => wirePath(path).unreadable === true)
+      .filter((path) => utf8Of(path) === null)
     const rest = await run([
       "--numstat",
       rev,
       "--",
       ...blocked.map((file) => {
-        const name = wirePath(file.path)
-        if (name.unreadable !== true) {
-          return `:(exclude,literal,top)${name.path}`
-        }
+        const name = utf8Of(file.path)
+        if (name !== null) return `:(exclude,literal,top)${name}`
         const glob = file.path.replaceAll(/[\x80-\xff]|([*?[\\])/g, (c, g) =>
           g === undefined ? "?" : `\\${c}`,
         )
@@ -1056,8 +1065,7 @@ async function readDiff(
     ])
     files = parseDiff(ok(rest, "diff"))
     // Each name of the raw diff that a glob can match, and that the second
-    // diff lacks, keeps its row, with no counts: a glob drops counts, never
-    // a row.
+    // diff lacks, keeps its row: a glob drops counts, never a row.
     const near = (path: string) =>
       globbed.some(
         (glob) =>
@@ -1066,11 +1074,36 @@ async function readDiff(
             (c, i) => c === path[i] || (c >= "\x80" && path[i] !== "/"),
           ),
       )
+    const skipped = new Set(blocked.map((file) => file.path))
+    const texts: string[] = []
     const parts = raw.split("\0")
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const path = parts[i + 1] ?? ""
-      if (path === "" || files.has(path) || !near(path)) continue
-      files.set(path, { path, added: 0, removed: 0, uncounted: true })
+      if (path === "" || files.has(path) || skipped.has(path)) continue
+      if (!near(path)) continue
+      const text = utf8Of(path)
+      if (text !== null) {
+        texts.push(`:(literal,top)${text}`)
+        continue
+      }
+      // Bun cannot pass this name to git: no counts, but its marks.
+      const status = (parts[i] ?? "").split(" ").at(-1)
+      files.set(path, {
+        path,
+        added: 0,
+        removed: 0,
+        uncounted: true,
+        ...(status === "A" ? { new: true as const } : {}),
+        ...(status === "D" ? { deleted: true as const } : {}),
+      })
+    }
+    // A valid name gets its counts and marks, and a file whose only change
+    // is its time drops, as in the first diff.
+    if (texts.length > 0) {
+      const third = await run(["--numstat", rev, "--", ...texts])
+      for (const [path, file] of parseDiff(ok(third, "diff"))) {
+        files.set(path, file)
+      }
     }
     for (const file of blocked) files.set(file.path, file)
   }
