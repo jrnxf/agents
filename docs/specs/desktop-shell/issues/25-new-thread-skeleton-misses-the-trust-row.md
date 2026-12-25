@@ -20,6 +20,8 @@ The page jumps at the swap. The spec rule asks for no layout shift.
 
 Save whether the trust row showed on the last visit, as the other skeletons save their shape. When it did, draw a row of the same height in the skeleton.
 
+Also size the bars of the chip skeleton so that they wrap to the same number of lines as the saved chips. Until then, the acceptance check fails at the chip row.
+
 ## Acceptance check
 
 - At 195px, on a page whose repository is not trusted, the page does not move at the swap from the skeleton, on a repeat visit.
