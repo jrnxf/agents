@@ -6,7 +6,10 @@ import {
   PROTOCOL_VERSION,
   type Command,
   type Entry,
+  type Log,
   type ResultEvent,
+  type ThreadState,
+  type ThreadSummary,
 } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
@@ -40,7 +43,7 @@ import {
   stoppedResult,
   type FakeStep,
 } from "@/runner/drivers/fake"
-import { openHubLine, type HubLine } from "@/runner/hub/line"
+import { openHubLine, type HubLine, type LineCore } from "@/runner/hub/line"
 import { systemTimers, type Timers } from "@/runner/hub/liveness"
 import { signIn } from "@/tests/support/sign-in"
 
@@ -235,7 +238,7 @@ async function runTurn(
 
 /** A pairing with a credential that the hub made for this runner. */
 async function pairingFor(
-  core: Runner,
+  core: Pick<Runner, "id">,
   url: string,
   hub = hubId,
 ): Promise<HubPairing> {
@@ -261,7 +264,7 @@ async function pairingFor(
 }
 
 function startLine(
-  core: Runner,
+  core: LineCore,
   pairing: HubPairing,
   timers?: Timers,
 ): HubLine {
@@ -569,4 +572,124 @@ test("a huge model list does not close the hub line again and again", async () =
     128 * 1024,
   )
   expect(welcomes).toBe(1)
+}, 30_000)
+
+// Bug: after `welcome` the runner sent a `state` and a batch for each thread
+// at once. The hub closes a line with 1013 when more than 32 frames wait to
+// be read, so a Mac with more than about 15 threads never got its copy
+// through: the line closed and opened again without end.
+test("a runner with 100 threads gets each copy through on one line", async () => {
+  const count = 100
+  const runner = `runner-${crypto.randomUUID()}`
+  const state: ThreadState = {
+    state: "idle",
+    can: {
+      send: { whileBusy: "none", interrupt: false },
+      cancel: true,
+      approvals: true,
+      attachments: false,
+    },
+    options: [],
+    queued: [],
+  }
+  const logs = new Map<string, Log>()
+  const summaries: ThreadSummary[] = []
+  for (let i = 0; i < count; i++) {
+    const id = crypto.randomUUID()
+    const entries: Entry[] = [
+      {
+        seq: 1,
+        at: 1_000,
+        event: {
+          type: "thread.start",
+          runner,
+          place: {},
+          provider: "fake",
+          model: "m",
+          permissionMode: "default",
+        },
+      },
+      {
+        seq: 2,
+        at: 2_000,
+        turn: "turn-1",
+        event: { type: "user.message", text: `Task ${i}` },
+      },
+    ]
+    logs.set(id, { id: `log-${id}`, entries })
+    summaries.push({
+      id,
+      runner,
+      title: `Thread ${i}`,
+      state: "idle",
+      needsYou: false,
+      place: {},
+      provider: "fake",
+      model: "m",
+      firstAt: 1_000,
+      lastAt: 2_000,
+      seq: entries.length,
+      archived: false,
+    })
+  }
+  const core: LineCore = {
+    id: runner,
+    command: () => Promise.reject(new Error("no command in this test")),
+    refuseFirst: () => null,
+    state: () => state,
+    follow: () => null,
+    threads: () => summaries,
+    markSeen: () => null,
+    watch: () => () => {},
+    logAfter: (thread, after, limit) => {
+      const log = logs.get(thread)
+      return log === undefined
+        ? null
+        : { id: log.id, entries: log.entries.slice(after, after + limit) }
+    },
+  }
+  let hub = startHub()
+  const port = hub.server.port
+  cleanups.push(() => hub.server.stop())
+  let welcomes = 0
+  const counted = (line: LineServer) =>
+    line.onReady((ready) => {
+      if (ready === runner) welcomes += 1
+    })
+  counted(hub.line)
+  // A fixed jitter keeps each wait of the backoff short.
+  const timers = { ...systemTimers, random: () => 0.01 }
+  startLine(core, await pairingFor(core, hub.server.url), timers)
+
+  const full = async () => {
+    const rows = await db.query<{ full: string }>(
+      "SELECT count(*) AS full FROM thread_copies WHERE runner_id = $1 AND seq = 2 AND state IS NOT NULL",
+      [runner],
+    )
+    return Number(rows[0]?.full ?? 0)
+  }
+  await waitFor(async () => (await full()) === count, "each copy").catch(
+    async (error: unknown) => {
+      throw new Error(
+        `${String(error)}: ${await full()} of ${count}, after ${welcomes} welcomes`,
+        { cause: error },
+      )
+    },
+  )
+  expect(welcomes).toBe(1)
+
+  // The hub loses the copy of one thread, then restarts. The next line must
+  // send the state of that thread again, though it did not change.
+  const lost = summaries[0]?.id ?? ""
+  await db.query("DELETE FROM thread_copies WHERE thread_id = $1", [lost])
+  await hub.server.stop()
+  hub = startHub(port)
+  counted(hub.line)
+  await waitFor(async () => (await full()) === count, "the lost copy").catch(
+    async (error: unknown) => {
+      throw new Error(`${String(error)}: ${await full()} of ${count}`, {
+        cause: error,
+      })
+    },
+  )
 }, 30_000)
