@@ -41,6 +41,7 @@ import {
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine, WorkflowLineSkeleton } from "@/components/workflow-line"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { useMinute } from "@/hooks/use-minute"
 import { recall, remember } from "@/lib/remember"
 
@@ -127,6 +128,13 @@ export function useRepositoryPick(
         : null,
     // When the runs fail to load, the picker starts empty.
     pending: list.isPending || (preferred === undefined && recent.isPending),
+    /**
+     * Every read of the list so far failed. A read again resets the query
+     * to pending while it has no data, so this keys on a past error: the
+     * error and its Try again stay in place, and keep focus, while the read
+     * runs.
+     */
+    failed: list.data === undefined && list.errorUpdateCount > 0,
     // Whether the form will open on a repository, so the skeleton holds its
     // workflow line. While the runs load, most forms do.
     expectsRepository:
@@ -184,13 +192,19 @@ export function RepositoryField({
   const { list, value } = pick
   const repositories = list.data
   const picked = repositories?.find((r) => r.name === value) ?? null
+  useFocusAfterList(
+    () => document.getElementById(id),
+    pick.failed,
+    repositories !== undefined,
+    true,
+  )
 
   return (
     <div className="grid gap-1.5" data-slot="repository-field">
       <Label htmlFor={id} className="text-ui">
         Repository
       </Label>
-      {pick.pending ? (
+      {pick.pending && !pick.failed ? (
         <FieldSkeleton workflows={pick.expectsRepository} />
       ) : list.isError || repositories === undefined ? (
         <ListError list={list} />

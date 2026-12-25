@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine } from "@/components/workflow-line"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { AUTO } from "@/lib/thread-defaults"
 import { cn } from "@/lib/utils"
 
@@ -138,34 +139,6 @@ export function AgentPicker({
  * menu, and the start waits for a pick. An agent with a fixed repository,
  * or with none, shows a plain label.
  */
-/**
- * Puts focus on `target` when a read again gives the list after a failure,
- * while `on`. The error line leaves with its Try again control, so focus
- * that was on it falls to the body. Focus that the owner moved elsewhere
- * during the read stays there.
- */
-export function useFocusAfterList(
-  target: React.RefObject<HTMLElement | null>,
-  failed: boolean,
-  listed: boolean,
-  on: boolean,
-) {
-  const wasFailed = React.useRef(false)
-  React.useEffect(() => {
-    if (failed) {
-      wasFailed.current = true
-      return
-    }
-    // A read again in flight: the list may still come.
-    if (!wasFailed.current || !listed) return
-    wasFailed.current = false
-    const active = document.activeElement
-    if (on && (active === null || active === document.body)) {
-      target.current?.focus({ preventScroll: true })
-    }
-  }, [target, failed, listed, on])
-}
-
 export function RepositoryPicker({
   mode,
   pick,
@@ -202,9 +175,12 @@ export function RepositoryPicker({
   // A Try again in the open menu keeps the focus in the menu: on its search
   // field when the list comes, as the search field holds it at the open.
   const search = React.useRef<HTMLInputElement>(null)
-  const listShown =
-    !pick.pending && !pick.list.isError && pick.list.data !== undefined
-  useFocusAfterList(search, !pick.pending && !listShown, listShown, open)
+  useFocusAfterList(
+    () => search.current,
+    pick.failed,
+    pick.list.data !== undefined,
+    open,
+  )
   if (mode.kind === "none") {
     // The label never shrinks: a cut "No repository" loses its meaning. The
     // row of the foot wraps it to a line of its own when it does not fit.
@@ -326,7 +302,7 @@ export function RepositoryPicker({
             onPick(picked.name)
           }}
         />
-        {pick.pending ? (
+        {pick.pending && !pick.failed ? (
           <div aria-hidden className="flex flex-col gap-1 p-1">
             <div className="flex h-8 items-center px-2">
               <Skeleton className="h-3 w-36" />

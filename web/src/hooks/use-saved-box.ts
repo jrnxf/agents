@@ -1,9 +1,21 @@
 import * as React from "react"
 
-import { remember } from "@/lib/remember"
+import { recall, remember } from "@/lib/remember"
 
 /** The box of a composer at rest, as the browser keeps it. */
 export type SavedBox = { width: number; height: number }
+
+/**
+ * The height that a box saved under `key` had at rest, when it had the same
+ * width as now: a new width can wrap the box to another height.
+ */
+export function savedHeight(key: string, width: number): number | null {
+  const box = recall<Partial<SavedBox>>(key)
+  if (box === null || typeof box.height !== "number" || box.width !== width) {
+    return null
+  }
+  return box.height
+}
 
 /**
  * Remembers the box of a composer under `key` while it is at rest: the

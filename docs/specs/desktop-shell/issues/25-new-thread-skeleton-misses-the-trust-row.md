@@ -34,7 +34,7 @@ No new test. The repo rule says a browser test does not assert a layout. PR 866 
 ## What the build did
 
 - The phone page saves the label of each repository chip and whether the trust row showed for the first one. The skeleton draws the chips and the trust row with clear text under the bars, so they wrap to the same lines at any width.
-- The desktop page saves the height of its composer at rest, with no hand pick: the state that the next visit opens with. The skeleton takes it at the same width, so a long repository name that wraps the foot does not move the page.
+- The desktop page saves the height of its composer at rest, with no hand pick: the state that the next visit opens with. The skeleton takes it at the same width, so a long repository name that wraps the foot does not move the page. With a box taller than the default, the skeleton draws its bars in the two rows of the foot.
 - The committed shape check of this page (the trust row part, `--trusted`, `--long`) comes with PR 911.
 
 ## Dependencies

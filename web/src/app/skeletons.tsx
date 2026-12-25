@@ -23,11 +23,7 @@ import {
   findingGrid,
   findingList,
 } from "@/components/known-issues"
-import {
-  COMPOSER_BOX,
-  COMPOSER_FOOT,
-  type ComposerBox,
-} from "@/components/new-thread/composer"
+import { COMPOSER_BOX, COMPOSER_FOOT } from "@/components/new-thread/composer"
 import { Chevron, fixedLabel, monoName } from "@/components/new-thread/pickers"
 import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
@@ -41,6 +37,7 @@ import {
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
+import { savedHeight } from "@/hooks/use-saved-box"
 import { recall } from "@/lib/remember"
 import { readsHost } from "@/lib/shell"
 import { useWantedDefaults } from "@/lib/thread-defaults"
@@ -70,10 +67,9 @@ function keepTicketsHeight(el: HTMLElement | null) {
  * at rest at this width on the last visit. Its repository can wrap the foot.
  */
 function keepComposerHeight(el: HTMLElement | null) {
-  const box = recall<ComposerBox>(COMPOSER_BOX)
-  if (el && box && box.width === el.clientWidth) {
-    el.style.minHeight = `${box.height}px`
-  }
+  if (el === null) return
+  const height = savedHeight(COMPOSER_BOX, el.clientWidth)
+  if (height !== null) el.style.minHeight = `${height}px`
 }
 
 /**

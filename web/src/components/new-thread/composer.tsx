@@ -29,12 +29,12 @@ import {
   EffortPicker,
   ModelPicker,
   RepositoryPicker,
-  useFocusAfterList,
 } from "@/components/new-thread/pickers"
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
 import { Button } from "@/components/ui/button"
-import { useSavedBox } from "@/hooks/use-saved-box"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
+import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
 import { useUploads } from "@/hooks/use-uploads"
 import { recall, remember } from "@/lib/remember"
 import {
@@ -61,7 +61,6 @@ export type ComposerHandle = {
  * repository name wraps the foot of the composer to a second row.
  */
 export const COMPOSER_BOX = "new-thread-composer-box"
-export type ComposerBox = { width: number; height: number }
 
 /**
  * Where the browser keeps the faces of the foot at rest from the last
@@ -102,11 +101,10 @@ function useHeldBox(
 ) {
   React.useLayoutEffect(() => {
     const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
-    const box = recall<ComposerBox>(COMPOSER_BOX)
-    if (!held || !root || box === null || box.width !== root.clientWidth) {
-      return
-    }
-    root.style.minHeight = `${box.height}px`
+    if (!held || !root) return
+    const height = savedHeight(COMPOSER_BOX, root.clientWidth)
+    if (height === null) return
+    root.style.minHeight = `${height}px`
     return () => {
       root.style.minHeight = ""
     }
@@ -222,13 +220,9 @@ export function NewThreadComposer({
   // a list that fails shows the short composer at once. (A query that is off
   // stays pending, so only pick mode counts.)
   const pickMode = mode.kind === "pick"
-  // With no list, the picker has nothing to show, so the error line says so.
-  // A read again resets the query to pending while it has no data, so the
-  // line keys on a past error and stays until a list comes.
-  const listFailed =
-    pickMode &&
-    repositoryPick.list.data === undefined &&
-    repositoryPick.list.errorUpdateCount > 0
+  // With no list, the picker has nothing to show, so the error line says so,
+  // and stays through a read again until a list comes.
+  const listFailed = pickMode && repositoryPick.failed
   // The error line shows one error: a refusal or a failed start comes
   // before the list error. When the line does not say that the list failed,
   // the error in the menu is the live alert.
@@ -267,7 +261,7 @@ export function NewThreadComposer({
   useHeldBox(field, listLate)
   // With the menu open, the menu keeps the focus (RepositoryPicker).
   useFocusAfterList(
-    field,
+    () => field.current,
     listFailed,
     repositoryPick.list.data !== undefined,
     !repoOpen,

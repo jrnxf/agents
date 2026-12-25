@@ -62,7 +62,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
-import { type SavedBox, useSavedBox } from "@/hooks/use-saved-box"
+import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
 import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
@@ -90,15 +90,28 @@ function NewThreadPrompt() {
   )
 }
 
-/** The chips, the mode and model picks, and Send, as bars. */
-const CHIP_BARS = [
-  "w-24 rounded-md",
-  "w-20 rounded-md",
-  "ml-auto w-16 rounded-md",
+/** The repository and place chips, as bars. */
+const TOOL_BARS = ["w-24 rounded-md", "w-20 rounded-md"]
+
+/** The provider, mode and model picks, and Send, as bars. */
+const OPTION_BARS = [
+  "w-16 rounded-md",
   "w-16 rounded-md",
   "w-20 rounded-md",
   "w-7 rounded-full",
 ]
+
+/** The height of the desktop skeleton box when the foot is one row. */
+const DESKTOP_BOX_HEIGHT = 111
+
+function Bars({ bars }: { bars: string[] }) {
+  return bars.map((bar, place) => (
+    // A fixed list: two bars can share a class.
+    <div key={place} className={cn("h-7 overflow-hidden", bar)}>
+      <Skeleton className="size-full" />
+    </div>
+  ))
+}
 
 /**
  * Where the browser keeps the box of the desktop composer at rest from the
@@ -119,21 +132,19 @@ export function ProtocolNewThreadSkeleton() {
 
 function DesktopNewThreadSkeleton() {
   const box = React.useRef<HTMLDivElement>(null)
-  // The saved height, before paint, at the same width.
+  // A taller box has a foot of two rows: the chips on the first, and the
+  // picks and Send on the second, at the right.
+  const [twoRows, setTwoRows] = React.useState(false)
+  // The saved height, before paint, at the same width. The composer root has
+  // no border, so its client width is its whole width. This box has a
+  // border: its whole width is the one to match.
   React.useLayoutEffect(() => {
     const node = box.current
-    const saved = recall<SavedBox>(DESKTOP_BOX)
-    if (
-      node === null ||
-      saved === null ||
-      typeof saved.height !== "number" ||
-      // The composer root has no border, so its client width is its whole
-      // width. This box has a border: its whole width is the one to match.
-      saved.width !== node.offsetWidth
-    ) {
-      return
-    }
-    node.style.height = `${saved.height}px`
+    if (node === null) return
+    const height = savedHeight(DESKTOP_BOX, node.offsetWidth)
+    if (height === null) return
+    node.style.height = `${height}px`
+    setTwoRows(height > DESKTOP_BOX_HEIGHT)
   }, [])
   return (
     <div
@@ -147,18 +158,29 @@ function DesktopNewThreadSkeleton() {
         <div className={composerColumn}>
           <div
             ref={box}
-            className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5"
+            className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5 pb-3"
           >
             <span className="flex h-5 items-center px-1">
               <Skeleton className="h-3 w-32" />
             </span>
-            <div className="flex items-center gap-2">
-              {CHIP_BARS.map((bar) => (
-                <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
-                  <Skeleton className="size-full" />
+            {/* A 28px bar sits in the middle of a 32px row of the foot,
+                so the box keeps 12px under the bars. */}
+            {twoRows ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <Bars bars={TOOL_BARS} />
                 </div>
-              ))}
-            </div>
+                <div className="flex items-center justify-end gap-2">
+                  <Bars bars={OPTION_BARS} />
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Bars bars={TOOL_BARS} />
+                <span className="ml-auto" />
+                <Bars bars={OPTION_BARS} />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -510,9 +532,10 @@ export function ProtocolNewThreadPage({
   // trust dialog: a new folder and its trust start on the Mac.
   const phone = useIsPhone()
   const first = listed[0]
-  // An empty list saves no chips, so the next skeleton draws no old chips
-  // over "No repository yet". A runner that is down says nothing of the
-  // list, so the last shape stays.
+  // An empty list saves an empty chip list, so the next skeleton draws no
+  // old chips. It draws the three bars of a first visit, while the page
+  // shows "No repository yet" (rare, and as on main). A runner that is down
+  // says nothing of the list, so the last shape stays.
   const firstNeedsTrust =
     first !== undefined && phone && trust.needsTrust(first.folder)
   const phoneShape = React.useMemo<PhoneShape | null>(
