@@ -31,8 +31,11 @@ import {
   RepositoryPicker,
 } from "@/components/new-thread/pickers"
 import { depart } from "@/components/new-thread/send-motion"
-import { useRepositoryPick } from "@/components/repository-field"
-import { Button } from "@/components/ui/button"
+import {
+  RetryButton,
+  RetryStatus,
+  useRepositoryPick,
+} from "@/components/repository-field"
 import { useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
 import { useUploads } from "@/hooks/use-uploads"
@@ -483,18 +486,11 @@ export function NewThreadComposer({
         start.error?.message ??
         (lineSaysListFailed ? (
           <>
-            Couldn’t read the repositories.
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="ml-auto aria-disabled:pointer-events-none"
-              disabled={repositoryPick.list.isFetching}
-              focusableWhenDisabled
-              onClick={() => void repositoryPick.list.refetch()}
-            >
-              <span className="text-foreground">Try again</span>
-            </Button>
+            <span>
+              Couldn’t read the repositories.
+              <RetryStatus list={repositoryPick.list} />
+            </span>
+            <RetryButton list={repositoryPick.list} className="ml-auto" />
           </>
         ) : undefined)
       }

@@ -93,16 +93,11 @@ function NewThreadPrompt() {
 /** The repository and place chips, as bars. */
 const TOOL_BARS = ["w-24 rounded-md", "w-20 rounded-md"]
 
-/** The provider, mode and model picks, and Send, as bars. */
-const OPTION_BARS = [
-  "w-16 rounded-md",
-  "w-16 rounded-md",
-  "w-20 rounded-md",
-  "w-7 rounded-full",
-]
+/** The provider, mode and model picks, as bars. */
+const PICK_BARS = ["w-16 rounded-md", "w-16 rounded-md", "w-20 rounded-md"]
 
-/** The height of the desktop skeleton box when the foot is one row. */
-const DESKTOP_BOX_HEIGHT = 111
+/** The picks and Send, as bars. */
+const OPTION_BARS = [...PICK_BARS, "w-7 rounded-full"]
 
 function Bars({ bars }: { bars: string[] }) {
   return bars.map((bar, place) => (
@@ -143,8 +138,12 @@ function DesktopNewThreadSkeleton() {
     if (node === null) return
     const height = savedHeight(DESKTOP_BOX, node.offsetWidth)
     if (height === null) return
+    // The box at its class height has a foot of one row. (An effect that
+    // runs again must not read the height it set.)
+    node.style.height = ""
+    const oneRow = node.offsetHeight
     node.style.height = `${height}px`
-    setTwoRows(height > DESKTOP_BOX_HEIGHT)
+    setTwoRows(height > oneRow)
   }, [])
   return (
     <div
@@ -177,8 +176,9 @@ function DesktopNewThreadSkeleton() {
             ) : (
               <div className="flex items-center gap-2">
                 <Bars bars={TOOL_BARS} />
-                <span className="ml-auto" />
-                <Bars bars={OPTION_BARS} />
+                <div className="ml-auto flex items-center gap-2">
+                  <Bars bars={OPTION_BARS} />
+                </div>
               </div>
             )}
           </div>
@@ -362,6 +362,9 @@ export function ProtocolNewThreadPage({
       whileChecking(query.state.data) || retryDown(query),
   })
   const providers = providersQuery.data ?? []
+  // The loader does not wait for the providers, so the page can show first.
+  const providersLoading =
+    providersQuery.data === undefined && !providersQuery.isError
   const info = infoQuery.data ?? null
   const summaries = threadsQuery.data ?? NO_SUMMARIES
   const missing =
@@ -660,7 +663,7 @@ export function ProtocolNewThreadPage({
             plus={() => setPlusOpen(true)}
             plusRef={plusButton}
             className={PHONE_BOX}
-            error={reason ?? noProviders ?? error ?? unreachable}
+            error={errorLine}
           />
           <PlusSheet
             open={plusOpen}
@@ -719,26 +722,32 @@ export function ProtocolNewThreadPage({
               </>
             }
             options={
-              providerPick &&
-              modePick &&
-              modelPick && (
-                <>
-                  <Pick
-                    pick={providerPick}
-                    label="Provider"
-                    onPick={pickProvider}
-                  />
-                  <Pick
-                    pick={modePick}
-                    label="Mode"
-                    icon={<ShieldIcon className="size-3.5" />}
-                    onPick={setPickedMode}
-                  />
-                  <Pick pick={modelPick} label="Model" onPick={pickModel} />
-                </>
+              providersLoading ? (
+                // The picks as bars while the providers load, so the foot
+                // wraps as it will with them, and the box keeps its height.
+                <Bars bars={PICK_BARS} />
+              ) : (
+                providerPick &&
+                modePick &&
+                modelPick && (
+                  <>
+                    <Pick
+                      pick={providerPick}
+                      label="Provider"
+                      onPick={pickProvider}
+                    />
+                    <Pick
+                      pick={modePick}
+                      label="Mode"
+                      icon={<ShieldIcon className="size-3.5" />}
+                      onPick={setPickedMode}
+                    />
+                    <Pick pick={modelPick} label="Model" onPick={pickModel} />
+                  </>
+                )
               )
             }
-            error={reason ?? noProviders ?? error ?? unreachable}
+            error={errorLine}
           />
         </div>
       </div>
