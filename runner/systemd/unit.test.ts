@@ -103,6 +103,12 @@ test("a refused install with a linked data path leaves no new folder", async () 
   await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
   expect(readdirSync(target)).toEqual([])
   expect(calls).toEqual([])
+
+  // A data folder that was there before keeps what it holds.
+  mkdirSync(join(target, "data"))
+  writeFileSync(join(target, "data", "kept"), "")
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(join(target, "data"))).toEqual(["kept"])
 })
 
 test("a bad logs path tells the owner to set AGENTS_RUNNER_LOGS", async () => {

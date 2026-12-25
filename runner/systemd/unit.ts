@@ -17,10 +17,11 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   writeFile,
 } from "node:fs/promises"
 import { homedir } from "node:os"
-import { isAbsolute, join, resolve } from "node:path"
+import { dirname, isAbsolute, join, resolve } from "node:path"
 
 import { systemClock, type AgentStatus, type Clock } from "../launchd/agent"
 import { socketLink, type RunnerLink } from "../launchd/link"
@@ -270,7 +271,13 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
     try {
       real = unitSafe(await realpath(data))
     } catch (error) {
-      if (made !== undefined) await rm(made, { recursive: true, force: true })
+      if (made !== undefined) {
+        // Only empty folders go, so nothing that someone else wrote is lost.
+        for (let dir = data; ; dir = dirname(dir)) {
+          await rmdir(dir).catch(() => undefined)
+          if (dir === made || dir === dirname(dir)) break
+        }
+      }
       throw error
     }
     const binFolder = join(real, "bin")
