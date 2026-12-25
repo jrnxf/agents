@@ -219,8 +219,9 @@ function useFitFacts() {
       for (const fact of wrap.children) {
         if (!(fact instanceof HTMLElement)) continue
         // A fact that the box clips leaves the Tab order, so the focus
-        // never lands on a figure out of sight.
-        fact.inert = full
+        // never lands on a figure out of sight. It stays in the name of the
+        // facts button, and a focused figure keeps the focus.
+        outOfTabOrder(fact, full)
         // A fact with no box (max-md:hidden) has no rects. checkVisibility()
         // needs Safari 17.4, and the phone check runs on iOS 16.4.
         if (full || fact.getClientRects().length === 0) continue
@@ -243,7 +244,7 @@ function useFitFacts() {
           cut = room >= step + lead + 32
           if (cut) width = room
         }
-        fact.inert = !cut
+        outOfTabOrder(fact, !cut)
       }
       wrap.style.width = `${Math.ceil(width)}px`
     }
@@ -492,4 +493,11 @@ export function RunDetailsPanel({
       </dl>
     </CollapsibleContent>
   )
+}
+
+/** Takes the controls of a clipped fact out of the Tab order, or puts them back. */
+function outOfTabOrder(fact: HTMLElement, out: boolean) {
+  for (const control of fact.querySelectorAll<HTMLElement>("[tabindex]")) {
+    control.tabIndex = out ? -1 : 0
+  }
 }
