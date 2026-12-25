@@ -3877,8 +3877,8 @@ describe("the summary facts", () => {
   })
 
   // A disk error that fails the commit of the restart check can fail the
-  // write of the failed mark too. The host still stops, and the error of the
-  // commit throws, not the error of the mark.
+  // write of the failed mark too. Through the failed commit, the host still
+  // stops, and the error of the commit throws, not the error of the mark.
   test("a failed write of the failed mark still stops the host with the error of the check", async () => {
     const folder = mkdtempSync(join(tmpdir(), "runner-host-"))
     folders.push(folder)
