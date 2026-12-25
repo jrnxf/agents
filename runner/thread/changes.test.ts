@@ -638,6 +638,20 @@ describe("readChanges", () => {
     },
   )
 
+  // Review of PR 850: a valid name with a tab went raw, while git quotes it.
+  test("a name with a tab goes as git quotes it", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a\tb"), "one\n")
+
+    const changes = await readChanges(folder)
+
+    const quoted = String.raw`"a\tb"`
+    expect(git(folder, "status", "--short").slice(3)).toBe(quoted)
+    expect(changes?.uncommitted.files).toEqual([
+      { path: quoted, added: 1, removed: 0, new: true, unreadable: true },
+    ])
+  })
+
   test("a file replacing a submodule with no local blob leaves other counts intact", async () => {
     const folder = repository()
     // A gitlink names a commit in another repository, not a local blob.

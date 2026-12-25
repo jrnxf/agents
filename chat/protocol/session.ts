@@ -487,8 +487,9 @@ export type PlaceFile = {
    */
   uncommitted?: true
   /**
-   * The name is not valid UTF-8, or starts with `"`, and `path` is the name
-   * as git quotes it (`"n\376"`, as `core.quotePath=true` prints it).
+   * The name is not valid UTF-8, starts with `"` or holds a control byte,
+   * and `path` is the name as git quotes it (`"n\376"`, as
+   * `core.quotePath=true` prints it).
    */
   unreadable?: true
 }

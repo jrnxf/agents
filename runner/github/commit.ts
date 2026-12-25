@@ -34,6 +34,7 @@
 // commit. Only a sandbox that keeps the top `.git` read-only stops it.
 
 import {
+  HIDDEN_CHAR,
   PLACE_FILES_CAP,
   REFUSAL,
   type Command,
@@ -72,31 +73,64 @@ function pathProblem(path: string): string | null {
     path.startsWith("-") ||
     parts.some((part) => part === "" || part === "." || part === "..")
   ) {
-    return `A ticked path is outside the work tree: ${path}.`
+    return `A ticked path is outside the work tree: ${shown(path)}.`
   }
   return null
 }
 
 /**
  * The bytes of a ticked path. The changes list sends a name that is not
- * UTF-8, or that starts with `"`, as git quotes it (`"n\376"`, quote.c),
- * and `update-index` takes the bytes of the name. Null for a quoted path
- * that git would not write.
+ * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
+ * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
+ * the name. Null for a 0 byte, or a quoted path that git would not write.
  */
 function pathBytes(path: string): Buffer | null {
-  if (!path.startsWith('"')) return Buffer.from(path)
-  const body = /^"((?:[^"\\]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
-    path,
-  )?.[1]
+  if (!path.startsWith('"')) {
+    const bytes = Buffer.from(path)
+    return bytes.includes(0) ? null : bytes
+  }
+  const body =
+    /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
+      path,
+    )?.[1]
   if (body === undefined) return null
-  return Buffer.concat(
-    body.split(/(\\[0-3][0-7]{2}|\\.)/).map((part) => {
-      if (!part.startsWith("\\")) return Buffer.from(part)
-      if (part.length === 4) return Buffer.of(Number.parseInt(part.slice(1), 8))
-      // `\a` to `\r` are the bytes 7 to 13, in this order.
-      const at = "abtnvfr".indexOf(part.slice(1))
-      return Buffer.of(at === -1 ? part.charCodeAt(1) : 7 + at)
-    }),
+  const bytes: number[] = []
+  for (const part of body.split(/(\\[0-3][0-7]{2}|\\.)/)) {
+    if (!part.startsWith("\\")) {
+      for (const char of part) bytes.push(char.charCodeAt(0))
+      continue
+    }
+    if (part.length === 4) {
+      const byte = Number.parseInt(part.slice(1), 8)
+      // Git writes `\a` to `\r` for the bytes 7 to 13, a printable byte as
+      // it is, and never a 0 byte.
+      if (
+        byte === 0 ||
+        (byte >= 7 && byte <= 13) ||
+        (byte >= 0x20 && byte < 0x7f)
+      ) {
+        return null
+      }
+      bytes.push(byte)
+      continue
+    }
+    // `\a` to `\r` are the bytes 7 to 13, in this order.
+    const at = "abtnvfr".indexOf(part.slice(1))
+    bytes.push(at === -1 ? part.charCodeAt(1) : 7 + at)
+  }
+  return Buffer.from(bytes)
+}
+
+/** Each hidden character, with the `g` flag to find each one. */
+const HIDDEN_CHARS = new RegExp(HIDDEN_CHAR.source, "gu")
+
+/** A path for a message: each hidden character as `\uXXXX`. */
+function shown(path: string): string {
+  return path.replace(HIDDEN_CHARS, (char) =>
+    Array.from(
+      { length: char.length },
+      (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`,
+    ).join(""),
   )
 }
 
@@ -232,7 +266,9 @@ async function commit(
   const named = new Map<string, string>()
   for (const path of paths) {
     const bytes = pathBytes(path)
-    if (bytes === null) return failed(`A ticked path is not a name: ${path}.`)
+    if (bytes === null || pathProblem(bytes.toString("latin1")) !== null) {
+      return failed(`A ticked path is not a name: ${shown(path)}.`)
+    }
     named.set(bytes.toString("latin1"), path)
   }
   const { config, drivers } = await noFilters(top, signal, repository)
@@ -247,7 +283,7 @@ async function commit(
   if (filtered !== undefined) {
     return {
       code: REFUSAL.cleanFilter,
-      message: `${named.get(filtered) ?? filtered} uses a git filter. Commit it from a terminal.`,
+      message: `${shown(named.get(filtered) ?? filtered)} uses a git filter. Commit it from a terminal.`,
     }
   }
 

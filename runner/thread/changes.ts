@@ -517,14 +517,15 @@ const C_ESCAPES: Record<number, string> = {
 /**
  * The name of a path on the wire, from its bytes (one char for each byte).
  * A valid UTF-8 name goes as it is. Any other name, and a valid name that
- * starts with `"`, goes as git quotes it with `core.quotePath=true`
- * (`"n\376"`), with the mark `unreadable`. So a quoted path on the wire
- * always starts with `"`, a plain one never does, and two names never
- * share a row.
+ * starts with `"` or holds a byte below 0x20 or 0x7f, goes as git quotes
+ * it with `core.quotePath=true` (`"n\376"`, `"a\tb"`), with the mark
+ * `unreadable`. So a quoted path on the wire always starts with `"`, a
+ * plain one never does, and two names never share a row.
  */
 function wirePath(raw: string): { path: string; unreadable?: true } {
   const text = utf8Of(raw)
-  if (text !== null && !text.startsWith('"')) return { path: text }
+  const control = Buffer.from(raw, "latin1").some((b) => b < 0x20 || b === 0x7f)
+  if (text !== null && !text.startsWith('"') && !control) return { path: text }
   let quoted = '"'
   for (const byte of Buffer.from(raw, "latin1")) {
     const escape = C_ESCAPES[byte]
@@ -1013,6 +1014,9 @@ const DIFF_ARGS = [
  * `--raw` diff that a glob can match, and that the second diff lacks, goes
  * to a third `--numstat` diff when it is valid UTF-8. A name that is not
  * keeps a row with no counts, and with its `new` or `deleted` mark.
+ * Past 1000 valid names, or past the room that an exec gives, each one
+ * keeps a row with no counts as well: there, a file whose only change is
+ * its time keeps its row, while under the cap it drops.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
  * 644) stays, with no counts and no `deleted` mark: git lists it as

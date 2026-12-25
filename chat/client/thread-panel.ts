@@ -328,7 +328,10 @@ export type ChangedFile = {
   uncounted: boolean
   /** The branch view only: the file has changes that are not committed. */
   uncommitted: boolean
-  /** The name is not UTF-8 or starts with `"`: `path` is as git quotes it. */
+  /**
+   * The name is not UTF-8, starts with `"` or holds a control byte: `path`
+   * is as git quotes it.
+   */
   unreadable: boolean
 }
 
