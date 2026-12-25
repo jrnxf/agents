@@ -7,7 +7,12 @@ import { join } from "node:path"
 import { isStored, type SessionState } from "../protocol"
 import { createEventMapper } from "../server"
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
-import { summaryStatus, threadStatus, threadTurns } from "./thread-turns"
+import {
+  createThreadTurnsCache,
+  summaryStatus,
+  threadStatus,
+  threadTurns,
+} from "./thread-turns"
 
 import type { SDKMessage as SdkMessage } from "@anthropic-ai/claude-agent-sdk"
 
@@ -1226,6 +1231,82 @@ describe("threadTurns", () => {
       { text: "No result.", retry: false },
       null,
     ])
+  })
+})
+
+describe("the turn cache", () => {
+  // A kept turn must change when a later entry changes it: an answer that
+  // comes with no turn, the message right after a stop, a limit that resets.
+  test("a kept turn never shows a stale line, and an unchanged turn keeps its object", () => {
+    const resetsAt = Date.UTC(2026, 11, 20, 16, 0) / 1000
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Open the pull request") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "approval",
+          id: "approval-1",
+          step: 1,
+          toolName: "pr.open",
+          question: "Open a pull request?",
+          effect: "",
+          fields: [],
+          state: "pending",
+        },
+      },
+      ...say("a", 2, "I wait for the answer.", 2 * s),
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+      { turn: "b", at: 5 * s, body: message("Fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+      {
+        turn: null,
+        at: 6 * s,
+        body: { type: "approval.update", id: "approval-1", state: "cancelled" },
+      },
+      { turn: "b", at: 6 * s, body: runStart() },
+      ...bash("b", 3, "bun test", 7 * s, 9 * s),
+      {
+        turn: "b",
+        at: 10 * s,
+        body: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+      { turn: "b", at: 11 * s, body: result("error") },
+    ]
+    const cache = createThreadTurnsCache()
+    let log = initialThreadLog()
+    let previous: ReturnType<typeof threadTurns> = []
+    for (const [index, { turn, at, body }] of lines.entries()) {
+      log = reduceThreadLog(log, {
+        type: "frame",
+        frame: {
+          type: "event",
+          cursor: `log:${index + 1}`,
+          event: entry(body, index + 1, at, turn),
+        },
+      })
+      for (const now of [12 * s, resetsAt * 1000 - 1, resetsAt * 1000]) {
+        const kept = threadTurns({ log, now, clock }, cache)
+        expect(kept).toEqual(threadTurns({ log, now, clock }))
+        // A step of turn b leaves the ended turn a as it was. (The message
+        // of b decides the stop line of a, so it changes a.)
+        if (turn === "b" && body.type !== "user.message") {
+          expect(kept[0]).toBe(previous[0])
+        }
+        previous = kept
+      }
+    }
   })
 })
 

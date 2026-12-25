@@ -5,6 +5,7 @@
 // fake source of a dev build and a real runner look the same to it.
 import {
   formatDuration,
+  createThreadTurnsCache,
   limitResetsOf,
   repositoryLabel,
   shownState,
@@ -1262,9 +1263,12 @@ export function ThreadView({
   )
   const now = useRunnerNow(working, log.clockOffsetMs, limitResets)
   const placeFolder = summary?.place.folder ?? null
+  // The turns of the last fold, so a new entry folds only its own turn.
+  // A turn of another log never matches: the key holds its entry objects.
+  const [turnsCache] = React.useState(createThreadTurnsCache)
   const turns = React.useMemo(
-    () => threadTurns({ log, now, placeFolder }),
-    [log, now, placeFolder],
+    () => threadTurns({ log, now, placeFolder }, turnsCache),
+    [log, now, placeFolder, turnsCache],
   )
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
