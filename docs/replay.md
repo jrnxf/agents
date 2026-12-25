@@ -67,20 +67,24 @@ The cast costs about 1.4GB of disk for a 327s run, about 19,600 jpgs. It slows t
 
 ## Check the shape of a skeleton
 
-A skeleton must take the shape of the page that loads after it, so nothing moves at the swap. `e2e/shape.ts` checks the protocol new thread page on a narrow phone. It builds a dev web app to `build/web-dev`, which reads the fake thread source in the page, and serves it with the fake service. It holds the fake source for 3s, so the skeleton shows. It opens the page twice: a first visit with an empty browser store, and a repeat visit that reads what the first one saved.
+A skeleton must take the shape of the page that loads after it, so nothing moves at the swap. `e2e/shape.ts` checks two pages, with the fake service. It holds the data of the page for 3s, so the skeleton shows. It opens each page twice: a first visit with an empty browser store, and a repeat visit that reads what the first one saved.
+
+- `--page new-thread` (the default): the protocol new thread page, on a phone. It builds a dev web app to `build/web-dev`, which reads the fake thread source in the page, and holds that source.
+- `--page run`: the run page, at any width. It builds a production web app to `build/web-shape`. A dev build runs each effect twice, which cancels a run read that takes over 1s. The check holds the run row, and checks three kinds of run: one with a workspace (a composer with the Skills button), one with no workspace (a composer with no Skills button) and one whose workspace went (no composer). It visits each kind once, then each kind again. Only the repeat visits count, because a first visit cannot know the run.
 
 ```sh
-bun run shape                # 195x700
+bun run shape                          # the new thread page, 195x700
 bun run shape --width 390
+bun run shape --page run --width 270
 ```
 
-It writes to `replays/shape-<width>-<time>/`:
+It writes to `replays/shape-<page>-<width>-<time>/`:
 
-- `report.md`: the top and the height of each part, in the skeleton and after load, for each visit. The parts are the header, the repository label, the chips and the composer.
-- `first-skeleton.png`, `first-loaded.png`, `repeat-skeleton.png`, `repeat-loaded.png`.
+- `report.md`: the top and the height of each part, in the skeleton and after load, for each visit. On the new thread page the parts are the header, the repository label, the chips and the composer. On the run page they are the header, the chat, the composer and the Skills button, and the report has a column for each skeleton that showed (the route skeleton, then the page skeleton).
+- `<visit>-skeleton.png` and `<visit>-loaded.png` for each visit.
 - `shape.json`: each frame where a part moved.
 
-The command exits 1 when a part has another height or top after load, and 2 when it cannot measure. For example, a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part gives 2. A missing part gives 2 also when another part moved.
+The command exits 1 when a part has another height or top after load, and 2 when it cannot measure. For example, a width of 768px or more on the new thread page, a failed build, a timeout, a missing part or an error in the page gives 2. A page error prints its stack. A missing part gives 2 also when another part moved. On the run page a part may be missing on both sides (no composer), but a part on one side only counts as a move.
 
 `--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--out <dir>` the output folder. `--no-build` uses the build that is there.
 
