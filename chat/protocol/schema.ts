@@ -500,6 +500,7 @@ export const noteEventSchema = z.looseObject({
 export const restartFailedEventSchema = z.looseObject({
   type: z.literal("restart.failed"),
 })
+export type RestartFailedEvent = z.infer<typeof restartFailedEventSchema>
 
 export const runCancelEventSchema = z.looseObject({
   type: z.literal("run.cancel"),
@@ -1211,6 +1212,7 @@ export type ThreadEvent =
   | ThreadUpdateEvent
   | PrLinkEvent
   | PrMergeCancelledEvent
+  | RestartFailedEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1322,6 +1324,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["thread.update", threadUpdateEventSchema],
   ["pr.link", prLinkEventSchema],
   ["pr.merge.cancelled", prMergeCancelledEventSchema],
+  ["restart.failed", restartFailedEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

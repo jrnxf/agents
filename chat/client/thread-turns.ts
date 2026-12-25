@@ -817,7 +817,11 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
     const type = entry.event.type as string
     const turn: string | null =
       entry.turn ??
-      (type === "pr.link" || type === "pr.merge.cancelled" ? last : null)
+      (type === "pr.link" ||
+      type === "pr.merge.cancelled" ||
+      type === "restart.failed"
+        ? last
+        : null)
     if (turn === null) continue
     last = turn
     const own = turns.get(turn)
