@@ -33,11 +33,13 @@ import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
+import { composerPlaceholder, RUN_FIELD } from "@/components/run/composer"
 import {
-  composerPlaceholder,
-  RUN_FIELD,
-  type RunComposerFace,
-} from "@/components/run/composer"
+  type DrawnFace,
+  drawnFace,
+  keptRunFace,
+  useDrawnFace,
+} from "@/components/run/kept-face"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -558,36 +560,90 @@ export function RunTranscriptSkeleton() {
 /** The model and effort menu of a run, 147px wide and 32px high. */
 const RUN_OPTIONS = ["h-8 w-[9.1875rem] rounded-md"]
 
-/** The run composer of a skeleton with no run row: the short steer field
- *  with no Skills button. */
+/** The run composer of a skeleton that knows nothing of its run: the short
+ *  steer field with no Skills button. */
 const NO_ROW_COMPOSER = {
   placeholder: composerPlaceholder("steer", false),
   skills: false,
 }
 
-/** The run view while the run row and the first frames of its stream load.
- *  With the row, the caller gives the face of its composer. */
+/** The field of the run skeleton: the height of the run field, which holds
+ *  its longest placeholder in the font of the page. A fallback font before
+ *  the swap does not wrap it to one more line. */
+const RUN_SKELETON_FIELD = cn(
+  RUN_FIELD,
+  "max-h-12 overflow-hidden max-[20.9375rem]:max-h-16.5 max-[12.6875rem]:max-h-22.5",
+)
+
+/**
+ * The run view while the run row and the first frames of its stream load.
+ * It draws the page of the last visit of `faceKey` (kept-face.ts): the
+ * composer or none, and the heights of the header row and the composer. A
+ * skeleton that follows another of the same load keeps the face that the
+ * first drew, so the Skills button changes with the page. Only the row
+ * tells if the page has a composer, so with the row, that comes from it.
+ */
 export function RunSkeleton({
-  composer = NO_ROW_COMPOSER,
+  faceKey,
+  row,
 }: {
-  composer?: Pick<RunComposerFace, "placeholder" | "skills">
+  /** The key of the load: the run, or the thread with threadFaceKey. Each
+   *  skeleton of one load gets the same key. */
+  faceKey?: string
+  /** The face that the run row tells, once it is in. */
+  row?: DrawnFace
 }) {
-  // The shape of the run screen: the slim header, the chat and the composer.
+  const kept = keptRunFace(faceKey)
+  const known = row ?? kept ?? NO_ROW_COMPOSER
+  const drawn = drawnFace(faceKey) ?? {
+    composer: kept?.composer ?? true,
+    placeholder: known.placeholder,
+    skills: known.skills,
+  }
+  const face = row === undefined ? drawn : { ...drawn, composer: row.composer }
+  useDrawnFace(faceKey, face)
+  // The kept heights hold at the width they were kept at.
+  const keepHeader = (el: HTMLElement | null) => {
+    const box = kept?.header
+    if (el && box && box.width === el.clientWidth) {
+      el.style.minHeight = `${box.height}px`
+    }
+  }
+  const keepComposer = (el: HTMLElement | null) => {
+    const box = kept?.box
+    if (el && box && box.width === el.clientWidth) {
+      el.style.height = `${box.height}px`
+    }
+  }
+  // The shape of the run screen: the header, the chat and the composer.
   return (
     <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
+      {/* The header row of the run page: the title line and the facts. */}
       <header className="shrink-0 border-b px-4 md:px-5">
-        <div className="mx-auto flex min-h-14 w-full max-w-3xl items-center gap-2.5 py-2">
-          <SidebarButton />
-          <Skeleton className="size-4 shrink-0 rounded-full" />
+        <div
+          ref={keepHeader}
+          className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2"
+        >
+          <div className="-my-0.5 -ml-1.5 md:hidden">
+            <SidebarButton />
+          </div>
+          <div className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+            <Skeleton className="size-4 rounded-full" />
+          </div>
           <div className="flex min-w-0 flex-1 flex-col">
-            <span className="flex h-5 items-center">
+            <span className="flex h-6 items-center">
               <Skeleton className="h-3.5 w-48 max-w-full" />
             </span>
-            <span className="flex h-4 items-center">
+            <span className="mt-0.5 flex h-5 items-center">
               <Skeleton className="h-3 w-64 max-w-full" />
             </span>
           </div>
-          <Skeleton className="h-6 w-24 shrink-0 rounded-md" />
+          {/* A run with a workspace shows the chip of its sandbox. */}
+          {face.skills && (
+            <div className="flex shrink-0 items-center pt-0.5">
+              <Skeleton className="h-6 w-16 rounded-md" />
+            </div>
+          )}
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-hidden px-4 md:px-5">
@@ -596,25 +652,39 @@ export function RunSkeleton({
           <Skeleton className="h-[3.75rem] w-full max-w-lg rounded-xl" />
         </div>
       </div>
-      <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
-        {/* The composer of the run: the field with its placeholder, the
-            plus, the Skills button when the run has skills, and the model
-            and effort menu. */}
-        <div className="mx-auto w-full max-w-3xl">
-          <ComposerSkeleton
-            placeholder={composer.placeholder}
-            field={RUN_FIELD}
-            tools={
-              composer.skills
-                ? [<FootBar key="skills" bar="w-7 rounded-md" />]
-                : []
-            }
-            options={RUN_OPTIONS.map((bar) => (
-              <FootBar key={bar} bar={bar} />
-            ))}
-          />
+      {face.composer && (
+        <div
+          data-slot="composer-area"
+          className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
+        >
+          {/* The composer of the run: the field with its placeholder, the
+              plus, the Skills button when the run has skills, and the model
+              and effort menu. The model name of the run can wrap the foot,
+              so the box takes the height that it had on the last visit. */}
+          <div
+            ref={keepComposer}
+            className="mx-auto w-full max-w-3xl *:h-full *:overflow-hidden"
+          >
+            <ComposerSkeleton
+              placeholder={face.placeholder}
+              field={RUN_SKELETON_FIELD}
+              tools={
+                face.skills
+                  ? [
+                      // The real button is 32px, 4px wider than the plus.
+                      <div key="skills" data-slot="composer-skills">
+                        <FootBar bar="size-8 rounded-lg" />
+                      </div>,
+                    ]
+                  : []
+              }
+              options={RUN_OPTIONS.map((bar) => (
+                <FootBar key={bar} bar={bar} />
+              ))}
+            />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

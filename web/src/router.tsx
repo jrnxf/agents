@@ -483,7 +483,10 @@ const runRoute = createRoute({
       queryClient.ensureQueryData(agentsQuery),
     ])
   },
-  pendingComponent: RunSkeleton,
+  pendingComponent: function RunRoutePending() {
+    const { runId } = runRoute.useParams()
+    return <RunSkeleton faceKey={runId} />
+  },
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Run" />
