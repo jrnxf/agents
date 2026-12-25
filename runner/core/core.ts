@@ -32,6 +32,7 @@ import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
+  PAUSED_REASON,
   UnknownProvider,
   makeThreadHost,
   type MakeDriver,
@@ -539,7 +540,12 @@ export function startRunner(options: RunnerOptions): Runner {
     const running = hold === undefined && !host.closed ? host.state() : null
     const state = hold?.state ?? running?.state ?? "failed"
     // Why a failed thread cannot run: its provider is gone (protocol 5.17).
-    const reason = state === "failed" ? running?.reason : undefined
+    // The text of a pause is no such reason: a message waits, and the
+    // thread can run when new runs start again.
+    const reason =
+      state === "failed" && running?.reason !== PAUSED_REASON
+        ? running?.reason
+        : undefined
     const turn =
       hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
