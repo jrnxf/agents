@@ -577,12 +577,16 @@ test("the lfs keys count as shell settings", () => {
 
 // Bug: the check read this value of `core.fsmonitor` as a switch.
 test("a large fsmonitor number is a command", () => {
-  const value = "2147483648"
-  const { asks, commands } = readOne("core.fsmonitor", value)
-  expect({ asks, commands }).toEqual({
-    asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
-    commands: true,
-  })
+  for (const value of ["2147483648", "08", "-08"]) {
+    const { asks, commands } = readOne("core.fsmonitor", value)
+    expect({ value, asks, commands }).toEqual({
+      value,
+      asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
+      commands: true,
+    })
+  }
+  const { asks, commands } = readOne("core.fsmonitor", "-0")
+  expect({ asks, commands }).toEqual({ asks: [], commands: false })
 })
 
 /** The module of the trusted tools, as the config check imports it. */

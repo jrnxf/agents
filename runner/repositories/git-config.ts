@@ -130,10 +130,10 @@ const MAX_DEPTH = 8
 
 /**
  * A value of `core.fsmonitor` that git reads as a switch, not as a command:
- * a boolean, or a whole number of at most 9 digits. Each other value counts
- * as a command.
+ * a boolean, `0`, or a whole number of at most 9 digits that does not start
+ * with `0`. Each other value counts as a command.
  */
-const SWITCH = /^(true|false|yes|no|on|off|[+-]?\d{1,9})$/i
+const SWITCH = /^(true|false|yes|no|on|off|[+-]?(0|[1-9]\d{0,8}))$/i
 
 /** One word of a command: `word` as the shell reads it, `raw` as written. */
 type Word = { word: string; raw: string }
