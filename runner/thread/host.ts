@@ -1430,8 +1430,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /**
    * Stores the failed mark of a host that the restart check stops, before
    * the halt: the next start that fails again keeps the time of this stop.
-   * The hub copy keys its "Failed" push to that time, so a new time at each
-   * start would push "Failed" again.
+   * The hub's "Failed" push keys on that time, so a new time at each start
+   * would push "Failed" again.
    */
   function markCheckFailed() {
     if (stateMark?.name !== "failed") {
