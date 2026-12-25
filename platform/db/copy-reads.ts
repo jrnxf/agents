@@ -23,6 +23,7 @@ import {
   isNull,
   lt,
   max,
+  ne,
   or,
   sql,
   type SQL,
@@ -468,4 +469,29 @@ export async function readPushEntries(
       .limit(PUSH_ENTRY_ROWS),
   )
   return rows.toReversed().map(entryOf)
+}
+
+/**
+ * The `seq` of the newest entry of a copy that is not a `thread.update`,
+ * or null for none. It keys a host stop (spec 5.11): a rename or a model
+ * change on a stopped host writes a `thread.update`, which is no new fact.
+ */
+export async function readStopSeq(
+  db: Db,
+  thread: string,
+): Promise<number | null> {
+  const [row] = await run(
+    db.orm
+      .select({ seq: threadEntries.seq })
+      .from(threadEntries)
+      .where(
+        and(
+          eq(threadEntries.threadId, thread),
+          ne(threadEntries.type, "thread.update"),
+        ),
+      )
+      .orderBy(desc(threadEntries.seq))
+      .limit(1),
+  )
+  return row?.seq ?? null
 }

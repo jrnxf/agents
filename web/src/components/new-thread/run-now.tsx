@@ -1,9 +1,10 @@
 // The chips under the new thread composer: the agents that start with no
 // text, the one that ran last first. A chip starts a run at once. They fill
 // one row at every width, and a "more" chip lists the rest, with a search.
-// The row stays one row because the skeleton of the page draws one row: it
-// cannot know the agent count before the agents load. Only a fixed height
-// keeps the heading of the centered column still when the chips come.
+// The row stays one row, and it saves its chips once they fit: the skeleton
+// of the next visit draws the same chips at the same width, so no chip moves
+// when the agents load. Only a fixed height keeps the heading of the
+// centered column still when the chips come.
 import { ChevronDownIcon, PlayIcon } from "lucide-react"
 import * as React from "react"
 
@@ -19,8 +20,10 @@ import {
   ComboboxTrigger,
 } from "@/components/ui/combobox"
 import { Kbd } from "@/components/ui/kbd"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { useMinute } from "@/hooks/use-minute"
+import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { StartAgent } from "@/api/new-thread-view"
@@ -28,6 +31,134 @@ import type { StartAgent } from "@/api/new-thread-view"
 /** The time of a next run on a chip: "18:00" today, else "Fri 07:00". */
 function whenLabel(atMs: number, nowMs: number): string {
   return nextLabel(atMs, nowMs).replace(/^Today /, "")
+}
+
+/** The chips of the row at rest on the last visit, at the width it had. */
+const RUN_NOW_ROW = "new-thread-run-now-row"
+type RunNowRow = {
+  width: number
+  chips: { name: string; at?: string }[]
+  /** The agents of the more chip. 0: no more chip. */
+  more: number
+}
+
+/** The row of the chips, in the page and in its skeleton. */
+const runNowRow =
+  "mx-auto flex w-full max-w-144 items-center justify-center gap-2"
+
+/** The inside of a chip: the play mark, the name and the next run time. */
+function ChipFace({
+  name,
+  at,
+  pending = false,
+}: {
+  name: string
+  at: string | undefined
+  pending?: boolean
+}) {
+  return (
+    <>
+      <span className="flex text-muted-foreground">
+        {pending ? (
+          <Spinner className="size-2.5" />
+        ) : (
+          <PlayIcon aria-hidden className="size-2.5" />
+        )}
+      </span>
+      <span data-agent-name className="truncate font-mono">
+        {name}
+      </span>
+      {at !== undefined && (
+        <span className="text-muted-foreground num">{at}</span>
+      )}
+    </>
+  )
+}
+
+/** The inside of the more chip. */
+function MoreFace({ more }: { more: number }) {
+  return (
+    <>
+      {more} more
+      <ChevronDownIcon aria-hidden className="size-3.5 opacity-60" />
+    </>
+  )
+}
+
+/**
+ * One chip of the skeleton row: the real chip with its text hidden, under a
+ * skeleton, so it has the width of the real one. It is inert: no focus, and
+ * no screen reader reads it. The more chip shrinks too here: the row of the
+ * last visit fit its width, so no bar shrinks.
+ */
+function ChipBar({ children }: { children: React.ReactNode }) {
+  return (
+    <Button
+      variant="ghost"
+      size="chip"
+      render={<span />}
+      nativeButton={false}
+      tabIndex={-1}
+      inert
+      className="invisible relative max-w-full min-w-0 shrink"
+    >
+      {children}
+      <span className="visible absolute -inset-px overflow-hidden rounded-full">
+        <Skeleton className="size-full" />
+      </span>
+    </Button>
+  )
+}
+
+/**
+ * The row while the agents load. At the width of the last visit it draws
+ * the chips of that visit, each as a ChipBar, so each bar has the place and
+ * the width of the real chip. Else three bars that shrink to fit a narrow
+ * row. The layout effect picks before the first paint, so no frame shows the
+ * bars first.
+ */
+export function RunNowSkeleton() {
+  const row = React.useRef<HTMLDivElement>(null)
+  const [saved, setSaved] = React.useState<RunNowRow | null>(null)
+  React.useLayoutEffect(() => {
+    const node = row.current
+    const last = recall<RunNowRow>(RUN_NOW_ROW)
+    if (
+      node !== null &&
+      last !== null &&
+      Array.isArray(last.chips) &&
+      last.width === node.clientWidth
+    ) {
+      setSaved(last)
+    }
+  }, [])
+  return (
+    <div ref={row} aria-hidden className={cn(runNowRow, "flex-nowrap")}>
+      {saved === null ? (
+        ["w-26", "w-31", "w-21"].map((width) => (
+          <div
+            key={width}
+            className={cn("h-7 min-w-0 overflow-hidden rounded-full", width)}
+          >
+            <Skeleton className="size-full" />
+          </div>
+        ))
+      ) : (
+        <>
+          {saved.chips.map((chip) => (
+            <ChipBar key={chip.name}>
+              <ChipFace name={chip.name} at={chip.at} />
+            </ChipBar>
+          ))}
+          {saved.more > 0 && (
+            <ChipBar>
+              <MoreFace more={saved.more} />
+            </ChipBar>
+          )}
+        </>
+      )}
+    </div>
+  )
 }
 
 export function RunNow({
@@ -87,6 +218,10 @@ export function RunNow({
     observer.observe(node)
     return () => observer.disconnect()
   }, [agents.length])
+  // The row that this tab wrote or read last. It is first read at the first
+  // settle. Two tabs at two widths then do not write over each other at each
+  // minute.
+  const written = React.useRef<string | null>(null)
   React.useLayoutEffect(() => {
     const node = row.current
     if (node === null || fit.shown === 0) return
@@ -102,6 +237,26 @@ export function RunNow({
       setFit({ shown: fit.shown - 1 })
       return
     }
+    // The skeleton of the next visit draws this row. Only a row that differs
+    // from the last one this tab wrote or read is written, not the same row at
+    // each minute.
+    const rest = agents.length - fit.shown
+    const settled: RunNowRow = {
+      width: node.clientWidth,
+      chips: agents.slice(0, fit.shown).map((agent) => {
+        const at = next.get(agent.id)
+        return at === undefined
+          ? { name: agent.id }
+          : { name: agent.id, at: whenLabel(at, now) }
+      }),
+      more: rest,
+    }
+    written.current ??= JSON.stringify(recall(RUN_NOW_ROW))
+    const text = JSON.stringify(settled)
+    if (written.current !== text) {
+      written.current = text
+      remember(RUN_NOW_ROW, settled)
+    }
     const names = Array.from(
       node.querySelectorAll<HTMLElement>("[data-agent-name]"),
       (name) =>
@@ -112,7 +267,7 @@ export function RunNow({
         ? was
         : new Set(names),
     )
-  }, [fit])
+  }, [fit, agents, next, now])
 
   if (agents.length === 0) return null
   const rest = agents.slice(shown)
@@ -131,21 +286,11 @@ export function RunNow({
         disabled={pending !== null}
         onClick={() => onRun(agent)}
       >
-        <span className="flex text-muted-foreground">
-          {pending === agent.id ? (
-            <Spinner className="size-2.5" />
-          ) : (
-            <PlayIcon aria-hidden className="size-2.5" />
-          )}
-        </span>
-        <span data-agent-name className="truncate font-mono">
-          {agent.id}
-        </span>
-        {at !== undefined && (
-          <span className="text-muted-foreground num">
-            {whenLabel(at, now)}
-          </span>
-        )}
+        <ChipFace
+          name={agent.id}
+          at={at === undefined ? undefined : whenLabel(at, now)}
+          pending={pending === agent.id}
+        />
       </Button>
     )
   }
@@ -157,10 +302,7 @@ export function RunNow({
       // One chip or none: the row does not wrap, so a long first name
       // truncates beside the more chip. With wrap, the more chip goes to a
       // second row when the first chip fills the row, and no chip fits.
-      className={cn(
-        "mx-auto flex w-full max-w-144 items-center justify-center gap-2",
-        shown <= 1 ? "flex-nowrap" : "flex-wrap",
-      )}
+      className={cn(runNowRow, shown <= 1 ? "flex-nowrap" : "flex-wrap")}
     >
       {agents.slice(0, shown).map(chip)}
       {rest.length > 0 && (
@@ -185,8 +327,7 @@ export function RunNow({
               />
             }
           >
-            {rest.length} more
-            <ChevronDownIcon aria-hidden className="size-3.5 opacity-60" />
+            <MoreFace more={rest.length} />
           </ComboboxTrigger>
           <ComboboxPopup
             side="bottom"

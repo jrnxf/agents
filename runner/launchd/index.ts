@@ -17,3 +17,4 @@ export {
 } from "./agent"
 export { LOG_FILE } from "./log"
 export { defaultLogFolder } from "./paths"
+export { STOP_WAIT_MS } from "../remote/limits"
