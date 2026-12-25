@@ -21,10 +21,12 @@ import * as tools from "../system/tools"
 import {
   processStart,
   readRunFile,
+  readServed,
   RUN_FILE,
   startRunner,
   stopRunner,
   writeRunFile,
+  writeServed,
 } from "./start"
 
 const MAIN = join(import.meta.dir, "..", "main.ts")
@@ -297,6 +299,45 @@ test("start does not start a second runner while a process holds the socket", as
   expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
   expect(existsSync(spawned)).toBe(false)
   expect(readRunFile(data)).toBeNull()
+})
+
+// A newer runner may have migrated the store. An older runner on it fails at
+// each start, uses up the start limit, and the host is down for every Mac.
+test("start of a runner older than the served version refuses, and starts nothing", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  writeServed(folder, "0.1.0-pre.10")
+  const spawned = join(folder, "spawned")
+  const options = {
+    folder,
+    command: ["sh", "-c", `touch '${spawned}'`],
+    execPath: process.execPath,
+    startWaitMs: 2000,
+  }
+  // pre.9 is below pre.10, which a compare of the text gets wrong.
+  expect(await startRunner({ ...options, version: "0.1.0-pre.9" })).toEqual({
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "newer",
+    version: "0.1.0-pre.10",
+    error: expect.stringContaining("0.1.0-pre.10"),
+  })
+  expect(existsSync(spawned)).toBe(false)
+  // The runner of the served version starts.
+  await startRunner({ ...options, version: "0.1.0-pre.10" })
+  expect(existsSync(spawned)).toBe(true)
+})
+
+test("the served-version file only goes up", () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  writeServed(folder, "0.1.0-pre.10")
+  // An older runner that starts by hand or as a service does not lower it.
+  writeServed(folder, "0.1.0-pre.9")
+  expect(readServed(folder)).toBe("0.1.0-pre.10")
+  writeServed(folder, "0.1.0-pre.11")
+  expect(readServed(folder)).toBe("0.1.0-pre.11")
 })
 
 test("a stale or planted run file gets no signal", async () => {

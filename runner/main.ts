@@ -73,6 +73,8 @@ import { threadTools, toolInstructions } from "./tools"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
+/** The version of `package.json`, set by the build. A runner from source has none. */
+declare const RUNNER_VERSION: string | undefined
 /** The SHA-256 (hex) and the size of the embedded CLI, set by the build. */
 declare const RUNNER_CLI_SHA256: string | undefined
 declare const RUNNER_CLI_SIZE: number | undefined
@@ -481,6 +483,7 @@ if (process.argv[2] === "mcp-bridge") {
     await runRemote(process.argv[2], process.argv.slice(3), {
       command,
       folder: dataFolder(),
+      version: typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null,
     }),
   )
 } else {

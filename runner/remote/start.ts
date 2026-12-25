@@ -56,6 +56,8 @@ const runFileSchema = z.object({
   build: z.string(),
   binary: z.string(),
   socket: z.string(),
+  /** The version of the runner. A runner from source, or an older one, has none. */
+  version: z.string().nullable().optional(),
 })
 
 export type RunFile = z.infer<typeof runFileSchema>
@@ -75,6 +77,8 @@ export type StartLine =
       socket: string
       id: string
       build: string | null
+      /** The version of the run file, or null with none. */
+      version: string | null
     }
   | {
       ok: true
@@ -88,6 +92,20 @@ export type StartLine =
        * holds the socket, is left, and no second runner starts.
        */
       reason: "start-limit" | "exited" | "timeout"
+      error: string
+    }
+  | {
+      ok: true
+      action: "start"
+      status: "down"
+      /**
+       * A runner of a newer version served this data folder, so it may have
+       * migrated the store. An older runner fails at each start on it, so
+       * `start` starts none.
+       */
+      reason: "newer"
+      /** The version of the served-version file. */
+      version: string
       error: string
     }
   | { ok: false; action: "start"; error: string }
@@ -127,6 +145,8 @@ type Options = {
   command: string[]
   /** The binary that runs this command, which a runner of the run file must run too. */
   execPath: string
+  /** The version of this command, or null from source. */
+  version?: string | null
   startWaitMs?: number
   stopWaitMs?: number
 }
@@ -158,6 +178,58 @@ export function writeRunFile(folder: string, run: RunFile) {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, JSON.stringify(run), { flag: "wx", mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/**
+ * The highest version of a runner that served this data folder. It stays as
+ * long as the folder, so an older runner never starts on a store that a
+ * newer one migrated.
+ */
+export const SERVED_FILE = "served-version"
+
+/**
+ * `Bun.semver.order(a, b)`: -1 when `a` is below `b`. Null when either one is
+ * missing or is not a version, on which `Bun.semver.order` throws.
+ */
+export function versionOrder(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): -1 | 0 | 1 | null {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return null
+  }
+  try {
+    return Bun.semver.order(a, b)
+  } catch {
+    return null
+  }
+}
+
+/** The version of the served-version file, or null with none. */
+export function readServed(folder: string): string | null {
+  const text = readSmallFile(join(folder, SERVED_FILE), 256)?.trim() ?? ""
+  return text === "" ? null : text
+}
+
+/**
+ * Writes `version` to the served-version file when it is above the one
+ * there, or the file has none or no version. A new file, then a rename, as
+ * for the run file.
+ */
+export function writeServed(folder: string, version: string) {
+  if (versionOrder(version, version) === null) return
+  const served = readServed(folder)
+  const broken = versionOrder(served, served) === null
+  if (!broken && versionOrder(version, served) !== 1) return
+  const path = join(folder, SERVED_FILE)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, `${version}\n`, { flag: "wx", mode: 0o600 })
     renameSync(temp, path)
   } catch (error) {
     rmSync(temp, { force: true })
@@ -322,6 +394,7 @@ function upLine(
     socket,
     id,
     build: run?.build ?? null,
+    version: run?.version ?? null,
   }
 }
 
@@ -383,6 +456,20 @@ export async function startRunner(options: Options): Promise<StartLine> {
     await pause(POLL_MS)
     const later = await readInfo(socket)
     if (later !== null) return upLine(socket, later.id, null, false, false)
+  }
+  // A newer runner may have migrated the store. An older runner would fail
+  // at each start on it and use up the start limit (runner issue 27).
+  const own = options.version ?? null
+  const served = readServed(folder)
+  if (served !== null && versionOrder(own, served) === -1) {
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "newer",
+      version: served,
+      error: `A newer runner (${served}) already updated the store on this host, so this app does not start its older runner (${own}). Update the Mac app.`,
+    }
   }
   let child: ReturnType<typeof Bun.spawn>
   try {
@@ -504,7 +591,7 @@ export async function stopRunner(options: Options): Promise<StopLine> {
 export async function runRemote(
   action: "start" | "stop",
   args: readonly string[],
-  options: { command: string[]; folder?: string },
+  options: { command: string[]; folder?: string; version: string | null },
 ): Promise<number> {
   const line =
     args.length !== 1 || args[0] !== "--json"
@@ -513,6 +600,7 @@ export async function runRemote(
           folder: options.folder ?? defaultDataFolder(),
           command: options.command,
           execPath: process.execPath,
+          version: options.version,
         })
   process.stdout.write(`${JSON.stringify(line)}\n`)
   return line.ok ? 0 : 1

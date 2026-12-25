@@ -34,7 +34,7 @@ What comparable products do, read on 2026-12-24: [Claude Code desktop SSH](https
 1. **The release asset of the app version**, with `SHA256SUMS` that the host downloads itself. A download that does not match is removed.
 2. **A plain process that the app starts at each connect**, with `tiller-runner start --json`. No launchd job and no systemd unit. The restart rule resumes a cut turn at the next connect. A Linux host whose logind ends the processes of a session at logout (`KillUserProcesses=yes`) gets a notice that names `KillUserProcesses=no` as the fix. Linger does not keep the runner, because it stays in the session scope of the ssh login (measured, runner spec 5.19). The app does not change the logind settings.
 3. **The owner's own `known_hosts`, written by `ssh`** after the owner compares the fingerprint in the app. A changed key stops, and the app shows the `ssh-keygen -R` line. The app writes no SSH file.
-4. **`~/.tiller/runner/versions/<version>/`**, one folder for each version. The store stays in the data folder of runner spec 5.2, so each version shares it.
+4. **`~/.tiller/runner/versions/<version>/`**, one folder for each version. The store stays in the data folder of runner spec 5.2, so each version shares it. The version orders runners (`Bun.semver.order`), and the build is only logged. A host never gets a runner older than the newest one that served its store: `start --json` of an older version starts nothing (runner spec 5.19).
 5. **Two actions**: "Remove from this Mac" and "Remove the runner from the host". The store of the host always stays.
 6. **`tiller-runner-darwin-arm64`, built on Linux.** It ran on a Mac (PR 805 and [runner issue 36](../specs/runner/issues/36-darwin-arm64-asset.md)). No macOS runner job builds it.
 

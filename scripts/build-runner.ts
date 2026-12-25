@@ -191,6 +191,11 @@ async function compile(
   scratch: string,
 ): Promise<string> {
   const packed = await compressedCli(cli)
+  // The version orders runners: an older one never starts on a store that a
+  // newer one served (runner spec 5.19). The build is only logged.
+  const { version } = (await Bun.file(join(root, "package.json")).json()) as {
+    version: string
+  }
   const run = Bun.spawn(
     [
       process.execPath,
@@ -200,6 +205,7 @@ async function compile(
       `--target=bun-${options.os}-${options.cpu}`,
       `--outfile=${file}`,
       `--define=RUNNER_BUILD=${JSON.stringify(options.build)}`,
+      `--define=RUNNER_VERSION=${JSON.stringify(version)}`,
       `--define=RUNNER_CLI_SHA256=${JSON.stringify(packed.sha256)}`,
       `--define=RUNNER_CLI_SIZE=${packed.size}`,
       `--asset=${packed.file}`,
