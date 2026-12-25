@@ -308,7 +308,10 @@ function PhoneRow({
       <span className="flex h-4.5 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <PlaceChip thread={thread} />
         <RepoLabel thread={thread} />
-        <RowStatus thread={thread} snapshot={snapshot} />
+        <RowStatus
+          thread={thread}
+          openCard={snapshot.openCards.get(summary.id) ?? null}
+        />
       </span>
       <span
         className={cn(

@@ -27,7 +27,7 @@ import {
 import * as React from "react"
 
 import { LINK_SCHEME } from "../../../desktop/contract"
-import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
+import { useThreadList, useThreadListValue } from "@/app/thread-list"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -163,34 +163,120 @@ function pointAnchor(x: number, y: number) {
   }
 }
 
-export function RowMenu({ thread }: { thread: ListThread }) {
-  const navigate = useNavigate()
-  const snapshot = useThreadListSnapshot()
-  const actions = useRowActions()
-  const [open, setOpen] = React.useState(false)
-  const [point, setPoint] = React.useState<ReturnType<
-    typeof pointAnchor
-  > | null>(null)
-  const [renaming, setRenaming] = React.useState(false)
-  const [deleting, setDeleting] = React.useState(false)
-  const trigger = React.useRef<HTMLButtonElement>(null)
-  const { summary } = thread
-  const host = thread.place === "host"
-  const snoozed = isSnoozed(thread, snapshot.marks, snapshot.now)
-  const archived = summary.archived
+type PointAnchor = ReturnType<typeof pointAnchor>
 
-  // A right-click on the row opens the menu at the pointer.
+/**
+ * The row menu. A list can hold thousands of rows, and a menu with its
+ * dialogs costs much to draw, so each row first draws only the ⋯ button.
+ * The menu mounts when the pointer enters the row, the focus enters it or
+ * a right-click lands on it, and then stays.
+ */
+export function RowMenu({ thread }: { thread: ListThread }) {
+  const [armed, setArmed] = React.useState(false)
+  const [open, setOpen] = React.useState(false)
+  const [point, setPoint] = React.useState<PointAnchor | null>(null)
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  /** The plain button had the focus when the menu mounted. */
+  const refocus = React.useRef(false)
+
   React.useEffect(() => {
     const row = trigger.current?.closest('[data-slot="thread-row"]')
     if (!(row instanceof HTMLElement)) return
+    // A touch has no hover: its tap on the plain button mounts the menu
+    // open, so the button does not change under the finger.
+    const onEnter = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") setArmed(true)
+    }
+    const onFocus = (event: FocusEvent) => {
+      const button = trigger.current
+      if (event.target === button && button !== null) {
+        // A press focuses the button before its click. A swap of the button
+        // in the press would lose the click, so the click mounts the menu.
+        if (!button.matches(":focus-visible")) return
+        refocus.current = true
+      }
+      setArmed(true)
+    }
+    // A right-click on the row opens the menu at the pointer.
     const onContext = (event: MouseEvent) => {
       event.preventDefault()
       setPoint(pointAnchor(event.clientX, event.clientY))
+      setArmed(true)
       setOpen(true)
     }
+    row.addEventListener("pointerenter", onEnter)
+    row.addEventListener("focusin", onFocus)
     row.addEventListener("contextmenu", onContext)
-    return () => row.removeEventListener("contextmenu", onContext)
+    return () => {
+      row.removeEventListener("pointerenter", onEnter)
+      row.removeEventListener("focusin", onFocus)
+      row.removeEventListener("contextmenu", onContext)
+    }
   }, [])
+
+  // The menu button takes the place of the plain one: it keeps the focus.
+  React.useLayoutEffect(() => {
+    if (!armed || !refocus.current) return
+    refocus.current = false
+    trigger.current?.focus({ preventScroll: true })
+  }, [armed])
+
+  if (!armed) {
+    return (
+      <button
+        ref={trigger}
+        type="button"
+        data-slot="row-menu-trigger"
+        aria-label={`Actions for ${titleOf(thread.summary)}`}
+        aria-haspopup="menu"
+        aria-expanded={false}
+        className={triggerClass}
+        onClick={() => {
+          setArmed(true)
+          setOpen(true)
+        }}
+      >
+        <EllipsisIcon aria-hidden />
+      </button>
+    )
+  }
+  return (
+    <ArmedRowMenu
+      thread={thread}
+      trigger={trigger}
+      open={open}
+      setOpen={setOpen}
+      point={point}
+      setPoint={setPoint}
+    />
+  )
+}
+
+function ArmedRowMenu({
+  thread,
+  trigger,
+  open,
+  setOpen,
+  point,
+  setPoint,
+}: {
+  thread: ListThread
+  trigger: React.RefObject<HTMLButtonElement | null>
+  open: boolean
+  setOpen: (open: boolean) => void
+  point: PointAnchor | null
+  setPoint: (point: PointAnchor | null) => void
+}) {
+  const navigate = useNavigate()
+  const actions = useRowActions()
+  const [renaming, setRenaming] = React.useState(false)
+  const [deleting, setDeleting] = React.useState(false)
+  const { summary } = thread
+  const host = thread.place === "host"
+  const snoozed = useThreadListValue((snapshot) =>
+    isSnoozed(thread, snapshot.marks, snapshot.now),
+  )
+  const archived = summary.archived
 
   const snoozeKey = keyLabel(keyRow("snooze").chord)
   return (

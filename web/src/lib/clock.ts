@@ -40,3 +40,17 @@ export function useClock(ticks = true): number {
     clock.now,
   )
 }
+
+/**
+ * A value read from the time now, such as the age text of a row. The clock
+ * reads it each second, and the cell draws again only when the value
+ * changes: "18m" draws once a minute, not once a second. The value must
+ * compare with `Object.is`, so it is a string, a number or a boolean.
+ */
+export function useClockValue<T extends string | number | boolean | null>(
+  read: (now: number) => T,
+  ticks = true,
+): T {
+  const get = () => read(clock.now())
+  return React.useSyncExternalStore(ticks ? clock.subscribe : still, get, get)
+}

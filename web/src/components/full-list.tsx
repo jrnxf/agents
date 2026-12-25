@@ -5,11 +5,12 @@
 // The motion lives in `index.css` ("The full list"), on the data attributes
 // that the sidebar sets from `FullList`.
 import {
-  bandIn,
+  bandOf,
   createCommandGate,
   rowCommandKey,
   type Band,
   type ListThread,
+  type OpenCard,
   type OwnerAction,
   type OwnerCommand,
   type OwnerLabel,
@@ -313,11 +314,7 @@ function Ring({ className }: { className?: string }) {
 }
 
 /** The icon and the tone of part 1, by the state of the thread. */
-function leadLook(
-  band: Band,
-  thread: ListThread,
-  snapshot: ThreadListSnapshot,
-) {
+function leadLook(band: Band, openCard: OpenCard | null) {
   switch (band.label.state) {
     case "running":
       return {
@@ -325,8 +322,7 @@ function leadLook(
         tone: "text-live",
       }
     case "waiting": {
-      const card = snapshot.openCards.get(thread.summary.id)
-      const Icon = card?.kind === "question" ? CircleHelpIcon : ShieldIcon
+      const Icon = openCard?.kind === "question" ? CircleHelpIcon : ShieldIcon
       return { icon: <Icon className="text-attn" />, tone: "text-attn" }
     }
     case "failed":
@@ -350,11 +346,12 @@ function leadLook(
  */
 export function useRowBand(
   thread: ListThread,
-  snapshot: ThreadListSnapshot,
+  seenSeq: number,
+  openCard: OpenCard | null,
   on: boolean,
 ): Band | null {
   const now = useClock(on)
-  return on ? bandIn(snapshot, thread, now) : null
+  return on ? bandOf({ summary: thread.summary, seenSeq, openCard, now }) : null
 }
 
 /**
@@ -362,15 +359,14 @@ export function useRowBand(
  * and the latest event on at most 2 lines. It opens from 0fr to 1fr.
  */
 export function BandLead({
-  thread,
-  snapshot,
+  openCard,
   band,
 }: {
-  thread: ListThread
-  snapshot: ThreadListSnapshot
+  /** The open card of the thread, or null. */
+  openCard: OpenCard | null
   band: Band
 }) {
-  const look = leadLook(band, thread, snapshot)
+  const look = leadLook(band, openCard)
   return (
     <span data-slot="band-lead" className="grid">
       <span className="min-h-0 overflow-hidden">

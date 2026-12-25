@@ -311,11 +311,35 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return configs.filter((config) => config.kind !== "host")
   }
 
+  /**
+   * The rows of the last snapshot, by thread id. A row whose source, place
+   * and summary did not change keeps its object, so a screen that compares
+   * rows draws again only the row that changed.
+   */
+  let heldRows: ReadonlyMap<string, ListThread> = new Map()
+  function keepRows(rows: readonly ListThread[]): ListThread[] {
+    const next = new Map<string, ListThread>()
+    const kept = rows.map((row) => {
+      const held = heldRows.get(row.summary.id)
+      const same =
+        held !== undefined &&
+        held.summary === row.summary &&
+        held.source === row.source &&
+        held.sourceKind === row.sourceKind &&
+        held.place === row.place
+      const keep = same ? held : row
+      next.set(row.summary.id, keep)
+      return keep
+    })
+    heldRows = next
+    return kept
+  }
+
   function build(): ThreadListSnapshot {
     const at = now()
     const sources = [...states.values()]
     const ownRunner = runnerSourceOf({ sources })?.info?.id ?? null
-    const all = joinLists(
+    const joined = joinLists(
       sources.map((state) => ({
         source: state.config.key,
         kind: state.config.kind,
@@ -324,6 +348,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       })),
       ownRunner,
     )
+    const all = keepRows(joined)
     const threads = all.filter(isVisible)
     const archived = archivedThreads(
       joinLists(

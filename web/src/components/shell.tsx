@@ -118,7 +118,9 @@ function useSidebarHidden() {
     setHidden(next)
     writeKept(HIDDEN_KEY, String(next))
   }, [])
-  return { hidden, set }
+  // One object until `hidden` changes: the context of the sidebar state
+  // depends on it, and a new value draws each row of the list again.
+  return React.useMemo(() => ({ hidden, set }), [hidden, set])
 }
 
 /**
