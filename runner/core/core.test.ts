@@ -3843,9 +3843,13 @@ describe("the summary facts", () => {
       const runner = await h.start()
       await runner.ready
       await waitFor(() => row(h)?.state === "failed", "the state failed")
-      return (await storedLog(h)).filter(
-        (entry) => entry.event.type === "restart.failed",
+      const lastAt = row(h)?.lastAt
+      const log = await storedLog(h)
+      // The entry leaves lastAt, so an old thread does not look recent.
+      expect(lastAt).toBe(
+        log.findLast((entry) => entry.event.type !== "restart.failed")?.at,
       )
+      return log.filter((entry) => entry.event.type === "restart.failed")
     }
     const first = await failedStart()
     expect(first).toHaveLength(1)

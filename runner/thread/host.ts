@@ -564,9 +564,13 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch is the runner's own find, not work of the thread, so
-  // an idle thread keeps its place in the sidebar and its age.
-  if (event.type !== "pr.link" || event.by !== "branch") {
+  // A link by branch and a failed restart are the runner's own facts, not
+  // work of the thread, so an idle thread keeps its place in the sidebar
+  // and its age.
+  if (
+    (event.type !== "pr.link" || event.by !== "branch") &&
+    entry.event.type !== "restart.failed"
+  ) {
     facts.lastAt = entry.at
   }
   facts.seq = entry.seq
@@ -1430,8 +1434,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /**
    * Stores the failed mark of a host that the restart check stops, before
    * the halt: the next start that fails again keeps the time of this stop.
-   * The hub's "Failed" push keys on that time, so a new time at each start
-   * would push "Failed" again.
+   * When the `restart.failed` entry is lost, the hub's "Failed" push keys
+   * on that time, so a new time at each start would push "Failed" again.
    */
   function markCheckFailed() {
     if (stateMark?.name !== "failed") {

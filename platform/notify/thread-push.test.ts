@@ -461,6 +461,28 @@ test("the push texts of a runner thread", () => {
       { key: "entry:log-1:3", title: "Fix the login", body: "Failed" },
     ],
     [
+      // A start fault fails the restart check of each thread. One that was
+      // idle for days gets the entry, and no push.
+      "a failed restart check on a thread idle for 10 days",
+      base(
+        [result("success"), { type: "restart.failed" }],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - 10 * 24 * HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - 10 * 24 * HOUR,
+          },
+        },
+        { stopSeq: 3 },
+      ),
+      null,
+    ],
+    [
       // The first stop pushed its key. A new stop with only a rename since
       // has a new state time, so it is a new fact.
       "a second stop after only a rename",
