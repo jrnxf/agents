@@ -730,10 +730,11 @@ export function startRunner(options: RunnerOptions): Runner {
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
         // The thread opens again next. Its restart rule resumes the turn
-        // when the setting of its place allows it (`resumesCutTurn`). While
-        // the turn resumes and no recover runs, the list keeps the old state
-        // until the new host settles. A failed restart check leaves the thread
-        // stopped, and a failed delete resumes no turn: both show at once.
+        // when the setting of its place allows it (`resumesCutTurn`). When no
+        // recover runs and resume is true, the list keeps the old state and
+        // hides Stop until the new host settles, even if the rule resumes no
+        // turn. A failed restart check leaves the thread stopped, and a failed
+        // delete resumes no turn: both show at once.
         if (hosts.get(thread) === host) {
           if (!recovering && resume) hold(thread)
           show(thread)
