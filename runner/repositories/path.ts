@@ -91,8 +91,9 @@ const MAX_HOPS = 40
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
  * from which the refusal names that file, or null. `main` is the main work
- * tree of a linked worktree (`mainWorkTree`), or null. `asks` gives each
- * shell setting of each config that the check read (`ConfigPaths`).
+ * tree of a linked worktree (`mainWorkTree`), the root folder when git
+ * names none of its own, or null. `asks` gives each shell setting of each
+ * config that the check read (`ConfigPaths`).
  */
 type Check = {
   seen: Seen[]
@@ -1132,10 +1133,6 @@ function ownGit(
   // below the `modules` folder of these two (`inside`).
   if (inside === null) {
     check.root = top
-    if (repository.gitDir !== repository.common) {
-      check.main = mainWorkTree(top ?? own)
-      if (check.main === null) return false
-    }
     const paths = [own, common, ...(top === null ? [] : [join(top, ".git")])]
     for (const path of paths) {
       // The thread folders are real paths, as the disk spells them. Git
@@ -1147,6 +1144,15 @@ function ownGit(
       check.settings = null
       check.file = null
       return false
+    }
+    if (repository.gitDir !== repository.common) {
+      const main = mainWorkTree(top ?? own)
+      if (main === null) return false
+      // Git names the common git folder when it does not know the main work
+      // tree, which can then be any folder: the root folder stands for it.
+      if (!main.bare) {
+        check.main = spelled(main.path) === spelled(common) ? sep : main.path
+      }
     }
   }
   if (!ownWay(real, own, top === null, check)) return false

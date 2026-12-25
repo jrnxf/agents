@@ -1209,6 +1209,11 @@ describe("the trust mark", () => {
     const place = tempFolder("runner-trust-tool-place-")
     const worktree = join(place, "wt")
     git(main, "worktree", "add", "-q", worktree)
+    const split = join(tempFolder("runner-trust-tool-split-"), "main")
+    git(dirname(split), "init", "-q", `--separate-git-dir=${split}.git`, split)
+    git(split, "commit", "-q", "--allow-empty", "-m", "first")
+    git(split, "worktree", "add", "-q", join(place, "split"))
+    git(join(outer, "sub"), "worktree", "add", "-q", join(place, "sub"))
     await trust(h, docs)
     await trust(h, place)
     const tools = { ...(await import("../system/tools")) }
@@ -1220,6 +1225,8 @@ describe("the trust mark", () => {
       for (const [folder, config, top] of [
         [docs, join(outer, "sub"), outer],
         [worktree, main, main],
+        [join(place, "split"), split, split],
+        [join(place, "sub"), join(outer, "sub"), outer],
       ] as const) {
         const program = join(top, "tools", "git-crypt")
         mkdirSync(dirname(program), { recursive: true })

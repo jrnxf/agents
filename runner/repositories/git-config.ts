@@ -783,13 +783,17 @@ export function findRepository(folder: string): Repository | "none" | null {
 
 /**
  * The main work tree of the linked worktree in the folder `folder`, as git
- * lists it first, or null when git fails.
+ * lists it first, with `bare` true for a bare repository, or null when git
+ * fails.
  */
-export function mainWorkTree(folder: string): string | null {
+export function mainWorkTree(
+  folder: string,
+): { path: string; bare: boolean } | null {
   const run = git(folder, ["worktree", "list", "--porcelain", "-z"])
   if (!run.ok) return null
-  const first = run.out.split("\0")[0] ?? ""
-  return first.startsWith("worktree ") ? first.slice(9) : null
+  const [first = "", second] = run.out.split("\0")
+  if (!first.startsWith("worktree ")) return null
+  return { path: first.slice(9), bare: second === "bare" }
 }
 
 /**
