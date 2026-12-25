@@ -185,6 +185,8 @@ test("a command with a path that the shell makes is unsafe", () => {
     // The output of a command, with no `/` in sight.
     ["core.editor", "$(printf x)"],
     ["core.pager", "sh -c 'exec `printf x`'"],
+    // A path that bash makes from $'...' (\x2f is /).
+    ["alias.x", "!$'x\\x2fy'"],
     // A file that git includes only when a condition holds.
     ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
     ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
