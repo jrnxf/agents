@@ -287,7 +287,7 @@ The client keeps the seven functions of the session seam. Six of them send a com
 - The hub checks the sign-in and the schema of a command, and that the runner of its thread is known. It does not check the state of the thread: its copy can be behind. The runner decides.
 - The hub stores the command as an entry of the mailbox, `waiting`, with the time that it came.
 - The hub sends the waiting commands of a runner down its line, in the order in which they came. The runner answers each with a receipt.
-- An accepted command leaves the mailbox. A refused one stays, with its reason, until its sender removes it.
+- An accepted command leaves the mailbox. A refused one stays, with its reason, until its sender removes it. Each new command that the hub stores for a runner also deletes the refused commands of that runner past the newest 1,000 (hub copy spec section 5.8).
 - A send can happen two times, after a drop. Rule 6 makes that safe.
 - An app can take back a waiting command that the hub has not sent yet: `DELETE /v1/threads/:thread/mailbox/:command`. After the send, the app uses a normal command, such as `queue.remove`.
 - A waiting command does not expire (question 7.2).

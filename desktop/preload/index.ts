@@ -17,6 +17,7 @@ import { folderCalls } from "./folder"
 import { hubCalls } from "./hub"
 import { loginCalls } from "./login"
 import { menusCalls } from "./menus"
+import { remoteCalls } from "./remote"
 import { runnerCalls } from "./runner"
 import { shortcutCalls } from "./shortcut"
 import { themeCalls } from "./theme"
@@ -39,6 +40,7 @@ const api: ShellApi = {
   ...appIconCalls,
   ...hubCalls,
   ...editorCalls,
+  ...remoteCalls,
 }
 
 contextBridge.exposeInMainWorld(SHELL_GLOBAL, api)
