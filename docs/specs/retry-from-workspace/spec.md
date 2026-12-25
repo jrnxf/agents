@@ -29,9 +29,9 @@ The builder agent has 31 runs. They cost 56.18 USD. The three failed ticket atte
 
 | Ticket | Failed run | Why it failed | Cost, time | Failed step | Fresh retry |
 |---|---|---|---|---|---|
-| jrnxf/agents#216 | 17 | "Claude Code process exited with code 137": a memory kill at 2048 MB, in `bun preflight` | 4.19 USD, 11.3m | 107 | Run 18: 6.58 USD, 39.4m |
-| jrnxf/agents#217 | 19 | "The run reached its model spend limit of 10 USD." | 10.07 USD, 10.9m | 238 | Run 25: 11.40 USD, 60.1m |
-| jrnxf/agents#218 | 26 | A platform failure: the approval index row size, fixed in migration 0062 | 5.82 USD, 31.5m | none | Run 27: 5.50 USD, 15.6m |
+| jrnxf/tiller#216 | 17 | "Claude Code process exited with code 137": a memory kill at 2048 MB, in `bun preflight` | 4.19 USD, 11.3m | 107 | Run 18: 6.58 USD, 39.4m |
+| jrnxf/tiller#217 | 19 | "The run reached its model spend limit of 10 USD." | 10.07 USD, 10.9m | 238 | Run 25: 11.40 USD, 60.1m |
+| jrnxf/tiller#218 | 26 | A platform failure: the approval index row size, fixed in migration 0062 | 5.82 USD, 31.5m | none | Run 27: 5.50 USD, 15.6m |
 
 - The workspace of each failed run is still `kept`, with `copy: ok`. The keep time ends on 2026-12-17 and 2026-12-18 (`SANDBOX_KEEP_DAYS`). So a copy was possible in all three cases.
 - After runs 17 and 19, the owner raised the builder caps in the agent file. Today the builder has `memoryMb: 4096` and `maxUsd: 25` (`GET /api/agents`).

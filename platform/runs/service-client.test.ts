@@ -75,7 +75,7 @@ test("an address that answers HTML gets one line that names it", async () => {
     expect(error).toBeInstanceOf(ServiceError)
     expect(error instanceof Error ? error.message : "").toMatch(
       new RegExp(
-        `^${origin} does not answer as an agents service \\(status \\d+, .+\\)\\. Name the service with --url or AGENTS_URL\\.$`,
+        `^${origin} does not answer as a tiller service \\(status \\d+, .+\\)\\. Name the service with --url or AGENTS_URL\\.$`,
       ),
     )
   }

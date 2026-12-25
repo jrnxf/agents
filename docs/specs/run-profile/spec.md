@@ -21,7 +21,7 @@ The platform applies a profile only after the owner approves its exact content. 
 
 The success points:
 
-1. A run on `jrnxf/agents` gets 4 GiB, the Postgres 17 programs and a check command that runs the checks one after the other. No agent file names any of them.
+1. A run on `jrnxf/tiller` gets 4 GiB, the Postgres 17 programs and a check command that runs the checks one after the other. No agent file names any of them.
 2. A profile change that a run makes has no effect until the owner merges it and approves the new content.
 3. A failed check command shows which step failed, and a memory kill in it shows as a memory kill.
 
@@ -185,7 +185,7 @@ The service builds the image of a profile when the owner approves it, and again 
 | An approved profile, and the default branch has no profile files | The approved profile, as for a change (choice 7). The transcript says "The profile changed and waits for approval". The settings page says "Profile: removed, awaits approval", shows the approved files as removed, and the repository is in Needs you. **Approve removal** ends the approval, and the next runs get the base image, the platform defaults and no check |
 | Profile files, and no approval yet | The base image and the platform defaults, no check. The start form and the transcript say "The profile waits for approval" |
 
-## 4. The first profile: `jrnxf/agents`
+## 4. The first profile: `jrnxf/tiller`
 
 `.agents/profile.jsonc`:
 
@@ -341,7 +341,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 4. A profile over the pool or a platform maximum has no **Approve** button.
 5. `pr.open` refuses a commit whose check fails, and the model gets the failed step.
 6. A memory kill in a check step shows as a memory kill, with the peak.
-7. A run on `jrnxf/agents` runs `bun run test` with its throwaway Postgres clusters in the sandbox, with no download by the agent.
+7. A run on `jrnxf/tiller` runs `bun run test` with its throwaway Postgres clusters in the sandbox, with no download by the agent.
 
 ## 8. Risks and unverified points
 
@@ -353,7 +353,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 ## 9. Out of scope
 
 - The build of any part of this spec. This file is the spec only.
-- A browser in the image of `jrnxf/agents`.
+- A browser in the image of `jrnxf/tiller`.
 - Profiles for more than one image per repository, or for a branch other than the default branch.
 - A change to the network level. It stays a setting of the repository in `repository_networks`.
 
@@ -363,4 +363,4 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 2. The approval page and the inbox item.
 3. The image build, the cache tag, the sweep and `agents sandbox ensure --profiles`.
 4. The limits from the profile: admission, the executor, the limit record, and the removal of `workspace.limits`.
-5. The check: `check.run`, the gate in `pr.open`, the check block of the transcript, and the first profile of `jrnxf/agents`.
+5. The check: `check.run`, the gate in `pr.open`, the check block of the transcript, and the first profile of `jrnxf/tiller`.

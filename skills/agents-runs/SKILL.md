@@ -1,11 +1,11 @@
 ---
 name: agents-runs
-description: Hand work to an agent on the owner's agents service and read the result, with the `agents runs` command. Use when the owner asks you to start, follow, read, steer, retry or cancel a run of one of their agents, or to give a task to "an agent" or "the agents service".
+description: Hand work to an agent on the owner's tiller service and read the result, with the `agents runs` command. Use when the owner asks you to start, follow, read, steer, retry or cancel a run of one of their agents, or to give a task to "an agent" or "the tiller service".
 ---
 
 # agents runs
 
-`agents runs` calls the HTTP API of the owner's agents service. A run is one task of one agent. The service runs it. You only start it and read it.
+`agents runs` calls the HTTP API of the owner's tiller service. A run is one task of one agent. The service runs it. You only start it and read it.
 
 ## Address
 

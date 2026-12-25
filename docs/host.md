@@ -136,7 +136,7 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
 
    ```
    [Unit]
-   Description=Agents platform
+   Description=tiller platform
    After=network-online.target postgresql.service user@<uid>.service
    Wants=network-online.target user@<uid>.service
 

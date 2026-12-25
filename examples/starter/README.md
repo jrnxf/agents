@@ -1,6 +1,6 @@
 # agents starter
 
-A small project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/agents). Copy this folder to start your own.
+A small project that runs one agent on [tiller](https://github.com/jrnxf/tiller). Copy this folder to start your own.
 
 ## What is here
 
@@ -20,4 +20,4 @@ To try the console with no key, run `./node_modules/.bin/agents dev`. It plays r
 
 ## Add an agent
 
-Put one folder for each agent in `agents/`, such as `agents/hello/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. Its other files, such as the prompt and the tests, sit next to it. [Agents](https://github.com/jrnxf/agents/blob/main/docs/agents.md) explains each field.
+Put one folder for each agent in `agents/`, such as `agents/hello/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. Its other files, such as the prompt and the tests, sit next to it. [Agents](https://github.com/jrnxf/tiller/blob/main/docs/agents.md) explains each field.

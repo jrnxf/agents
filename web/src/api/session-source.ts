@@ -266,7 +266,7 @@ function isNotLive(error: unknown): boolean {
  * The composer, the approval card and the attachments still call the routes
  * themselves. They move to these functions when the transcript parts move to
  * the chat package, so `upload`, `setOption` and `removeQueued` are not here
- * yet. Agents keeps each sent message in the transcript, so it has no queue.
+ * yet. tiller keeps each sent message in the transcript, so it has no queue.
  */
 export function chainSource(chain: ChainRuns): SessionSource {
   const newest = (): string => {

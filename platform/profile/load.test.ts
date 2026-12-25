@@ -13,7 +13,7 @@ import {
 } from "./load"
 import { profileLimits } from "./schema"
 
-// The first profile of jrnxf/agents (spec section 4).
+// The first profile of jrnxf/tiller (spec section 4).
 const profile = `{
   "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
   "version": 1,

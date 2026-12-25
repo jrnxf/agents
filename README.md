@@ -19,7 +19,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png">
-    <img src="docs/images/run-light.png" width="800" alt="A finished run of an agent in the agents UI: the sidebar lists the agents, and the transcript shows the steps of the run, two tool calls that read notes, and the final plan for the week, with the time, tokens and cost of each step">
+    <img src="docs/images/run-light.png" width="800" alt="A finished run of an agent in the tiller UI: the sidebar lists the agents, and the transcript shows the steps of the run, two tool calls that read notes, and the final plan for the week, with the time, tokens and cost of each step">
   </picture>
 </p>
 
@@ -78,7 +78,7 @@ A new agent needs no change to the app or the console. It shows in the sidebar a
 To let your coding agent do the install, paste this prompt into Claude Code, Codex or a similar tool. The steps below are the same install by hand.
 
 ```text
-Install "agents" for me. It is a self-hosted app that runs my own Claude agents: https://github.com/jrnxf/agents
+Install "tiller" for me. It is a self-hosted app that runs my own Claude agents: https://github.com/jrnxf/tiller
 
 Read the README of that repository first, then follow its "Install" section step by step. Take every command from the README. Do not guess one.
 
@@ -120,7 +120,7 @@ Your agents live in a project of your own. Start it from [examples/starter](exam
 Copy the starter, then install the app from npm:
 
 ```sh
-git clone https://github.com/jrnxf/agents
+git clone https://github.com/jrnxf/tiller
 cp -r agents/examples/starter my-agents
 cd my-agents
 bun add --exact @jrnxf/agents@next

@@ -204,7 +204,7 @@ The main process keeps the credential and serves the hub on `app://app/hub/`. Se
 **Pair a hub.** On a Mac with no hub, Settings → Hub shows "Pair a hub", with two fields: the URL of the hub and the pairing code. A pasted link fills both. The owner gets the link from another signed-in device or from `agents pair` on the host.
 
 1. The main process reads `GET /v1/info` of the URL. It checks that the kind is `hub`, and shows its name: "Pair with agents-hub?"
-2. It redeems the code with `{ code, kind: "device", client: "mac-app", name }`. The name is "Agents on <computer name>".
+2. It redeems the code with `{ code, kind: "device", client: "mac-app", name }`. The name is "tiller on <computer name>".
 3. It keeps the credential, the URL and the id of the hub with `safeStorage`, in a file of the user data folder of the app. The renderer never gets the credential.
 4. With the device credential, it makes a second pairing of the kind `runner` and gives its code and the hub URL to its own runner over the socket (section 5.8). So one step of the owner pairs both. The runner credential never passes through the app.
 
