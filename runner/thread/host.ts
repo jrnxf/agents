@@ -1430,6 +1430,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /**
    * Stores the failed mark of a host that the restart check stops, before
    * the halt: the next start that fails again keeps the time of this stop.
+   * The hub's "Failed" push keys on that time, so a new time at each start
+   * would push "Failed" again.
    */
   function markCheckFailed() {
     if (stateMark?.name !== "failed") {
@@ -1470,7 +1472,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       `A step of the thread ${thread} failed, so its host stops.`,
       error,
     )
-    if (recovering && !closed && !deleting) markCheckFailed()
+    if (recovering && !closed) markCheckFailed()
     const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
