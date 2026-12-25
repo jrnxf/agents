@@ -10,7 +10,8 @@
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
 // after the last change), when another watch of the process closes its
-// watchers, and 5s after a read ends as a safety net. With no reader open,
+// watchers, and after a read ends as a safety net: 5s, twice as long after
+// each safety read that finds no change, up to 60s. With no reader open,
 // no watcher or timer runs, and the list is cleared. A folder in no repo
 // gets one watcher of the folder itself, without recursion: a `git init` in
 // it starts the watchers of the new repo and a read, with no reopen.
@@ -1407,7 +1408,12 @@ export type ChangesTiming = {
   maxWaitMs: number
   /** The safety read while a reader is open. */
   safetyMs: number
-  /** The longest safety wait: each read that times out doubles the wait. */
+  /**
+   * The longest safety wait. Each read that times out doubles the wait, and
+   * so does each safety read that finds no change. A change, or a read that
+   * a watcher, a tool result, a turn end or a reader asked for, sets it back
+   * to `safetyMs`.
+   */
   safetyMaxMs: number
   /** The shortest time between two reads after tool results. */
   toolMs: number
@@ -1520,6 +1526,8 @@ export function makeChangesWatch(options: {
   let watchers: FSWatcher[] = []
   let safety: ReturnType<typeof setTimeout> | null = null
   let safetyMs = timing.safetyMs
+  /** A read was asked for, by other than the safety timer, since one began. */
+  let stirred = false
   let toolTimer: ReturnType<typeof setTimeout> | null = null
   let lastToolRead = Number.NEGATIVE_INFINITY
   // The paths that changed since the last read, for the ignore check.
@@ -1543,6 +1551,8 @@ export function makeChangesWatch(options: {
     const folder = options.folder()
     if (folder === undefined) return
     const own = generation
+    const asked = stirred
+    stirred = false
     let next: PlaceChanges | null
     try {
       next = await read(folder, memo)
@@ -1555,20 +1565,29 @@ export function makeChangesWatch(options: {
       return
     }
     if (!active() || own !== generation) return
-    safetyMs = timing.safetyMs
+    const text = JSON.stringify(next)
+    const same = landed && text === shown
+    // The watchers see each change but a lost event, so a quiet tree needs
+    // the safety read less and less often. A lost event then shows within
+    // `safetyMaxMs`, and within `safetyMs` once anything else stirs.
+    safetyMs =
+      same && !asked
+        ? Math.min(safetyMs * 2, timing.safetyMaxMs)
+        : timing.safetyMs
     // A repo where the look found none (a `git init` in a folder above, or
     // one that the folder watcher missed): start its watchers.
     if (next !== null && !repoWatched) lookForRepo()
-    const text = JSON.stringify(next)
-    if (landed && text === shown) return
+    if (same) return
     landed = true
     current = next
     shown = text
     options.changed()
   }
 
-  function request() {
+  /** Asks for a read. `fromTimer`: the safety timer asks. */
+  function request(fromTimer = false) {
     if (!active()) return
+    if (!fromTimer) stirred = true
     if (reading !== null) {
       again = true
       return
@@ -1590,7 +1609,7 @@ export function makeChangesWatch(options: {
         // a repo is found, a read that failed still gets the safety read.
         (!landed || current !== null || repoWatched)
       ) {
-        safety = setTimeout(request, safetyMs)
+        safety = setTimeout(() => request(true), safetyMs)
         safety.unref()
       }
     })

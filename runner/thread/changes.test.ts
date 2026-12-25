@@ -1159,6 +1159,66 @@ describe("the watch", () => {
     }
   })
 
+  // The bug: an edit that the file watcher missed (on macOS a watcher open
+  // or close elsewhere in the process loses an FSEvents event in flight)
+  // never shows, or shows minutes late, once the safety read backs off.
+  test("an edit that no watcher saw shows within 60s of quiet, and 5s after a tool result", async () => {
+    const folder = repository()
+    const before = { uncommitted: { files: [], more: 0 } }
+    const edited = (path: string) => ({
+      uncommitted: { files: [{ path, added: 1, removed: 0 }], more: 0 },
+    })
+    // The work tree as the read sees it. No watcher sees it change.
+    let tree: PlaceChanges = before
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => {},
+      read: async () => tree,
+    })
+    watches.push(watch)
+    jest.useFakeTimers()
+    try {
+      watch.open()
+      // Let the real git lookup finish without advancing the safety clock.
+      const deadline = performance.now() + 3_000
+      while (watch.watching !== WATCHERS) {
+        if (performance.now() > deadline) throw new Error("No watchers")
+        await scheduler.yield()
+      }
+      await watch.idle()
+      // Reads that find no change wait 5s, 10s, 20s and 40s, then 60s.
+      for (const ms of [5_000, 10_000, 20_000, 40_000, 60_000]) {
+        jest.advanceTimersByTime(ms)
+        await watch.idle()
+      }
+      tree = edited("a.txt")
+      jest.advanceTimersByTime(59_999)
+      await watch.idle()
+      expect(watch.current()).toEqual(before)
+      jest.advanceTimersByTime(1)
+      await watch.idle()
+      expect(watch.current()).toEqual(tree)
+
+      // A tool result starts the waits at 5s again.
+      for (const ms of [5_000, 10_000, 20_000]) {
+        jest.advanceTimersByTime(ms)
+        await watch.idle()
+      }
+      watch.toolResult()
+      await watch.idle()
+      tree = edited("b.txt")
+      jest.advanceTimersByTime(4_999)
+      await watch.idle()
+      expect(watch.current()).toEqual(edited("a.txt"))
+      jest.advanceTimersByTime(1)
+      await watch.idle()
+      expect(watch.current()).toEqual(tree)
+    } finally {
+      watch.stop()
+      jest.useRealTimers()
+    }
+  })
+
   test("reads never overlap, and an unchanged list calls nothing", async () => {
     let running = 0
     let most = 0
