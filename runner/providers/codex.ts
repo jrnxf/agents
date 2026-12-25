@@ -168,19 +168,24 @@ export async function probeCodex(path: string): Promise<Probe> {
       reason: error instanceof Error ? error.message : String(error),
     })
   }
+  const unresponsive = unavailable({
+    notReady: "unresponsive",
+    reason: "Codex CLI did not respond. Run `codex` in a terminal.",
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), PROBE_TIMEOUT_MS)
+  })
   try {
-    const timeout = setTimeout(() => void rpc.close(), PROBE_TIMEOUT_MS)
-    try {
-      return await inspect(rpc)
-    } finally {
-      clearTimeout(timeout)
-      await rpc.close()
-    }
+    return (await Promise.race([inspect(rpc), deadline])) ?? unresponsive
   } catch {
-    return unavailable({
-      notReady: "unresponsive",
-      reason: "Codex CLI did not respond. Run `codex` in a terminal.",
-    })
+    return unresponsive
+  } finally {
+    clearTimeout(timer)
+    // In the background: `exited` waits for the pipes to close, and a
+    // process outside the group can keep them open after the kill. The
+    // probe, and the cached answer that waits for it, end at the deadline.
+    void rpc.close()
   }
 }
 
