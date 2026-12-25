@@ -2183,7 +2183,7 @@ describe("the runner core", () => {
     })
   })
 
-  test("a failed delete resumes the turn of a thread the owner deletes", async () => {
+  test("a delete that fails opens the thread again, never shows it as gone, and shows it as failed", async () => {
     const h = harness()
     await cutTurn(h)
     await breakReceipts(h)
