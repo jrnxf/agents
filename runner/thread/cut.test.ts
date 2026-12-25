@@ -255,7 +255,9 @@ test("an event with two long strings stays over the limit", () => {
     for (let k = 0; k < short; k += 1) input[`short${k}`] = longText(500)
     fits(input)
   }
-})
+  // The 300 random events take about 0.5s alone, and over 5s on a
+  // 4-core CI runner that runs the other test files at the same time.
+}, 30_000)
 
 // Bug: an event that a cut cannot make fit loses its cuts, and its long
 // string goes into the log whole.
