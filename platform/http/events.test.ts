@@ -53,7 +53,7 @@ import type {
 
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: "https://agents.example.com",
+  PUBLIC_ORIGIN: "https://tiller.example.com",
 })
 
 // An agent with a tool that shows its result as a terminal, beside the read

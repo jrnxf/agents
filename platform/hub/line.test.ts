@@ -53,7 +53,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),

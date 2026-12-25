@@ -6,7 +6,7 @@ import { AgentMail, agentMailText, renderMailHtml, runLink } from "."
 const frame = {
   agentId: "daily-digest",
   runNumber: 3,
-  runUrl: "https://agents.example.com/runs/r-1",
+  runUrl: "https://tiller.example.com/runs/r-1",
   headline: "Digest sent, 4 items",
   meta: "2025-11-29 · 07:00 UTC",
 }
@@ -23,7 +23,7 @@ describe("agent mail", () => {
         "",
         "- One",
         "",
-        "Open the run: https://agents.example.com/runs/r-1",
+        "Open the run: https://tiller.example.com/runs/r-1",
         "",
       ].join("\n"),
     )
@@ -52,7 +52,7 @@ describe("agent mail", () => {
     expect(html).toContain("Digest sent, 4 items")
     expect(html).toContain("The body")
     expect(html).toContain("One · Two")
-    expect(html).toContain('href="https://agents.example.com/runs/r-1"')
+    expect(html).toContain('href="https://tiller.example.com/runs/r-1"')
 
     const bare = await renderMailHtml(
       createElement(AgentMail, {
@@ -67,8 +67,8 @@ describe("agent mail", () => {
   })
 
   test("a run link matches the route of the run view", () => {
-    expect(runLink("https://agents.example.com", "a b/c")).toBe(
-      "https://agents.example.com/runs/a%20b%2Fc",
+    expect(runLink("https://tiller.example.com", "a b/c")).toBe(
+      "https://tiller.example.com/runs/a%20b%2Fc",
     )
   })
 })

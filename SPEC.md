@@ -1,4 +1,4 @@
-# Spec: Agents Platform - V1
+# Spec: tiller platform - V1
 
 Status: approved for now by the owner on 2026-11-27. Changes can still come from the owner's read of the summary.
 Date: 2026-11-27

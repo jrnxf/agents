@@ -4,7 +4,7 @@ Status: the owner picked the option on 2026-12-19, in a review of two options. T
 
 ## Question
 
-agents grew to about 141,000 lines in its first 22 days. The owner worries that a large repository slows the work. Do threads that a person drives join this repository, or do they get a new one?
+tiller grew to about 141,000 lines in its first 22 days. The owner worries that a large repository slows the work. Do threads that a person drives join this repository, or do they get a new one?
 
 ## The data
 
@@ -28,7 +28,7 @@ agents grew to about 141,000 lines in its first 22 days. The owner worries that 
 
 ## Consequences
 
-- agents gets larger.
+- tiller gets larger.
 - The npm package that the host installs carries code that only the Mac uses, unless the packages split.
 
 ## What can reverse it

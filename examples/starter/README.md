@@ -1,4 +1,4 @@
-# agents starter
+# tiller starter
 
 A small project that runs one agent on [tiller](https://github.com/jrnxf/tiller). Copy this folder to start your own.
 

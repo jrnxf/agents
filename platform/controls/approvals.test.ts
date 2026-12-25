@@ -70,7 +70,7 @@ import type { ResumeRunInput, Runner, StartRunInput } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: origin,

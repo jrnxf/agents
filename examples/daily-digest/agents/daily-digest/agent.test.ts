@@ -118,7 +118,7 @@ afterAll(async () => {
 
 const mail = createMailSendTool({
   insecure: true,
-  publicOrigin: () => "https://agents.example.com",
+  publicOrigin: () => "https://tiller.example.com",
   config: () => ({
     host: smtp.host,
     port: smtp.port,
@@ -250,7 +250,7 @@ describe("a schedule slot", () => {
     const text = decodedMail(sent?.raw ?? "")
     expect(text).toContain("daily-digest / run #1")
     expect(text).toContain(
-      `Open the run: https://agents.example.com/runs/${run?.id}`,
+      `Open the run: https://tiller.example.com/runs/${run?.id}`,
     )
 
     expect(await stored(digestKeys.seen)).toEqual(["post-1", "post-2"])

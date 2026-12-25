@@ -243,7 +243,7 @@ describe("the memory total of all sandboxes", () => {
     const server = startServer({
       config: loadConfig({
         DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-        PUBLIC_ORIGIN: "https://agents.example.com",
+        PUBLIC_ORIGIN: "https://tiller.example.com",
       }),
       deps: { registry, db, executor: s.executor },
       staticDir: "/nonexistent",

@@ -1,5 +1,5 @@
-// The agents source of the chat session (chat/protocol/session.ts). A chat
-// in agents is a chain of runs, and each run has its own stream and its own
+// The tiller source of the chat session (chat/protocol/session.ts). A chat
+// in tiller is a chain of runs, and each run has its own stream and its own
 // seq. The session follows the chain from its newest run: each run is a
 // segment, and the cursor holds the run and its seq. When a run ends, the
 // same subscription goes on with the next run of the chain.
