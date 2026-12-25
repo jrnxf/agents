@@ -16,6 +16,7 @@ export const statusWords: Record<ApiProfileStatus, string> = {
   approved: "Profile: approved",
   changed: "Profile: changed, awaits approval",
   waits: "Profile: awaits approval",
+  removed: "Profile: removed, awaits approval",
   none: "No profile",
 }
 
@@ -150,11 +151,20 @@ export function fileView(
 /**
  * The two files of the head against the approved ones. A profile file of
  * another name compares with the approved one: a rename asks for a new
- * approval, and its text may be the same.
+ * approval, and its text may be the same. With no file on the default
+ * branch, the approved files show as removed: runs use them until the
+ * owner approves the removal.
  */
 export function fileViews(profile: RepositoryProfileResponse): FileView[] {
   const head: ApiProfileFiles | null = profile.head?.files ?? null
   const approved = profile.approved?.files ?? null
+  if (profile.status === "removed" && approved !== null) {
+    const views = [
+      fileView(`.agents/${approved.fileName}`, null, approved.profile),
+      fileView(".agents/Containerfile", null, approved.containerfile),
+    ]
+    return views.filter((view): view is FileView => view !== null)
+  }
   // `undefined`: nothing approved to compare.
   const before = (value: string | null | undefined) =>
     approved === null ? undefined : value

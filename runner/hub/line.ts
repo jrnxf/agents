@@ -50,6 +50,7 @@ import {
   type HubTarget,
 } from "./files"
 import {
+  BACKOFF_RESET_MS,
   type LineWatch,
   MACHINE_EVERY_MS,
   makeBackoff,
@@ -100,6 +101,7 @@ export type LineCore = Pick<
   Runner,
   | "id"
   | "command"
+  | "refuseFirst"
   | "state"
   | "follow"
   | "threads"
@@ -255,6 +257,10 @@ type Connection = {
   paired: PairedFile
   authorization: string
   welcomed: boolean
+  /** When the line got its `welcome`, or null before it. */
+  welcomedAt: number | null
+  /** The timer that logs the end of a run of short lines, or null. */
+  steady: unknown
   watch: LineWatch | null
   machine: unknown
   copies: Map<string, Copy>
@@ -281,6 +287,13 @@ export function openHubLine(options: HubLineOptions): HubLine {
    * the run.
    */
   let forbiddenLogged = false
+  /**
+   * The lines in a row that the hub closed within `BACKOFF_RESET_MS` of
+   * their `welcome`. A hub that welcomes each line and closes it at once
+   * would log "open" at each try. The first short line logs once. The next
+   * line that stays open logs the count. A new pairing ends the run.
+   */
+  let shortLines = 0
   let running = false
   let halt: LineHalt | null = null
   /** A newer line of the same runner took over (4409): no tries from here. */
@@ -346,6 +359,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
   function drop(line: Connection): void {
     if (current === line) current = null
     line.watch?.stop()
+    if (line.steady !== null) timers.clearTimeout(line.steady)
+    line.steady = null
     if (line.machine !== null) timers.clearInterval(line.machine)
     line.stopCore?.()
     for (const follow of line.follows.values()) follow.close()
@@ -476,6 +491,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       paired,
       authorization: `Bearer ${paired.credential}`,
       welcomed: false,
+      welcomedAt: null,
+      steady: null,
       watch: null,
       machine: null,
       copies: new Map(),
@@ -567,7 +584,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     code: number,
     opened: boolean,
   ): Promise<void> {
-    backoff.closed(timers.now(), code)
+    const at = timers.now()
+    backoff.closed(at, code)
     // A probe or a check takes time. A pairing of now, or a newer line, may
     // come in it: the answer of this line must then stop nothing.
     const stale = () => line.pairing !== pairings || current !== null
@@ -631,8 +649,40 @@ export function openHubLine(options: HubLineOptions): HubLine {
         log("A newer line of this runner opened on the hub. This line stops.")
         return
       default:
+        noteShort(line, at)
         schedule()
     }
+  }
+
+  /**
+   * A line that the hub closed within `BACKOFF_RESET_MS` of its `welcome`
+   * joins the run of short lines. Only the first one of a run logs. A line
+   * that lived that long ends the run and logs its count: at its steady
+   * timer, or at its close when the timer has not fired yet (a late timer
+   * or a jump of the clock).
+   */
+  function noteShort(line: Connection, at: number): void {
+    if (line.welcomedAt === null) return
+    if (at - line.welcomedAt >= BACKOFF_RESET_MS) {
+      endRun(line)
+      return
+    }
+    shortLines++
+    if (shortLines > 1) return
+    log(
+      `The hub ${line.paired.hub.name} closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.`,
+    )
+  }
+
+  /** Ends a run of short lines, and logs its count. */
+  function endRun(line: Connection): void {
+    if (shortLines === 0) return
+    const lines =
+      shortLines === 1
+        ? "1 line that closed right after it opened"
+        : `${shortLines} lines that closed right after they opened`
+    log(`The line to the hub ${line.paired.hub.name} is open, after ${lines}.`)
+    shortLines = 0
   }
 
   async function frame(line: Connection, text: string): Promise<void> {
@@ -749,19 +799,23 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const { thread } = command
     const next = (commands.get(thread) ?? Promise.resolve()).then(async () => {
       try {
-        // The files that the command names come from the hub first (hub
+        // A refusal that needs no file goes first: a command to a thread
+        // that is gone, or a message over the limit, fetches nothing.
+        const first = core.refuseFirst(command)
+        // The files that the command names come from the hub next (hub
         // copy spec 5.10). A file that the hub lacks refuses the command.
-        const files = await commandFiles(line, command)
+        const files = first === null ? await commandFiles(line, command) : null
         // The line closed first: the hub sends the command again.
         if (files === "closed") return
         const receipt =
-          files.kind === "refused"
-            ? {
+          first ??
+          (files === null || files.kind === "ready"
+            ? await core.command(command)
+            : {
                 command: command.id,
                 state: "refused" as const,
                 reason: files.reason,
-              }
-            : await core.command(command)
+              })
         // The receipt goes on the line of now, which may be a newer one.
         if (current?.welcomed === true) {
           send(current, { type: "receipt", thread, receipt })
@@ -811,9 +865,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
         idle = timers.setTimeout(() => stop.abort(), idleMs)
       }
       touch()
+      const signals = [lineAbort.signal, stop.signal]
+      if (init?.signal) signals.push(init.signal)
       const response = await fetch(input, {
         ...init,
-        signal: AbortSignal.any([lineAbort.signal, stop.signal]),
+        signal: AbortSignal.any(signals),
       })
       touch()
       if (response.body === null) return response
@@ -944,7 +1000,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
     line.watch?.heard()
     backoff.opened(timers.now())
     forbiddenLogged = false
-    log(`The line to the hub ${line.paired.hub.name} is open.`)
+    line.welcomedAt = timers.now()
+    if (shortLines === 0) {
+      log(`The line to the hub ${line.paired.hub.name} is open.`)
+    } else {
+      line.steady = timers.setTimeout(() => {
+        line.steady = null
+        if (current !== line) return
+        endRun(line)
+      }, BACKOFF_RESET_MS)
+    }
     const items: IndexThread[] = []
     for (const summary of core.threads()) {
       const item = indexItem(line, summary)
@@ -1179,6 +1244,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     // The tries of the pairing of before count no more.
     backoff = makeBackoff()
     forbiddenLogged = false
+    shortLines = 0
     halt = null
     replaced = false
     void open()

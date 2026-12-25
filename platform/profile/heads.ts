@@ -22,6 +22,7 @@ import {
 } from "../db/profile-heads"
 import {
   approveProfile,
+  clearApprovedProfile,
   getApprovedProfile,
   listApprovedProfiles,
 } from "../db/profiles"
@@ -72,6 +73,17 @@ export type ProfileHeads = {
   approve(
     repository: string,
     hash: string,
+    signal?: AbortSignal,
+  ): Promise<RepositoryProfileResponse>
+  /**
+   * Approves the removal of the profile files: the approval with this
+   * hash ends, so runs use the platform defaults. Throws a
+   * ProfileApprovalError when the head holds profile files again, or the
+   * approved profile is not this one any more.
+   */
+  remove(
+    repository: string,
+    approvedHash: string,
     signal?: AbortSignal,
   ): Promise<RepositoryProfileResponse>
   /**
@@ -257,9 +269,13 @@ export function createProfileHeads(deps: {
       approvedCheck?.kind === "valid"
         ? profileLimits(approvedCheck.profile)
         : null
+    // No file on the default branch, with an approval: runs keep the
+    // approved profile until the owner approves the removal (choice 7).
     const status: ApiProfileStatus =
       read.kind === "none"
-        ? "none"
+        ? approved === null
+          ? "none"
+          : "removed"
         : approved !== null && read.hash === approved.hash
           ? "approved"
           : approved !== null
@@ -338,6 +354,28 @@ export function createProfileHeads(deps: {
       publishProfileChange()
       log(`The owner approved the run profile ${hash} of ${repository}.`)
       buildImage(repository, hash, read.files)
+      return viewOf(repository, commit, read)
+    },
+
+    async remove(repository, approvedHash, signal) {
+      const { commit, read } = await readHead(repository, signal)
+      if (read.kind !== "none") {
+        throw new ProfileApprovalError(
+          "changed",
+          "The default branch has profile files again. Read them, then approve them.",
+        )
+      }
+      if (!(await clearApprovedProfile(db, repository, approvedHash))) {
+        throw new ProfileApprovalError(
+          "changed",
+          "The approved profile changed after the page showed it. Read the page again.",
+        )
+      }
+      // The head is the same, but it no longer waits.
+      publishProfileChange()
+      log(
+        `The owner approved the removal of the run profile ${approvedHash} of ${repository}. Its runs use the platform defaults.`,
+      )
       return viewOf(repository, commit, read)
     },
 

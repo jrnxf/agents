@@ -4,7 +4,9 @@
 // read of `hub.json` opens a line with the credential of before, a runner
 // that left a hub still asks it for its id, a stopped line keeps its wake
 // timer, a wake during `GET /v1/info` doubles the next wait, and a read of
-// before that finds no hub stops the wake timer of a new pairing.
+// before that finds no hub stops the wake timer of a new pairing. The second
+// part runs the files of a command and of a copied thread with a real
+// attachment store, and the log of a run of short lines.
 //
 // A fake socket, a fake hub pairing with the rules of `pairing.ts`, and a
 // fake clock whose timers fire only when a test moves it.
@@ -184,6 +186,7 @@ function fakePairing(
 const core: LineCore = {
   id: "runner-1",
   command: () => Promise.reject(new Error("no command in this test")),
+  refuseFirst: () => null,
   state: () => null,
   follow: () => null,
   threads: () => [],
@@ -202,6 +205,7 @@ function startLine(
   } = {},
 ) {
   const clock = fakeClock()
+  const logs: string[] = []
   const sockets: FakeSocket[] = []
   const connect: Connect = (_url, authorization, on) => {
     const socket: FakeSocket = {
@@ -233,10 +237,10 @@ function startLine(
     connect,
     probe: input.probe ?? (async () => null),
     timers: clock.timers,
-    log: () => {},
+    log: (message) => logs.push(message),
   })
   line.start()
-  return { line, clock, sockets, ...fake }
+  return { line, clock, sockets, logs, ...fake }
 }
 
 function last(sockets: FakeSocket[]): FakeSocket {
@@ -619,6 +623,15 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
         : { id: log.id, entries: log.entries.slice(after, after + limit) }
     },
     attachments,
+    // A thread whose id starts with "00000000" is one that the Mac does not hold.
+    refuseFirst: (command) =>
+      command.thread.startsWith("00000000")
+        ? {
+            command: command.id,
+            state: "refused",
+            reason: { code: "thread_unknown", message: "none" },
+          }
+        : null,
     command: async (command) => {
       const named =
         command.type === "message.send" ? command.draft.attachments : []
@@ -774,6 +787,35 @@ test("a message from the phone with an image is refused by the Mac", async () =>
       receipt: { command, state: "accepted" },
     })
     expect(asked).toEqual([`Bearer ${PAIRED.credential}`])
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: a phone message with a large file to a thread that is gone on the
+// Mac downloaded the whole file, and only then did the Mac refuse it.
+test("a message to a thread that the Mac does not hold fetches no file", async () => {
+  const asked: string[] = []
+  const files = startFileLine((request) => {
+    asked.push(new URL(request.url).pathname)
+    return new Response("the bytes of a video")
+  })
+  try {
+    await settle()
+    await files.welcome()
+    const thread = `00000000${crypto.randomUUID().slice(8)}`
+    const command = files.command(thread, [{ id: "b".repeat(64), bytes: 20 }])
+
+    expect(await files.receipt(command)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: {
+        command,
+        state: "refused",
+        reason: { code: "thread_unknown", message: "none" },
+      },
+    })
+    expect(asked).toEqual([])
   } finally {
     await files.stop()
   }
@@ -1003,4 +1045,67 @@ test("an image waits while the line is down and goes after the next welcome", as
   } finally {
     await files.stop()
   }
+})
+
+// Bug: a hub that welcomes each line and closes it at once logged "open" at
+// each try: about 1,440 an hour at the 5s cap with the jitter (mean wait
+// 2.5s), and 720 here, where each wait is just under 5s.
+test("a hub that closes each line at once after welcome logs once, and the line that stays open logs the count", async () => {
+  const { line, clock, sockets, logs } = startLine()
+  await settle()
+  const welcome = { type: "welcome", version: PROTOCOL_VERSION, hub: "hub-1" }
+  for (let i = 0; i < 20; i++) {
+    await answer(last(sockets), welcome)
+    last(sockets).on.close(1000, true)
+    await settle()
+    await clock.advance(5_000)
+  }
+  expect(sockets).toHaveLength(21)
+  expect(logs).toEqual([
+    "The line to the hub Hub is open.",
+    "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
+  ])
+  // A line that stays open 5s from its welcome ends the run.
+  await answer(last(sockets), welcome)
+  await clock.advance(5_000)
+  expect(logs.slice(2)).toEqual([
+    "The line to the hub Hub is open, after 20 lines that closed right after they opened.",
+  ])
+  // That line lives on and closes: the next welcome logs "open" at once,
+  // and the next short line starts a new run.
+  await clock.advance(10_000)
+  last(sockets).on.close(1000, true)
+  await settle()
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  last(sockets).on.close(1000, true)
+  await settle()
+  expect(logs.slice(3)).toEqual([
+    "The line to the hub Hub is open.",
+    "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
+  ])
+  // The clock jumps 6s while the steady timer waits: the close ends the run.
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  clock.sleep(6_000)
+  last(sockets).on.close(1000, true)
+  await settle()
+  expect(logs.slice(5)).toEqual([
+    "The line to the hub Hub is open, after 1 line that closed right after it opened.",
+  ])
+  // The run ended at that close: the next welcome logs "open".
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  expect(logs.slice(6)).toEqual(["The line to the hub Hub is open."])
+  // One short line, then a line that stays open 5s: the steady timer.
+  last(sockets).on.close(1000, true)
+  await settle()
+  await clock.advance(5_000)
+  await answer(last(sockets), welcome)
+  await clock.advance(5_000)
+  expect(logs.slice(7)).toEqual([
+    "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
+    "The line to the hub Hub is open, after 1 line that closed right after it opened.",
+  ])
+  await line.stop()
 })

@@ -813,7 +813,9 @@ describe("threadTurns", () => {
     const [waits] = threadTurns({ log: play(pending), now: 2 * s, clock })
     expect(waits?.waiting).toBe(true)
     expect(waits?.liveStep).toBeNull()
-    expect(waits?.fold).toMatchObject({ steps: 1 })
+    // Bug: the fold said "Worked for 13s" while the card waited, then
+    // "Working 12s" after the answer. The turn runs, so the fold stays live.
+    expect(waits?.fold).toMatchObject({ steps: 1, live: true })
     expect(waits?.steps.map((step) => step.argument)).toContain("bun run notes")
     const said = play([
       ...pending.slice(0, 2),
@@ -838,6 +840,42 @@ describe("threadTurns", () => {
     expect(threadTurns({ log: ended, now: 7 * s, clock })[0]?.answers).toEqual([
       { kind: "approved", text: "You approved `Bash`." },
     ])
+  })
+
+  test("a stop line ends the turn by the log alone, and a cancelled merge does not", () => {
+    const merge = {
+      turn: "a",
+      at: 2 * s,
+      body: { type: "pr.merge.cancelled", number: 214 },
+    }
+    const ran = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      merge,
+      { turn: "a", at: 6 * s, body: result("success") },
+    ])
+    expect(threadTurns({ log: ran, now: 7 * s, clock })[0]?.lineEnds).toBe(
+      false,
+    )
+    const stopped = play([
+      { turn: "a", at: 0, body: message("Refactor the timer") },
+      { turn: "a", at: 0, body: runStart() },
+      merge,
+      {
+        turn: "a",
+        at: 5 * s,
+        body: {
+          type: "run.cancel",
+          from: "running",
+          step: null,
+          cause: "stop",
+        },
+      },
+      { turn: "a", at: 6 * s, body: result("error") },
+    ])
+    expect(threadTurns({ log: stopped, now: 7 * s, clock })[0]?.lineEnds).toBe(
+      true,
+    )
   })
 
   test("the limit line names the window and the reset time in seconds", () => {

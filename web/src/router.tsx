@@ -7,6 +7,7 @@ import {
   createRouter,
   redirect,
   useRouter,
+  useRouterState,
   type ParsedLocation,
 } from "@tanstack/react-router"
 import * as React from "react"
@@ -182,10 +183,14 @@ const newThreadLoader = async () => {
 type NewThreadData = Awaited<ReturnType<typeof newThreadLoader>>
 
 function NewThreadPendingBody() {
+  // A pending route has no match to read its search from.
+  const agent = useRouterState({
+    select: (state) => validateAgentSearch(state.location.search).agent,
+  })
   return hasProtocolSource() ? (
     <ProtocolNewThreadSkeleton />
   ) : (
-    <NewThreadSkeleton />
+    <NewThreadSkeleton url={agent} />
   )
 }
 
@@ -216,7 +221,7 @@ function NewThreadBody({
       />
     )
   }
-  if (waiting) return <NewThreadSkeleton agent={opening?.id} />
+  if (waiting) return <NewThreadSkeleton agent={opening} url={agent} />
   return <NewThreadScreen agent={agent} />
 }
 

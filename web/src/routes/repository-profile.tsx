@@ -8,7 +8,11 @@ import {
   statusWords,
   type FileView,
 } from "@/api/profile-view"
-import { useApproveProfile, useSuspenseProfile } from "@/api/queries"
+import {
+  useApproveProfile,
+  useRemoveProfile,
+  useSuspenseProfile,
+} from "@/api/queries"
 import { sinceLabel } from "@/api/repository-view"
 import { DiffCounts, DiffLineRow } from "@/components/chat/diff-block"
 import { PageHeader, SectionLabel } from "@/components/page"
@@ -94,26 +98,34 @@ function ApproveButton({
   stale: boolean
 }) {
   const approve = useApproveProfile(profile.repository)
-  const hash = profile.head?.hash ?? null
-  if (!profile.canApprove || hash === null) return null
+  const remove = useRemoveProfile(profile.repository)
+  // A removal approves the end of the approval that the page showed.
+  const removal = profile.status === "removed"
+  const action = removal ? remove : approve
+  const hash = removal
+    ? (profile.approved?.hash ?? null)
+    : profile.canApprove
+      ? (profile.head?.hash ?? null)
+      : null
+  if (hash === null) return null
   return (
     <div className="flex flex-col items-end gap-1">
       <Button
-        data-slot="profile-approve"
+        data-slot={removal ? "profile-remove" : "profile-approve"}
         size="sm"
-        disabled={approve.isPending || stale}
-        onClick={() => approve.mutate(hash)}
+        disabled={action.isPending || stale}
+        onClick={() => action.mutate(hash)}
       >
-        {approve.isPending && <Spinner />}
-        Approve
+        {action.isPending && <Spinner />}
+        {removal ? "Approve removal" : "Approve"}
       </Button>
-      {approve.isError && (
+      {action.isError && (
         <p
           role="alert"
           data-slot="profile-approve-error"
           className="max-w-72 text-right text-xs text-destructive"
         >
-          {approve.error.message}
+          {action.error.message}
         </p>
       )}
     </div>
@@ -213,6 +225,17 @@ export function RepositoryProfileScreen({
                 <p className="border-t px-3.5 py-3 text-xs text-muted-foreground">
                   The default branch has no .tiller/profile.jsonc. Runs use the
                   default sandbox.
+                </p>
+              )}
+              {profile.status === "removed" && profile.approved !== null && (
+                <p
+                  data-slot="profile-removed"
+                  className="border-t px-3.5 py-3 text-xs text-muted-foreground"
+                >
+                  The default branch has no .agents/
+                  {profile.approved.files.fileName}. Runs still use the approved
+                  profile. Approve the removal to run in the default sandbox,
+                  with no profile image and no check.
                 </p>
               )}
             </div>

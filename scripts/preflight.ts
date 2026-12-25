@@ -18,15 +18,79 @@ const serial: Check[] = [
   { label: "browser tests", cmd: ["bun", "run", "test:e2e"] },
 ]
 
+// A test gate prints its counts on its result line. Each counter reads only
+// the summary block at the end of the stream that its tool writes it to. When
+// no block shows (a crash, or a new format), the line says so.
+const counts: Record<string, (stdout: string, stderr: string) => string> = {
+  tests: (_stdout, stderr) => bunCounts(stderr).text,
+  "browser tests": (stdout) => playwrightCounts(stdout),
+}
+
+// The counts in a summary block. Both tools leave out the line of a count that
+// is 0 (bun keeps pass and fail), so a missing count reads as 0.
+function tally(
+  block: string,
+  pattern: RegExp,
+  words: string[],
+  extra: string[],
+) {
+  const found = new Map<string, number>()
+  for (const [, n, word] of block.matchAll(pattern)) {
+    if (word !== undefined) found.set(word, Number(n))
+  }
+  if (found.size === 0) return "no test counts found"
+  const shown = [...words, ...extra.filter((w) => (found.get(w) ?? 0) > 0)]
+  return shown.map((w) => `${found.get(w) ?? 0} ${w}`).join(", ")
+}
+
+// bun test writes its summary to stderr, after a blank line and above the line
+// "Ran 87 tests across 9 files.": " 87 pass", " 1 skip", " 0 fail", " 1 error"
+// (" 2 errors"). A run that crashes or calls process.exit prints no "Ran" line.
+function bunCounts(stderr: string) {
+  const out = Bun.stripANSI(stderr)
+  const end = [...out.matchAll(/^Ran \d+ tests? across /gm)].at(-1)?.index
+  if (end === undefined) return { ran: false, text: "no test counts found" }
+  // Bun prints the pass line first. A test's own stderr can end in count lines
+  // with no final newline, so the block starts at the last pass line.
+  const head = out.slice(0, end)
+  const start = [...head.matchAll(/^ \d+ pass$/gm)].at(-1)?.index
+  if (start === undefined) return { ran: true, text: "no test counts found" }
+  const pattern = /^ (\d+) (pass|skip|fail|todo|error)s?$/gm
+  const words = ["pass", "skip", "fail"]
+  return {
+    ran: true,
+    text: tally(head.slice(start), pattern, words, ["todo", "error"]),
+  }
+}
+
+// The list reporter of Playwright writes its summary to stdout, as the lines
+// after the last blank line: "  1 failed", a line for each failed test, then
+// "  1 skipped" and "  41 passed (1.2m)". A test's own output comes before it.
+function playwrightCounts(stdout: string) {
+  const out = Bun.stripANSI(stdout).replaceAll("\r\n", "\n").trimEnd()
+  const block = out.slice(out.lastIndexOf("\n\n") + 1)
+  const pattern =
+    /^ {2}(\d+) (passed|skipped|failed|flaky|did not run|interrupted)(?: \(.+\))?$/gm
+  const extra = ["flaky", "did not run", "interrupted"]
+  return tally(block, pattern, ["passed", "skipped", "failed"], extra)
+}
+
 async function run({ label, cmd }: Check) {
   const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ])
-  const pass = (await proc.exited) === 0
-  console.log(`  ${pass ? "✅" : "🚨"} ${label}`)
-  return { label, pass, output: `${stdout}${stderr}`.trim() }
+  const code = await proc.exited
+  // A test that calls process.exit(0) ends bun test with exit 0 and no summary.
+  const silent = label === "tests" && code === 0 && !bunCounts(stderr).ran
+  const pass = code === 0 && !silent
+  const count = counts[label]
+  const note = count ? ` (${count(stdout, stderr)})` : ""
+  console.log(`  ${pass ? "✅" : "🚨"} ${label}${note}`)
+  const output = `${stdout}${stderr}`.trim()
+  const why = "bun test printed no summary: a test may have called process.exit"
+  return { label, pass, output: silent ? `${output}\n${why}`.trim() : output }
 }
 
 console.log("running preflight checks...")

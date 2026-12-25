@@ -18,6 +18,7 @@ function Pick() {
 // The bug: a start while the repository list loads runs on the repository
 // of the last run, which may have left the list. The picker draws that name
 // under a skeleton, but only the list may make it the repository of a start.
+// The start of the new thread composer sends value, never expected.
 test("while the list loads, the repository of the last run is no pick", () => {
   const client = new QueryClient()
   client.setQueryData(recentQuery("echo").queryKey, {

@@ -362,8 +362,15 @@ export type ApiApprovedProfile = {
 }
 // `approved`: the head holds the approved content. `changed`: the head
 // holds other content than the approved one. `waits`: profile files and no
-// approval yet. `none`: no profile file on the default branch.
-export type ApiProfileStatus = "approved" | "changed" | "waits" | "none"
+// approval yet. `removed`: no profile file on the default branch, and an
+// approved profile that runs still use until the owner approves the
+// removal. `none`: no profile file and no approval.
+export type ApiProfileStatus =
+  | "approved"
+  | "changed"
+  | "waits"
+  | "removed"
+  | "none"
 // GET /api/repositories/:owner/:name/profile reads the head of the default
 // branch from the mirror of the service, never from a workspace.
 // POST /api/repositories/:owner/:name/profile/approve answers with it too.
@@ -385,11 +392,18 @@ export type RepositoryProfileResponse = {
 // default branch holds other content now, and 409 `profile_refused` when
 // the content fails a check.
 export type ApproveProfileRequest = { hash: string }
+// POST /api/repositories/:owner/:name/profile/remove approves the removal
+// of the profile files. `hash` is the approved hash that the page showed.
+// The service answers 409 `profile_changed` when the default branch holds
+// profile files again or the approved profile changed, and answers with
+// the new read, whose status is `none`.
+export type RemoveProfileRequest = { hash: string }
 // A run profile that waits for the owner: a row of Needs you.
 export type ApiProfileNeed = {
   repository: string
-  // `invalid`: the files fail a check, so the page shows why.
-  state: "valid" | "invalid"
+  // `invalid`: the files fail a check, so the page shows why. `removed`:
+  // the default branch has no profile file, and a profile is approved.
+  state: "valid" | "invalid" | "removed"
   // True when the repository has an approved profile.
   changed: boolean
   // When the head took this content. ISO 8601.

@@ -689,7 +689,13 @@ const missingRefusal: Refusal = {
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
-  const { writer, key } = trust
+  const { writer, key, file } = trust
+  if (file !== undefined) {
+    return {
+      code: REFUSAL.gitFolderExposed,
+      message: `A thread in ${writer} can write the repository that ${file} names as a remote. Archive or delete that thread, or remove that file.`,
+    }
+  }
   if (writer === trust.folder) {
     return {
       code: REFUSAL.gitFolderExposed,
@@ -1321,6 +1327,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function fail(error: unknown, { resume = true } = {}): never {
+    console.error(
+      `A step of the thread ${thread} failed, so its host stops.`,
+      error,
+    )
     const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
