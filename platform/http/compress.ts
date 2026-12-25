@@ -1,5 +1,11 @@
 import { promisify } from "node:util"
-import { brotliCompress, constants, gzip } from "node:zlib"
+import {
+  brotliCompress,
+  constants,
+  createBrotliCompress,
+  createGzip,
+  gzip,
+} from "node:zlib"
 
 const brotliAsync = promisify(brotliCompress)
 const gzipAsync = promisify(gzip)
@@ -35,9 +41,9 @@ export function pickEncoding(header: string | null): Encoding | null {
   return null
 }
 
-// Compresses a JSON reply of a route. Every other reply passes as it is:
-// an SSE stream must reach the client one event at a time, and a file of an
-// upload is often an image that is compressed already.
+// Compresses a JSON reply of a route. Every other reply passes as it is: an
+// SSE stream compresses itself as it goes (`createStreamEncoder`), and a
+// file of an upload is often an image that is compressed already.
 export async function compressJson(
   request: Request,
   response: Response,
@@ -75,4 +81,85 @@ export async function compressJson(
   headers.set("Content-Encoding", encoding)
   headers.delete("Content-Length")
   return new Response(encoded, init)
+}
+
+// A window of 64 KiB: a page of the list stream is about 55 kB, and a larger
+// window gave under 1% more on a replay of 300 threads. Quality 5 with this
+// window holds about 670 kB of memory for each open stream, and quality 5
+// with the default window about 1.5 MB.
+const STREAM_BROTLI_WINDOW_BITS = 16
+
+/**
+ * The encoder of one compressed stream. It keeps one context for the whole
+ * stream, so a frame compresses against the frames before it.
+ */
+export type StreamEncoder = {
+  write(text: Uint8Array): void
+  /**
+   * Gives each byte of what was written so far, so the reader can decode
+   * each frame now.
+   */
+  flush(): Promise<Uint8Array>
+  /** Ends the stream, and gives its last bytes. */
+  finish(): Promise<Uint8Array>
+}
+
+export function createStreamEncoder(encoding: Encoding): StreamEncoder {
+  const engine =
+    encoding === "br"
+      ? createBrotliCompress({
+          params: {
+            [constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY,
+            [constants.BROTLI_PARAM_LGWIN]: STREAM_BROTLI_WINDOW_BITS,
+            [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+          },
+        })
+      : createGzip()
+  const flushKind =
+    encoding === "br"
+      ? constants.BROTLI_OPERATION_FLUSH
+      : constants.Z_SYNC_FLUSH
+  let chunks: Uint8Array[] = []
+  let failed: unknown = null
+  // A flush or a finish that waits fails at an error of the engine. A
+  // listener stays on, so an error never goes out as an unhandled event.
+  const waits = new Set<(error: unknown) => void>()
+  engine.on("data", (chunk: Uint8Array) => chunks.push(chunk))
+  engine.on("error", (error: unknown) => {
+    failed = error
+    for (const fail of waits) fail(error)
+    waits.clear()
+  })
+  function take(): Uint8Array {
+    const taken = Buffer.concat(chunks)
+    chunks = []
+    return taken
+  }
+  function wait(start: (done: () => void) => void): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      if (failed !== null) {
+        reject(failed)
+        return
+      }
+      waits.add(reject)
+      start(() => {
+        waits.delete(reject)
+        resolve(take())
+      })
+    })
+  }
+  return {
+    write(text) {
+      if (failed === null) engine.write(text)
+    },
+    flush() {
+      return wait((done) => engine.flush(flushKind, done))
+    },
+    finish() {
+      return wait((done) => {
+        engine.once("end", done)
+        engine.end()
+      })
+    },
+  }
 }

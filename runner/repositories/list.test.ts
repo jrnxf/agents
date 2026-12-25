@@ -11,7 +11,7 @@ import {
   type Command,
   type Receipt,
   type Repository,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { spawnSync } from "node:child_process"

@@ -65,7 +65,7 @@ async function registered(key: string): Promise<boolean> {
 test.beforeAll(async () => {
   runner = await startFakeRunner({ script: true, threads: [] })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ app, page } = hidden)
   await countCalls([

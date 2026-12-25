@@ -1,4 +1,4 @@
-import { defineAgent, webhook } from "@jrnxf/agents/define"
+import { defineAgent, webhook } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // The schema takes every event of the sender, also one that `select` drops, so

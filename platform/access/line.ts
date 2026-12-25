@@ -22,7 +22,7 @@
 // connections.ts, also when another process removes it. The next upgrade
 // then gets 401 from the guard. Nothing here logs a credential.
 
-import { LINE_CLOSE } from "@jrnxf/agents/chat/protocol"
+import { LINE_CLOSE } from "@jrnxf/tiller/chat/protocol"
 
 import { connections, type Connections } from "./connections"
 

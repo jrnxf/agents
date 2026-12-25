@@ -5,7 +5,7 @@ import { and, eq } from "drizzle-orm"
 import { run, type Db } from "./pool"
 import { runEvents } from "./schema"
 
-import type { CheckEvent } from "@jrnxf/agents/chat/protocol"
+import type { CheckEvent } from "@jrnxf/tiller/chat/protocol"
 
 /**
  * The checks of the gate of pr.open that failed in a run. The log keeps

@@ -29,7 +29,7 @@ The spec is a success when all of these are true:
 | A message that waits for its turn is not in the transcript. Each `session` frame gives the whole queue | `chat/protocol/session.ts` (`QueuedDraft`) |
 | A page changes a session through seven functions: `send`, `cancel`, `answerApproval`, `removeQueued`, `upload`, `setOption`, `retry`. Only a draft has an id that the page makes | `chat/protocol/session.ts` (`SessionSource`) |
 | The client subscribes again from its last cursor after a drop, and it starts from null after a `reset` | `chat/client/session-stream.ts` (`follow`) |
-| A file under `chat/` may import npm packages. zod 4 is a dependency | `scripts/lint/agents-plugin.ts` (`chat-wall`), `package.json` |
+| A file under `chat/` may import npm packages. zod 4 is a dependency | `scripts/lint/tiller-plugin.ts` (`chat-wall`), `package.json` |
 | One contract file proves a rule for two adapters of one interface | `platform/runtime/runner-contract.ts` |
 | Codex gives a client `turn/start`, `turn/steer` and `turn/interrupt`, items that start and complete with deltas between, and token counts for a thread | The app-server schemas of its public repository, read on 2026-12-19 |
 | ACP gives a client `session/prompt`, `session/cancel`, and updates for a message chunk, a thought chunk, a tool call and a tool call update. Version 1 documents no send during a turn | Its public schema, read on 2026-12-19 |

@@ -45,7 +45,7 @@ import {
 } from "./schema"
 import { notifyTicketChangeIn } from "./ticket-changes"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 import type { PoolClient } from "pg"
 
 import type { Effort } from "../define"

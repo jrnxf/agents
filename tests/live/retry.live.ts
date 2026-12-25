@@ -53,7 +53,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { RunOutcome } from "@/platform/runtime/runner"
 

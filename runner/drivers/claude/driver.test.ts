@@ -9,7 +9,7 @@ import {
 import {
   CLAUDE_PROVIDER,
   modelLabelOf,
-} from "@jrnxf/agents/chat/client/providers"
+} from "@jrnxf/tiller/chat/client/providers"
 // The Claude driver on the recordings of tests/fixtures/sdk, through a fake
 // query() of the SDK (./fake-query.ts).
 import {
@@ -17,7 +17,7 @@ import {
   resultEventSchema,
   storedEventBodySchema,
   type AttachmentRef,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import {
   existsSync,

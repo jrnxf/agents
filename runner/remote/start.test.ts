@@ -75,9 +75,9 @@ function runnerEnv() {
   const env = {
     ...process.env,
     SHELL: "",
-    AGENTS_RUNNER_DATA: data,
-    AGENTS_RUNNER_LOGS: join(folder, "logs"),
-    AGENTS_RUNNER_FAKE_SCRIPT: script,
+    TILLER_RUNNER_DATA: data,
+    TILLER_RUNNER_LOGS: join(folder, "logs"),
+    TILLER_RUNNER_FAKE_SCRIPT: script,
   }
   return { data, env }
 }

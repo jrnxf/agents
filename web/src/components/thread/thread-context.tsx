@@ -3,8 +3,8 @@
 // reads it here, so it opens no second stream of the thread.
 import * as React from "react"
 
-import type { ThreadLog, ThreadTurn } from "@jrnxf/agents/chat/client"
-import type { SourceInfo } from "@jrnxf/agents/chat/protocol"
+import type { ThreadLog, ThreadTurn } from "@jrnxf/tiller/chat/client"
+import type { SourceInfo } from "@jrnxf/tiller/chat/protocol"
 
 export type ThreadViewContext = {
   log: ThreadLog

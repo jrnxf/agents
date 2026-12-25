@@ -6,7 +6,7 @@ import {
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { ExternalLinkIcon, PencilIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 

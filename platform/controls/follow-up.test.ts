@@ -47,7 +47,7 @@ import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { ApiError } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -59,7 +59,7 @@ import type {
   Runner,
 } from "../runtime/runner"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: origin,

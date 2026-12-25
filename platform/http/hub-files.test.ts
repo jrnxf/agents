@@ -8,7 +8,7 @@
 // bytes on the hub. A device cannot tell a file that the Mac has not sent
 // from a file that does not exist.
 
-import { PROTOCOL_VERSION, type Entry } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, type Entry } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -56,7 +56,7 @@ beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), "hub-files-test-"))
   const config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   const registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),

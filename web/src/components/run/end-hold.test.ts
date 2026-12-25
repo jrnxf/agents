@@ -3,7 +3,7 @@ import {
   RESULT_TOOL,
   type RunView,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { describe, expect, test } from "bun:test"
 
 import { liveThinking } from "./end-hold"

@@ -5,7 +5,7 @@ import {
   type RunView as RunStream,
   type StreamStep,
   type Turn,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { rowEnded } from "@/api/transcript"

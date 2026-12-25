@@ -7,7 +7,7 @@
 //
 // No Electron here, so a unit test runs it with its own clock.
 
-import { type RunnerReason } from "@jrnxf/agents/chat/protocol"
+import { type RunnerReason } from "@jrnxf/tiller/chat/protocol"
 
 /**
  * From the start of the app, how long a socket that does not answer counts

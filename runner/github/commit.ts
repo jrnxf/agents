@@ -40,7 +40,7 @@ import {
   type Command,
   type Refusal,
   type ThreadPlace,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"

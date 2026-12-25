@@ -14,3 +14,10 @@ Thumbs.db
 # Tapes of real runs hold private text (scripts/tape.ts), and replay output
 tapes/
 replays/
+
+# Agent eval: private environment copies and run output
+evals/agent/env/
+evals/agent/private/
+evals/agent/env-*/
+!evals/agent/env-template/
+evals/agent/host.json

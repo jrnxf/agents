@@ -22,7 +22,7 @@ import {
   type ThreadCreate,
   type TrustMarks,
   withLastModel,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"

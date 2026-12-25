@@ -4,7 +4,7 @@ import { initialLiveRuns, parseLiveFrame, reduceLiveRuns } from "./live-frames"
 import { followLive } from "./live-stream"
 import { snapshotWatch } from "./sse"
 
-import type { Connection, Fetch } from "@jrnxf/agents/chat/client"
+import type { Connection, Fetch } from "@jrnxf/tiller/chat/client"
 import type { ApiLiveRun } from "@platform/http/api-types"
 
 afterEach(() => {

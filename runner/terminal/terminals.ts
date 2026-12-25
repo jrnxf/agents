@@ -15,7 +15,7 @@ import {
   type TerminalRow,
   type TerminalSize,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { randomUUID } from "node:crypto"
 import { statSync } from "node:fs"
 import { constants, homedir, userInfo } from "node:os"

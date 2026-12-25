@@ -3,7 +3,7 @@ import {
   threadReferenceParts as parts,
   type SlashCommand,
   type ThreadReference as Reference,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { useNavigate } from "@tanstack/react-router"
 import { Editor, Node, type JSONContent } from "@tiptap/core"
 import { history, redo, undo } from "@tiptap/pm/history"

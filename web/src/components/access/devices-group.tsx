@@ -2,12 +2,12 @@
 // that can reach the hub, with Rename and Remove, and "Pair a device", which
 // opens the pairing sheet. No row shows a credential: the list has none
 // (`deviceRowSchema`).
-import { shortAge } from "@jrnxf/agents/chat/client"
+import { shortAge } from "@jrnxf/tiller/chat/client"
 import {
   deviceClientOf,
   type DeviceClient,
   type DeviceRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { useQuery } from "@tanstack/react-query"
 import {
   EllipsisIcon,

@@ -1,4 +1,4 @@
-import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // An agent for the ledger tests (spec 5.6). It has a write tool with a

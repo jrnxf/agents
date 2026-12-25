@@ -53,7 +53,7 @@ import { ticketStatus, type TicketStatus } from "./ready"
 import { settleSpecs } from "./spec-close"
 import { watchTickets, type WatchReport } from "./watch"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { Agent, Effort } from "../define"

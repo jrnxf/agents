@@ -27,7 +27,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 
-import type { PickView } from "@jrnxf/agents/chat/client"
+import type { PickView } from "@jrnxf/tiller/chat/client"
 
 /** Back: the screen before, or the home list of the phone (issue 09). */
 function BackButton() {

@@ -65,7 +65,7 @@ The spec is a success when all of these are true:
 
 ### 2.2 The products
 
-The owner's rule for a choice of product behavior: do what most comparable products do. The behavior of the agents app of today is not a reason. The facts below were read on 2026-12-20. Section 6.3 uses them.
+The owner's rule for a choice of product behavior: do what most comparable products do. The behavior of the tiller app of today is not a reason. The facts below were read on 2026-12-20. Section 6.3 uses them.
 
 | Product | Fact | Source |
 |---|---|---|
@@ -432,7 +432,7 @@ An `accepted` command and a `taken_back` command leave the mailbox (`chat/protoc
 
 Round 11 notes that the review of changes should be a full screen. Round 12 gives it no UI. This spec places only its entry:
 
-- An "Open PR" button in the head of the Changes section of the thread panel, with an external link mark. The agents app of today links a pull request the same way: an external link mark, and the name "Open PR #n" (`web/src/api/view.ts`).
+- An "Open PR" button in the head of the Changes section of the thread panel, with an external link mark. The tiller app of today links a pull request the same way: an external link mark, and the name "Open PR #n" (`web/src/api/view.ts`).
 - It opens the pull request on GitHub, in a new tab. A thread with no pull request hides the button. A thread with more than one open pull request opens the pull request of the open card (section 5.7). The owner settled this in the owner's answers of 2026-12-20 (question 7.3, and the owner's note on the label).
 - When the full-screen review exists, a click on a file row opens the review at that file. Until then, a click on the row opens nothing.
 - In the shell, for a thread of this Mac, a file row has an "Open" button that shows on hover and on focus. It opens the file in the app used last of "Open" (section 5.2), with no line: the Changes list sends no line numbers. A deleted file has no button. [Claude Code desktop](https://code.claude.com/docs/en/desktop#open-files-in-other-apps) opens a file of its diff in an installed editor the same way. A link in a message that names a file of the thread (`web/a.ts:12`, `a.ts#L12`) opens that file at that line the same way. A row or a link that names a folder opens nothing. A row or a link that names a `.code-workspace` file opens nothing in an editor (Finder still shows it). An editor opens those as a workspace.
@@ -674,7 +674,7 @@ The owner answered each question on 2026-12-20 (the owner's answers of 2026-12-2
 
 - **7.1. Where does the usage limit show on the phone?** Settled on 2026-12-20. Answer: (d). "Usage" of the Workspace screens always, plus a line at the top of the home list from 80% of the limit, plus a line in the thread when a limit stops a turn (section 5.12). The other options were: (a) only in "Usage". (b) A meter in the Workspace button of the bottom bar, always. (c) A line at the top of the home list, always.
 - **7.2. What does the owner do to continue from a cut turn that waits?** Settled on 2026-12-20. Answer: (c). No button. The cut turn shows its line, the composer takes focus, and the owner types a message (section 5.9). The other options were: (a) a button that sends a fixed text as a message of the owner. (b) A button that sends `turn.retry`, which starts the last message of the owner again. This answer differs from the recommendation of the draft, which was (a). Section 6.3, item 6, gives the sources.
-- **7.3. What does the Review entry open before the full-screen review exists?** Settled on 2026-12-20. Answer: (a). The pull request on GitHub, and no button with no pull request. The owner's note on the label: the entry says "Open PR" with an external link mark, as the agents app does today (section 5.11). The other options were: (b) the panel grows over the conversation into a diff of each file, as the round 12 prototype does. (c) No button until the full-screen review exists.
+- **7.3. What does the Review entry open before the full-screen review exists?** Settled on 2026-12-20. Answer: (a). The pull request on GitHub, and no button with no pull request. The owner's note on the label: the entry says "Open PR" with an external link mark, as the tiller app does today (section 5.11). The other options were: (b) the panel grows over the conversation into a diff of each file, as the round 12 prototype does. (c) No button until the full-screen review exists.
 - **7.4. Can the phone start a thread in a folder that the Mac does not trust yet?** Settled on 2026-12-20. Answer: (a). No: the phone lists such a folder with "Trust it on the Mac first" (section 5.13). The other options were: (b) yes, the phone shows the trust step itself. (c) Yes, the thread waits on the Mac until the owner trusts the folder there.
 - **7.5. Where does the agent's plan sit?** Settled on 2026-12-20. Answer: (a). Pinned above the composer, folded to one line (section 5.5). The other options were: (b) inline in the turn, at each change of the plan. (c) In the thread panel.
 

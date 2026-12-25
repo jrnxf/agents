@@ -6,7 +6,7 @@ import { FAKE_BASE, threadSources } from "./thread-sources"
 import type { HubState } from "../../../desktop/contract"
 import type * as ThreadSources from "./thread-sources"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 
 const kinds = (build: { dev: boolean; inShell: boolean; hub?: boolean }) =>
   threadSources(origin, { hub: false, http2: true, ...build }).map(
@@ -86,7 +86,7 @@ test("a failed newer hub check keeps the older answer, and an older answer canno
   const realFetch = globalThis.fetch
   const shellApi = { getHub }
   Object.assign(globalThis, {
-    window: { location: { origin: "https://agents.example.com" } },
+    window: { location: { origin: "https://tiller.example.com" } },
     fetch: fetchStub,
   })
   mock.module("../lib/shell", () => ({ ...realShell, shell: shellApi }))

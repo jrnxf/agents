@@ -5,7 +5,7 @@ import {
   type Fetch,
   type ListFrame,
   type ThreadRow,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { afterEach, expect, jest, test } from "bun:test"
 
 import { reduceCredentials } from "../credential-view"

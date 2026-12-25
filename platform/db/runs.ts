@@ -63,7 +63,7 @@ import type {
   SteerDropEvent,
   StoredEvent,
   TokenCounts,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type { PoolClient } from "pg"
 import type { z } from "zod"
 
@@ -369,14 +369,14 @@ export async function inTransaction<T>(
   // BEGIN, COMMIT and ROLLBACK wrap the Drizzle queries of `work`. Drizzle's
   // own transaction() would hand `work` a builder, not this pool client.
   try {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("BEGIN")
     const result = await work(client)
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("COMMIT")
     return result
   } catch (error) {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("ROLLBACK").catch((rollbackError: unknown) => {
       broken = rollbackError instanceof Error ? rollbackError : true
     })
@@ -399,14 +399,14 @@ export async function inSnapshot<T>(
   const client = await db.pool.connect()
   let broken: Error | true | undefined
   try {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
     const result = await work(ormOf(client))
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("COMMIT")
     return result
   } catch (error) {
-    // oxlint-disable-next-line agents/no-raw-sql -- transaction control
+    // oxlint-disable-next-line tiller/no-raw-sql -- transaction control
     await client.query("ROLLBACK").catch((rollbackError: unknown) => {
       broken = rollbackError instanceof Error ? rollbackError : true
     })
@@ -1547,8 +1547,10 @@ export type AllRunsFilter = {
 export type AllRunsCursor = { ms: number; id: string }
 
 // Runs of one millisecond are told apart by id, so a page never cuts between
-// two of them and loses one.
-const stamp = sql`date_trunc('milliseconds', ${runs.createdAt})`
+// two of them and loses one. The zone argument makes the call immutable, so
+// `runs_created_ms_idx` holds it and the newest page reads no sort. A cut
+// to the millisecond is the same in each zone.
+const stamp = sql`date_trunc('milliseconds', ${runs.createdAt}, 'UTC')`
 
 function allRunsWhere(filter: AllRunsFilter): SQL | undefined {
   return and(

@@ -21,7 +21,7 @@
 // needs the nonce but not the source. A pick only ever adds a note to the
 // tray: no message sends one, focuses Send or fills the composer.
 
-import { NOTE_LIMITS } from "@jrnxf/agents/chat/protocol"
+import { NOTE_LIMITS } from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 /** The `source` of each message from the page layer. */

@@ -20,7 +20,7 @@ import {
   type SlashCommand,
   type StoredEventBody,
   type ThreadTask,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"

@@ -30,7 +30,7 @@ import type {
   Command,
   ResultEvent,
   ThreadPlace,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 const REPOSITORY = "acme/widgets"
 

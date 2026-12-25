@@ -3,7 +3,7 @@
 // run_in_background and ends its turn at once, while the subagent still
 // works for about 60 s.
 //
-// Run: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live background-subagent
+// Run: TILLER_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live background-subagent
 
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"

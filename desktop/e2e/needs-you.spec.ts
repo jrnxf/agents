@@ -7,7 +7,7 @@
 // The fake runner logs each open and close of a thread stream. A tail
 // stream sends `tail=0`; the stream of a thread page sends none.
 
-import { type ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import { type ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 import { expect, test, type Page } from "@playwright/test"
 
 import {
@@ -108,7 +108,7 @@ async function start(options: { tailRead?: boolean } = {}) {
     ...options,
   })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ page } = hidden)
   await expect(row(w0)).toHaveCount(1, { timeout: 10_000 })

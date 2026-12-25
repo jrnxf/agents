@@ -42,7 +42,7 @@ The owner picks each one on the review page. The recommended choice is first.
 2. **Owner denials.** The report reads them from `approvals` (recommended), so the same fact is not in two places. The other choice copies each one into the new table.
 3. **Memory kill.** Exit code 137 counts only with a rise of the `oom_kill` count (recommended). Any SIGKILL gives 137. The executor already reads the count at each tool result. The other choice counts each 137.
 4. **Egress read.** Read the log once, at the end of the workspace, before `egress.remove` (recommended). The log stays across a pause, so one read at the end sees each line one time. The other choice tails the log while the run runs.
-5. **The report.** `agents blocked [--days N]` reads the database, as `agents model-picks` does (recommended). The other choice is an HTTP route, so the command works from any machine as `agents runs` does. A console view can use that route later.
+5. **The report.** `tiller blocked [--days N]` reads the database, as `tiller model-picks` does (recommended). The other choice is an HTTP route, so the command works from any machine as `tiller runs` does. A console view can use that route later.
 
 ## The table
 
@@ -60,21 +60,21 @@ blocked_attempts
 ```
 
 - Migration `0073_blocked_attempts.sql`. Main's latest is `0072`.
-- The history reset of `agents reset` empties the table, with the runs.
+- The history reset of `tiller reset` empties the table, with the runs.
 - A write that fails logs one line and never fails the run.
 
 ## Who hears about a block
 
-- `agents blocked` reports every kind (below).
+- `tiller blocked` reports every kind (below).
 - A `network_refused` row for a host that no earlier run was refused also makes a "New host" item in the Needs you sidebar, on the thread of that run. A later refusal of the same host makes no item. The item is a query over this table, with no copy and no flag. The rule is in [the Needs you spec](../needs-you-sidebar/spec.md), section 4.2.
-- The other kinds tell nobody. Read them with `agents blocked`.
+- The other kinds tell nobody. Read them with `tiller blocked`.
 
 ## The report
 
 An example of the output. The numbers are invented.
 
 ```text
-$ agents blocked --days 30
+$ tiller blocked --days 30
 Blocked attempts of the last 30d: 107 hits
 
 kind              subject                  runs  hits  last
@@ -90,7 +90,7 @@ Rows sort by runs, then by hits. `--kind <kind>` shows one kind.
 ## Done when
 
 1. Each kind above writes a row where the service detects it.
-2. `agents blocked --days 30` prints the table above from real rows.
+2. `tiller blocked --days 30` prints the table above from real rows.
 
 ## Decided
 

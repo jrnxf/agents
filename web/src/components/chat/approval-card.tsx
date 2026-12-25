@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/item"
 import { cn } from "@/lib/utils"
 
-import type { StepApproval, StreamStep } from "@jrnxf/agents/chat/client"
+import type { StepApproval, StreamStep } from "@jrnxf/tiller/chat/client"
 
 import type { AnchorRef } from "./anchors"
 

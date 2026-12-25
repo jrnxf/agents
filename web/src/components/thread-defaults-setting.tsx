@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 // The defaults of a new thread on the Settings page: the model, the effort
 // and the agent that the composer of the new thread page opens on.
 import * as React from "react"

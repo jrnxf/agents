@@ -1,5 +1,5 @@
 # Checks each push and pull request: the types, the tests, and a load of the
-# agents as `agents start` loads them. It needs no database and no key.
+# agents as `tiller start` loads them. It needs no database and no key.
 name: ci
 
 on:
@@ -23,9 +23,9 @@ jobs:
         with:
           bun-version-file: package.json
 
-      # --frozen-lockfile works once @jrnxf/agents is on npm. With a `file:`
-      # tarball, commit the tarball at the path in package.json, or the
-      # install fails here.
+      # @jrnxf/tiller installs from the URL of its GitHub release file, and
+      # bun.lock keeps the hash of that file. Commit bun.lock, or
+      # --frozen-lockfile fails here.
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test

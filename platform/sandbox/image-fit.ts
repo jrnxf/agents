@@ -1,6 +1,6 @@
 // Whether an image fits the installed service (M4 6.12). The service checks a
 // run's image with these functions at the start of a run, and
-// `agents sandbox ensure` checks the default image with the same ones, so the
+// `tiller sandbox ensure` checks the default image with the same ones, so the
 // two cannot disagree.
 
 import { createHash } from "node:crypto"

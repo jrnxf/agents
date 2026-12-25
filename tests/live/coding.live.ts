@@ -10,11 +10,11 @@
 //
 // It needs a scratch repository where the App is installed, and skips
 // without one of these:
-// - AGENTS_LIVE_PLAN_TOKEN_FILE: the path of a file that holds the plan
+// - TILLER_LIVE_PLAN_TOKEN_FILE: the path of a file that holds the plan
 //   token (or the token itself in CLAUDE_CODE_OAUTH_TOKEN).
-// - AGENTS_LIVE_GITHUB_APP_ID: the id of the App.
-// - AGENTS_LIVE_GITHUB_APP_KEY_FILE: the path of the PEM file of its key.
-// - AGENTS_LIVE_REPOSITORY: the scratch repository, as owner/name.
+// - TILLER_LIVE_GITHUB_APP_ID: the id of the App.
+// - TILLER_LIVE_GITHUB_APP_KEY_FILE: the path of the PEM file of its key.
+// - TILLER_LIVE_REPOSITORY: the scratch repository, as owner/name.
 // No key or token goes on the command line, in a log line or in a container.
 //
 // Run: bun run test:live coding
@@ -55,7 +55,7 @@ import { until } from "@/tests/support/service-process"
 
 import type { GitHubApp } from "@/platform/github/app"
 
-const repository = process.env.AGENTS_LIVE_REPOSITORY ?? ""
+const repository = process.env.TILLER_LIVE_REPOSITORY ?? ""
 const app = readApp()
 const ready =
   planToken() !== undefined &&
@@ -64,8 +64,8 @@ const ready =
 const live = ready ? describe : describe.skip
 
 function readApp(): GitHubApp | undefined {
-  const id = Number(process.env.AGENTS_LIVE_GITHUB_APP_ID)
-  const file = process.env.AGENTS_LIVE_GITHUB_APP_KEY_FILE ?? ""
+  const id = Number(process.env.TILLER_LIVE_GITHUB_APP_ID)
+  const file = process.env.TILLER_LIVE_GITHUB_APP_KEY_FILE ?? ""
   if (!Number.isInteger(id) || id < 1 || file === "" || !existsSync(file)) {
     return undefined
   }

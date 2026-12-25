@@ -29,7 +29,7 @@ import {
   type RunnerFrame,
   type RunnerHub,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { statfs } from "node:fs/promises"
 import { cpus, freemem, totalmem } from "node:os"
 import { join } from "node:path"

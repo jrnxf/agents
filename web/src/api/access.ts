@@ -17,7 +17,7 @@ import {
   type Pairing,
   type PairingStatus,
   type RunnerAccessRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   queryOptions,
   useMutation,

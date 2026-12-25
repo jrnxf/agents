@@ -6,7 +6,7 @@ import {
   type EventLog,
   type LoggedEvent,
   type SseStream,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 
 import { connections } from "../../access/connections"
 import {
@@ -31,7 +31,7 @@ import { toolLimitSec, toolOutputFormat } from "../tool-output"
 import { openCredentialPauses } from "./credentials"
 import { uuidPattern } from "./runs"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../../db/pool"
 import type { Registry } from "../../registry"
@@ -465,7 +465,7 @@ export function eventRoutes(deps: EventRouteDeps): Route[] {
     {
       method: "GET",
       path: "/api/runs/:id/events",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async (context) => {
         const id = context.params.id ?? ""

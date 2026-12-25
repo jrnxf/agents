@@ -3,7 +3,7 @@
 // records write all the words and pick the actions. No rule here reads the
 // text of an error: the page shows the raw text as it is.
 
-import { formatDuration, modelName } from "@jrnxf/agents/chat/client"
+import { formatDuration, modelName } from "@jrnxf/tiller/chat/client"
 import { statusOf } from "@platform/runs/error-status"
 
 import type {
@@ -335,7 +335,7 @@ function settingWords(
     setting.where === "agent"
       ? "the agent file"
       : setting.where === "repository"
-        ? "the run profile of the repository (`.agents/profile.jsonc`)"
+        ? "the run profile of the repository (`.tiller/profile.jsonc`)"
         : "the env of the host"
   return `${change} \`${setting.key}\` in ${where}.`
 }

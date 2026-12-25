@@ -25,7 +25,7 @@ const summary = fakeSummary({ title: "Fix the login form", state: "idle" })
 test.beforeAll(async () => {
   runner = await startFakeRunner({ script: true, threads: [summary] })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ page } = hidden)
   reads = []

@@ -1,4 +1,4 @@
-import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
+import { assertToolName, type ToolName } from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 import { priceOf, resolveModel } from "../budget/prices"
@@ -131,13 +131,13 @@ export type Workspace = Readonly<{
   skills: readonly string[]
 }>
 
-// The image that `agents sandbox build` and `agents sandbox ensure` make.
+// The image that `tiller sandbox build` and `tiller sandbox ensure` make.
 export const defaultImage = "agents-sandbox:2"
 
 // The limits of the sandbox left the agent file: they come from the run
 // profile of the repository (docs/specs/run-profile/spec.md 3.4).
 const LIMITS_MOVED =
-  "Move the limits to the profile of the repository (.agents/profile.jsonc)"
+  "Move the limits to the profile of the repository (.tiller/profile.jsonc)"
 
 // The model spend cap of one run with a workspace, in USD at API prices (M4
 // 6.9, 6.11). No data supports 5: the tool bench cost about 0.07 USD for a

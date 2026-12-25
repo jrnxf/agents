@@ -2,7 +2,7 @@
 // with its output, and an answer, with the deltas between them, on short
 // timers. It writes the same entries a runner turn writes, so a page sees a
 // live turn start, run and end.
-import { runningTurnOf } from "@jrnxf/agents/chat/client"
+import { runningTurnOf } from "@jrnxf/tiller/chat/client"
 
 import type { FakeStore, FakeThread } from "./store"
 

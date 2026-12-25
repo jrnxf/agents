@@ -39,7 +39,7 @@ import type {
   SessionStore,
   SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk"
-import type { JsonObject } from "@jrnxf/agents/chat/protocol"
+import type { JsonObject } from "@jrnxf/tiller/chat/protocol"
 
 import type { NetworkLevel } from "../sandbox/network"
 import type { CallApprovals, ToolLedger } from "./ledger"

@@ -223,7 +223,7 @@ export function RepositoryProfileScreen({
               )}
               {profile.status === "none" && (
                 <p className="border-t px-3.5 py-3 text-xs text-muted-foreground">
-                  The default branch has no .agents/profile.jsonc. Runs use the
+                  The default branch has no .tiller/profile.jsonc. Runs use the
                   default sandbox.
                 </p>
               )}
@@ -232,7 +232,7 @@ export function RepositoryProfileScreen({
                   data-slot="profile-removed"
                   className="border-t px-3.5 py-3 text-xs text-muted-foreground"
                 >
-                  The default branch has no .agents/
+                  The default branch has no .tiller/
                   {profile.approved.files.fileName}. Runs still use the approved
                   profile. Approve the removal to run in the default sandbox,
                   with no profile image and no check.

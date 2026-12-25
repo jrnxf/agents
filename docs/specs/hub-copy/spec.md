@@ -123,7 +123,7 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 
 ```text
  phone, browser ── HTTPS + SSE, cookie ──┐
- Mac app (main process) ── bearer ───────┤      hub (the agents service)
+ Mac app (main process) ── bearer ───────┤      hub (the tiller service)
                                          ├──►  /v1 routes ─ copy ─ Postgres
  Mac runner ── WebSocket, runner bearer ─┘      line ─ mailbox ─ files ─ push
 ```

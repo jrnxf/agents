@@ -17,8 +17,8 @@
 // "held" for a file that the sweep deletes. The sweep skips an id that a put
 // holds. The hub is one process, so the lock lives here.
 
-import { fileLimits, isFileId } from "@jrnxf/agents/chat/protocol"
-import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/agents/chat/server"
+import { fileLimits, isFileId } from "@jrnxf/tiller/chat/protocol"
+import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/tiller/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises"
 import { join, resolve } from "node:path"

@@ -27,7 +27,7 @@ import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadPlanLine } from "@/components/thread/thread-plan-line"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
-import type { ThreadRow } from "@jrnxf/agents/chat/client"
+import type { ThreadRow } from "@jrnxf/tiller/chat/client"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 

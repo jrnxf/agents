@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import { createRssFetchTool, rssFetch } from "./rss"
 
-import type { ToolContext } from "@jrnxf/agents/define"
+import type { ToolContext } from "@jrnxf/tiller/define"
 
 const fixtures = `${import.meta.dir}/../fixtures/feeds`
 

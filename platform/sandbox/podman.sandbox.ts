@@ -15,7 +15,7 @@
 // container, a volume or a proxy that no run owns stays for ever" (45); "an
 // orphan `claude` goes on and calls the model after a cancel or a restart".
 //
-// It needs rootless Podman, the image of `agents sandbox ensure` built from
+// It needs rootless Podman, the image of `tiller sandbox ensure` built from
 // the files of this checkout, and the Envoy image (docs/host.md) on the
 // machine. It pulls nothing. The egress probes need HTTPS to the npm
 // registry. The probe of the sweeper starts a Postgres, as the unit tests
@@ -82,7 +82,7 @@ import {
   type SandboxSpec,
 } from "./types"
 
-// The name that `agents sandbox ensure` gives the image.
+// The name that `tiller sandbox ensure` gives the image.
 const image = defaultImage
 
 const spec: SandboxSpec = {
@@ -176,7 +176,7 @@ test(
     try {
       expect(error).toBeInstanceOf(SandboxError)
       expect(error).toMatchObject({ code: "no_image" })
-      expect((error as SandboxError).message).toContain("agents sandbox ensure")
+      expect((error as SandboxError).message).toContain("tiller sandbox ensure")
       expect(
         (await sandbox.list()).filter((entry) => entry.runId === runId),
       ).toEqual([])
@@ -1676,7 +1676,7 @@ describe("claude in the Podman sandbox (M4 6.3)", () => {
       // The image adds PATH and its cache folders, Podman adds `container`,
       // and the sandbox adds the marker of the kill. Nothing of the env of the service passes.
       expect(env?.split(",")).toEqual([
-        "AGENTS_ATTACHED",
+        "TILLER_ATTACHED",
         "BUN_INSTALL_CACHE_DIR",
         "HOME",
         "MARK",

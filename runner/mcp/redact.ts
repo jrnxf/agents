@@ -5,7 +5,7 @@
 
 import { type Scan, tokenScan } from "./token-scan"
 
-import type { DeltaEvent } from "@jrnxf/agents/chat/protocol"
+import type { DeltaEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { DriverSink, ToolServerAccess } from "../queue/types"
 

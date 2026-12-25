@@ -13,7 +13,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type {
   ModelSpendEvent,
   PlatformEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 const fixtureDir = join(import.meta.dir, "..", "fixtures", "sdk")
 

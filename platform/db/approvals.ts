@@ -42,7 +42,7 @@ import type {
   FileChange,
   JsonObject,
   StoredEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type { PoolClient } from "pg"
 
 /**

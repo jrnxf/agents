@@ -28,7 +28,7 @@ import type {
   PlatformEvent,
   ResultEvent,
   StoredEventBody,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /** The event of a tape: a log event with no seq, or a delta. */
 export type TapeBody = StoredEventBody | DeltaEvent

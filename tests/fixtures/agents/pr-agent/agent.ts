@@ -1,4 +1,4 @@
-import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // An agent whose run opens a pull request, for the browser test of a message

@@ -1,4 +1,4 @@
-// `agents blocked [--days 30] [--kind <kind>]` (blocked attempts spec): what
+// `tiller blocked [--days 30] [--kind <kind>]` (blocked attempts spec): what
 // blocked the runs most, one line for each kind and subject.
 
 import { parseArgs } from "node:util"
@@ -18,7 +18,7 @@ const reportKinds: readonly BlockedReportKind[] = [
   "owner_denied",
 ]
 
-export const blockedUsage = `Usage: agents blocked [--days N] [--kind <kind>]
+export const blockedUsage = `Usage: tiller blocked [--days N] [--kind <kind>]
 
 Kinds: ${reportKinds.join(", ")}`
 

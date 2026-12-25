@@ -1,5 +1,5 @@
-// The agents source of the chat session (chat/protocol/session.ts). A chat
-// in agents is a chain of runs, and each run has its own stream and its own
+// The tiller source of the chat session (chat/protocol/session.ts). A chat
+// in tiller is a chain of runs, and each run has its own stream and its own
 // seq. The session follows the chain from its newest run: each run is a
 // segment, and the cursor holds the run and its seq. When a run ends, the
 // same subscription goes on with the next run of the chain.
@@ -14,7 +14,7 @@ import {
   segmentOf,
   sseFrames,
   type SessionSegment,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { api, ApiRequestError } from "./client"
 
@@ -23,7 +23,7 @@ import type {
   SessionFrame,
   SessionInfo,
   SessionSource,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type {
   AnswerApprovalRequest,
   AnswerApprovalResponse,
@@ -266,7 +266,7 @@ function isNotLive(error: unknown): boolean {
  * The composer, the approval card and the attachments still call the routes
  * themselves. They move to these functions when the transcript parts move to
  * the chat package, so `upload`, `setOption` and `removeQueued` are not here
- * yet. Agents keeps each sent message in the transcript, so it has no queue.
+ * yet. tiller keeps each sent message in the transcript, so it has no queue.
  */
 export function chainSource(chain: ChainRuns): SessionSource {
   const newest = (): string => {

@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 import { useNavigate } from "@tanstack/react-router"
 import {
   CircleAlertIcon,

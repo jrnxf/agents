@@ -1,4 +1,4 @@
-// The Podman image commands that `agents sandbox ensure` (podman-ensure.ts)
+// The Podman image commands that `tiller sandbox ensure` (podman-ensure.ts)
 // and the profile images (podman-profile-image.ts) share.
 
 import { IMAGE_LABELS_FORMAT, parseImageLabels } from "./image-fit"

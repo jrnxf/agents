@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 
 import { threadRead } from "./read"
 
-import type { Entry } from "@jrnxf/agents/chat/protocol"
+import type { Entry } from "@jrnxf/tiller/chat/protocol"
 
 import type { ToolRunner } from "./tool"
 

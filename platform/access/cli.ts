@@ -2,9 +2,9 @@
 // signed in at the first start, so the first pairing comes from here. The
 // same commands are the way back when the owner removed or lost each device.
 //
-//   agents pair [--runner]
-//   agents devices list
-//   agents devices remove <id>
+//   tiller pair [--runner]
+//   tiller devices list
+//   tiller devices remove <id>
 //
 // They read and write Postgres directly, as the store commands do, with no
 // HTTP call and no credential: a person who can run them can read the
@@ -22,11 +22,11 @@ import { createPairing, formatPairingCode } from "./pairing"
 import type { AccessListRow } from "../db/access"
 import type { Db } from "../db/pool"
 
-export const pairUsage = "Usage: agents pair [--runner]"
+export const pairUsage = "Usage: tiller pair [--runner]"
 
 export const devicesUsage = `Usage:
-  agents devices list
-  agents devices remove <id>`
+  tiller devices list
+  tiller devices remove <id>`
 
 /** The outcome of one command: the text to print and the exit code. */
 export type AccessCommandResult = { output: string; code: 0 | 1 }
@@ -54,7 +54,7 @@ function timeOf(date: Date): string {
 }
 
 /**
- * `agents pair`: makes a pairing. For a device, it prints a link, the code
+ * `tiller pair`: makes a pairing. For a device, it prints a link, the code
  * and a QR code of the link. The code sits in the fragment of the link, which
  * a browser does not send to the server. For a runner, it prints the hub URL
  * and the code, which the runner takes (spec 5.7 and 5.8). A runner has no
@@ -151,7 +151,7 @@ function table(rows: readonly string[][]): string {
     .join("\n")
 }
 
-/** `agents devices list` and `agents devices remove <id>`. */
+/** `tiller devices list` and `tiller devices remove <id>`. */
 export async function runDevicesCommand(
   args: readonly string[],
   deps: Deps,
@@ -161,7 +161,7 @@ export async function runDevicesCommand(
     const rows = await listCredentials(deps.db)
     if (rows.length === 0) {
       return {
-        output: "No paired devices or runners. Make a pairing: agents pair",
+        output: "No paired devices or runners. Make a pairing: tiller pair",
         code: 0,
       }
     }

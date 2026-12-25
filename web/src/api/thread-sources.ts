@@ -19,8 +19,8 @@ import {
   type SourceConfig,
   type StoragePort,
   type ThreadList,
-} from "@jrnxf/agents/chat/client"
-import { BRIDGE_PATH } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { BRIDGE_PATH } from "@jrnxf/tiller/chat/protocol"
 
 import {
   APP_ORIGIN,

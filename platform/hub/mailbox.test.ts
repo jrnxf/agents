@@ -11,7 +11,7 @@ import {
   type HubFrame,
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
@@ -51,7 +51,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),

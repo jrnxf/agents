@@ -7,8 +7,8 @@ import {
   timeLabel,
   type RunView,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
-import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { SessionGoneError } from "@jrnxf/tiller/chat/protocol"
 
 import { ApiRequestError } from "./client"
 import {

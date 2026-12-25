@@ -13,7 +13,7 @@ import { sharedState } from "./support/session"
 
 // The sign-in of a browser (sign-in spec 5.5 and 5.6, issue 05). Each test
 // starts with a browser that holds no cookie, and makes its pairing with the
-// real `agents pair` command of the host, on the database of the service.
+// real `tiller pair` command of the host, on the database of the service.
 const baseURL = process.env.E2E_BASE_URL ?? ""
 test.use({ baseURL })
 
@@ -34,7 +34,7 @@ function pair(): { link: string; code: string } {
   const output = agents("pair")
   const link = /(http\S+\/pair#([0-9A-Z]{12}))/.exec(output)
   if (link?.[1] === undefined || link[2] === undefined) {
-    throw new Error(`agents pair printed no link:\n${output}`)
+    throw new Error(`tiller pair printed no link:\n${output}`)
   }
   return { link: link[1], code: link[2] }
 }

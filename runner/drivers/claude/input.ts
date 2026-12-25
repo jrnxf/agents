@@ -15,7 +15,7 @@ import {
   quotedLine,
   type ImageBlock,
   type UserContent,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 
 import type {
   SDKMessage,

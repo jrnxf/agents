@@ -11,7 +11,7 @@
 // This file imports no Electron, so a unit test runs it on a socket of its
 // own.
 //
-// AGENTS_DESKTOP_RUNNER_SOCKET sets another socket path, for the hidden
+// TILLER_DESKTOP_RUNNER_SOCKET sets another socket path, for the hidden
 // Electron check and its fake runner (desktop/test/fake-runner.ts).
 
 import {
@@ -20,7 +20,7 @@ import {
   PROTOCOL_VERSION_HEADER,
   RUNNER_DATA_FOLDER,
   RUNNER_SOCKET_FILE,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   request as httpRequest,
   type ClientRequest,
@@ -45,7 +45,7 @@ export const RUNNER_SOCKET = join(
 
 /** The socket path that the shell reads: the env override, or the constant. */
 export function runnerSocket(): string {
-  const override = process.env.AGENTS_DESKTOP_RUNNER_SOCKET
+  const override = process.env.TILLER_DESKTOP_RUNNER_SOCKET
   return override === undefined || override === "" ? RUNNER_SOCKET : override
 }
 

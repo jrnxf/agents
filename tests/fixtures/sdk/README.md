@@ -62,7 +62,7 @@ RECORD_PR_REPOSITORY=<owner/name> bun run scripts/record-sdk.ts pr-tools
 It needs the plan token, the sandbox image and Podman. Its spend cap is 0.80 USD, and the run of 2026-12-05 cost about 0.10 USD:
 
 ```sh
-AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run scripts/record-sandbox.ts
+TILLER_LIVE_PLAN_TOKEN_FILE=<path> bun run scripts/record-sandbox.ts
 ```
 
 The script also prints the growth of the live output files in the container, as a check of the command prefix (`sandbox/live-output`).

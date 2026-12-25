@@ -31,7 +31,7 @@ import { signIn, type SignedIn } from "@/tests/support/sign-in"
 import type { Notification } from "../notify/channel"
 import type { ApiError } from "./api-types"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 
 let postgres: TestPostgres
 let db: Db
@@ -167,7 +167,7 @@ test("a removed device keeps its open stream", async () => {
   expect([after.status, await codeOf(after)]).toEqual([401, "signin_required"])
   expect((await send("GET", "/api/agents", owner)).status).toBe(200)
 
-  // `agents devices remove` removes in its own process. The service hears it
+  // `tiller devices remove` removes in its own process. The service hears it
   // through Postgres.
   const watcher = watchCredentialRemovals({ databaseUrl: postgres.url, db })
   const other = createDb(postgres.url)

@@ -6,7 +6,7 @@ import {
   type CoreItem,
   type ReplyTurn,
   type TurnItem,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import {
@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils"
 
 import type { RegisterAnchor } from "./anchors"
 
-// The item shapes are chat client data (@jrnxf/agents/chat/client), so a
+// The item shapes are chat client data (@jrnxf/tiller/chat/client), so a
 // host builds them with `sessionItems` and no React.
 export type {
   ChatFile,
@@ -44,7 +44,7 @@ export type {
   MarkerItem,
   TurnItem,
   UserItem,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 export type RendererProps<I extends ChatItem> = {
   item: I

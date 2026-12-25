@@ -4,7 +4,7 @@ import {
   type PullRequestCheck,
   type Receipt,
   type Refusal,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import {
   formatRepository,
@@ -42,7 +42,7 @@ import type {
   PrLinkEvent,
   PullRequestView,
   ThreadPlace,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { StoredPullRequest, Store } from "../store/store"
 

@@ -38,8 +38,8 @@ import {
   type ThreadTurn,
   modelLabelOf,
   type TonedPart,
-} from "@jrnxf/agents/chat/client"
-import { githubSignInOf } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { githubSignInOf } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   CheckIcon,
@@ -72,7 +72,7 @@ import type {
   Command,
   PlaceChanges,
   SourceInfo,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 

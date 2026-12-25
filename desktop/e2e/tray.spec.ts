@@ -8,7 +8,7 @@
 // A hidden check keeps the item in memory, so no icon shows in the menu bar
 // of the Mac. The main process gives it on `globalThis.agentsMenuBar`.
 
-import { type ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import { type ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 import {
   expect,
   test,
@@ -62,7 +62,7 @@ function item(): Promise<{ title: string; labels: string[] } | null> {
 test.beforeAll(async () => {
   runner = await startFakeRunner({ script: true, threads })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ app, page } = hidden)
   await page.setViewportSize({ width: 1512, height: 945 })

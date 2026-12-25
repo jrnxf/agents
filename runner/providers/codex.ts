@@ -8,9 +8,10 @@ import {
 } from "../drivers/codex/schema"
 import { codexWindows, planLimits } from "../limits"
 import { findOwnerTool } from "../system/tools"
+import { runnerVersion } from "../version"
 import { access } from "./modes"
 
-import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 import type { z } from "zod"
 
 import type { DriverModes } from "../queue/types"
@@ -88,7 +89,12 @@ export async function checkCodex(
   const { userAgent } = await rpc.read(
     "initialize",
     {
-      clientInfo: { name: "tiller", title: "tiller", version: "1" },
+      // Codex asks for the version of the app here.
+      clientInfo: {
+        name: "tiller",
+        title: "tiller",
+        version: runnerVersion ?? "source",
+      },
       capabilities: null,
     },
     initialize,

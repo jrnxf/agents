@@ -39,7 +39,7 @@ import {
   runnerFrameSchema,
   type ThreadSummary,
   waitingFor,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
 import {

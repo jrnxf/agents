@@ -5,7 +5,7 @@
 // item is done and the turn ended (`threadPlan` of `chat/client`). A plan
 // that Codex or ACP wrote can hold a cancelled item, which shows struck out,
 // and a note of the agent, which shows under the title.
-import { threadPlan, type PlanItem } from "@jrnxf/agents/chat/client"
+import { threadPlan, type PlanItem } from "@jrnxf/tiller/chat/client"
 import {
   ChevronRightIcon,
   CircleCheckIcon,

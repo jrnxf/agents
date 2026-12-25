@@ -1,4 +1,4 @@
-import { TERMINAL_INPUT_MAX } from "@jrnxf/agents/chat/protocol"
+import { TERMINAL_INPUT_MAX } from "@jrnxf/tiller/chat/protocol"
 import { expect, test } from "bun:test"
 
 import { inputPieces } from "@/lib/terminal"

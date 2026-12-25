@@ -41,7 +41,7 @@ import type {
   Draft,
   ResultEvent,
   TokenCounts,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { ThreadSettings } from "../../thread/host"
 
@@ -727,8 +727,8 @@ export function makeAcpDriver(
       command: bridge.command,
       args: [...bridge.args],
       env: [
-        { name: "AGENTS_MCP_URL", value: tools.urls[name] },
-        { name: "AGENTS_MCP_TOKEN", value: tools.token },
+        { name: "TILLER_MCP_URL", value: tools.urls[name] },
+        { name: "TILLER_MCP_TOKEN", value: tools.token },
       ],
     }))
   }

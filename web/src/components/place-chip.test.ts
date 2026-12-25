@@ -3,7 +3,7 @@
 // "Studio exe.cam" into "Studio mac.exe" (review of PR 717). The name is
 // text from another machine.
 
-import { type ListThread } from "@jrnxf/agents/chat/client"
+import { type ListThread } from "@jrnxf/tiller/chat/client"
 import { expect, test } from "bun:test"
 
 import { remoteName } from "./place-chip"

@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 
 import { pageAfter } from "./sign-in"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 
 function after(path: string): string {
   const url = new URL(origin)

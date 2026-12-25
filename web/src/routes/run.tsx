@@ -4,8 +4,8 @@ import {
   type Connection,
   type RunView,
   type SessionView,
-} from "@jrnxf/agents/chat/client"
-import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { SessionGoneError } from "@jrnxf/tiller/chat/protocol"
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 

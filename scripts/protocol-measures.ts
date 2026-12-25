@@ -16,7 +16,7 @@ import {
   isStored,
   MAX_BATCH_ENTRIES,
   runnerFrameSchema,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { mapRun, runs } from "../tests/support/sdk-runs"
 

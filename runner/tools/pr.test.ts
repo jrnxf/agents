@@ -28,7 +28,7 @@ import { startToolServer, type ToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
 import { threadTools } from "./index"
 
-import type { Command } from "@jrnxf/agents/chat/protocol"
+import type { Command } from "@jrnxf/tiller/chat/protocol"
 
 const REPOSITORY = "acme/widgets"
 const REMOTE_URL = `https://github.com/${REPOSITORY}.git`

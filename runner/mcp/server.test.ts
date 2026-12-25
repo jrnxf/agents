@@ -25,7 +25,7 @@ import type {
   PermissionResult,
   SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk"
-import type { Command } from "@jrnxf/agents/chat/protocol"
+import type { Command } from "@jrnxf/tiller/chat/protocol"
 
 import type { Driver, DriverSink, ToolServerAccess } from "../queue/types"
 import type { ThreadSettings } from "../thread/host"

@@ -31,7 +31,7 @@ import type {
   MessageFrom,
   Receipt,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { WaitOutcome } from "../core/children"
 

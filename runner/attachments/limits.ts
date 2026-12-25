@@ -2,8 +2,8 @@
 // owner's picks of 2026-12-21, item 2). The host has limits of its own
 // (platform/attachments/limits.ts). These follow T3 Code.
 
-import { fileLimits } from "@jrnxf/agents/chat/protocol"
-import { nameBreaksLine, nameHasSeparator } from "@jrnxf/agents/chat/server"
+import { fileLimits } from "@jrnxf/tiller/chat/protocol"
+import { nameBreaksLine, nameHasSeparator } from "@jrnxf/tiller/chat/server"
 
 /** One mebibyte, the unit of each limit. */
 export const MIB = 1024 * 1024

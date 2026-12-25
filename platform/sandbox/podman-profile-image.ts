@@ -1,5 +1,5 @@
 // The deps of the profile images (platform/profile/image.ts) on this machine's rootless
-// Podman, for the service and for `agents sandbox ensure --profiles`.
+// Podman, for the service and for `tiller sandbox ensure --profiles`.
 
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -79,7 +79,7 @@ export function parseImageDates(output: string): Map<string, Date> {
 
 /**
  * The deps on Podman. `onOutput` gets the build output as it comes, such as
- * the terminal of `agents sandbox ensure --profiles`.
+ * the terminal of `tiller sandbox ensure --profiles`.
  */
 export function podmanProfileImageDeps(options: {
   instance: string

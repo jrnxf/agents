@@ -25,7 +25,7 @@
 //
 // `attach` starts `claude` with a `podman exec` whose standard input and
 // output stay open to the service (M4 6.3). Its env has the marker
-// AGENTS_ATTACHED=1, and the kill of a run ends it by that marker: see
+// TILLER_ATTACHED=1, and the kill of a run ends it by that marker: see
 // exec-wrapper.sh.
 //
 // Bytes of the volume move in and out through standard input and output of
@@ -509,7 +509,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
     if (result.exitCode === 1) {
       throw new SandboxError(
         "no_image",
-        `The sandbox image ${image} is not on this machine. Build it with: agents sandbox ensure`,
+        `The sandbox image ${image} is not on this machine. Build it with: tiller sandbox ensure`,
       )
     }
     if (result.exitCode !== 0) fail(runId, "image exists", result)
@@ -898,7 +898,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): Sandbox {
           ...pairs,
           // Last, so no pair replaces it: the kill of the run finds the
           // attached process by it (exec-wrapper.sh).
-          "--env=AGENTS_ATTACHED=1",
+          "--env=TILLER_ATTACHED=1",
           sandboxName(runId),
           ...command,
         ],

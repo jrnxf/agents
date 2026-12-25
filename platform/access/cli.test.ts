@@ -1,6 +1,6 @@
-// The bugs: `agents pair` puts the code where a server sees it (the path or
+// The bugs: `tiller pair` puts the code where a server sees it (the path or
 // the query of the link, where the log of the reverse proxy keeps it) or
-// stores the code, `agents devices list` prints a digest, and `agents devices
+// stores the code, `tiller devices list` prints a digest, and `tiller devices
 // remove` leaves the push subscriptions of the device, so it still gets
 // pushes. A runner pairing prints a QR code that a phone scans and spends,
 // and a device name with an escape sequence rewrites the list.
@@ -41,7 +41,7 @@ afterAll(async () => {
 
 const origin = "https://hub.example.com"
 
-/** Runs `agents pair` and returns its link. */
+/** Runs `tiller pair` and returns its link. */
 async function pairLink(args: readonly string[] = []): Promise<URL> {
   const result = await runPairCommand(args, { db, origin })
   expect(result.code).toBe(0)
@@ -50,7 +50,7 @@ async function pairLink(args: readonly string[] = []): Promise<URL> {
   return new URL(href)
 }
 
-/** Pairs a browser through `agents pair` and returns its credential. */
+/** Pairs a browser through `tiller pair` and returns its credential. */
 async function pairBrowser(name: string) {
   const link = await pairLink()
   const redeemed = await redeemPairing(db, createRedeemLimiter(), {
@@ -63,7 +63,7 @@ async function pairBrowser(name: string) {
   return redeemed.credential
 }
 
-test("agents pair puts the code in the path of the link", async () => {
+test("tiller pair puts the code in the path of the link", async () => {
   const link = await pairLink()
   const code = link.hash.slice(1)
   expect(code).toMatch(/^[0-9A-HJKMNP-TV-Z]{12}$/)
@@ -81,7 +81,7 @@ test("agents pair puts the code in the path of the link", async () => {
   expect(JSON.stringify(rows)).not.toContain(code)
 })
 
-test("agents pair --runner prints a link that a phone can scan", async () => {
+test("tiller pair --runner prints a link that a phone can scan", async () => {
   const result = await runPairCommand(["--runner"], { db, origin })
   expect(result.code).toBe(0)
   expect(result.output).toContain(`Hub: ${origin}`)
@@ -89,7 +89,7 @@ test("agents pair --runner prints a link that a phone can scan", async () => {
   expect(result.output).not.toContain("/pair")
 })
 
-test("agents devices list prints the digest of a credential", async () => {
+test("tiller devices list prints the digest of a credential", async () => {
   // A name that moves the cursor up and clears the line could hide a row.
   const credential = await pairBrowser("Firefox on Linux\u001b[1A\u001b[2K")
   const result = await runDevicesCommand(["list"], { db })
@@ -101,7 +101,7 @@ test("agents devices list prints the digest of a credential", async () => {
   expect(result.output).not.toContain(secretDigest(credential.secret))
 })
 
-test("agents devices remove leaves the push subscriptions of the device", async () => {
+test("tiller devices remove leaves the push subscriptions of the device", async () => {
   const removed = await pairBrowser("Safari on iPhone")
   const kept = await pairBrowser("Chrome on Mac")
   const keys = { p256dh: "p256dh", auth: "auth" }

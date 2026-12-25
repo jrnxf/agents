@@ -62,7 +62,7 @@ const looseScan = (alias: string, table: SQLWrapper, column: SQLWrapper) =>
  * the number of runs. Drizzle has no recursive CTE for the loose scan.
  */
 function namedRepositories(db: Db) {
-  // oxlint-disable-next-line agents/drizzle-run -- a CTE: the reads below run it
+  // oxlint-disable-next-line tiller/drizzle-run -- a CTE: the reads below run it
   return db.orm
     .$with("repository_names", {
       key: sql<string>`key`.as("key"),

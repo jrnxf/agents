@@ -1,12 +1,12 @@
 // The tests of the queue of a thread (runner issue 01). No test waits on
 // real time: each one waits on a state.
-import { REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { fromHeading, makeQueue, type QueueDriver } from "./queue"
 import { QUEUE_REFUSAL, StartRefused } from "./types"
 
-import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
+import type { Draft, SendHow } from "@jrnxf/tiller/chat/protocol"
 
 import type { Append, Entry, QueueCommand } from "./types"
 

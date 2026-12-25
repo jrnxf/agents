@@ -1,4 +1,4 @@
-// The frames of the run stream (GET /api/runs/:id/events in agents, spec
+// The frames of the run stream (GET /api/runs/:id/events in tiller, spec
 // 5.4) on top of the stored events.
 import type { StepStartEvent, ToolInputEvent } from "./events"
 import type { Cursor, OpenState, SessionInfo } from "./session"

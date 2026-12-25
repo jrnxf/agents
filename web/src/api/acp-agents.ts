@@ -5,7 +5,7 @@ import {
   acpAgentsPath,
   noAcpAgentsPath,
   type AcpAgentsPath,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { readsMacRunner, runnerRequest } from "./runner-settings"
@@ -16,7 +16,7 @@ import type {
   ProviderInfo,
   Receipt,
   RunnerCommand,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 export const appAcpAgentsPath: AcpAgentsPath = shell
   ? acpAgentsPath(runnerRequest(toBridge))

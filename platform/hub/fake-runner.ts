@@ -11,7 +11,7 @@ import {
   type Log,
   nextBatch,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /** One thread of the fake runner: its log and its summary. */
 export type FakeThread = { log: Log; summary: ThreadSummary }

@@ -18,17 +18,19 @@ import {
   modelLabel,
   providerLabelOf,
   needsYouGroups,
+  type OpenCard,
   type OwnerLabel,
+  seenSeqOf,
   repositoryLabel,
   thinStatusOf,
   threadTree,
   titleOf,
   treeRowIds,
   type ListThread,
+  type ThinStatus,
   type ThreadGroup,
-  type ThreadListSnapshot,
   type TreeNode,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
   ChevronDownIcon,
@@ -59,7 +61,7 @@ import { ShownText } from "@/components/shown-text"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
 import { reducedMotion } from "@/hooks/use-media-query"
-import { useClock } from "@/lib/clock"
+import { useClockValue } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
@@ -154,20 +156,31 @@ const statusTone: Record<string, string> = {
   idle: "text-muted-foreground",
 }
 
+/**
+ * The status of a row as one string, so the clock draws the row status
+ * again only when its text changes ("18m" once a minute).
+ */
+function statusKey(status: ThinStatus | null): string {
+  return status === null ? "" : JSON.stringify(status)
+}
+
+function statusOfKey(key: string): ThinStatus | null {
+  return key === "" ? null : (JSON.parse(key) as ThinStatus)
+}
+
 /** The state of a row at its end: live with its ring and age, or failed. */
 export function RowStatus({
   thread,
-  snapshot,
+  openCard,
 }: {
   thread: ListThread
-  snapshot: ThreadListSnapshot
+  /** The open card of the thread (`ThreadListSnapshot.openCards`), or null. */
+  openCard: OpenCard | null
 }) {
-  const now = useClock()
-  const status = thinStatusOf(
-    thread.summary,
-    snapshot.openCards.get(thread.summary.id) ?? null,
-    now,
+  const key = useClockValue((now) =>
+    statusKey(thinStatusOf(thread.summary, openCard, now)),
   )
+  const status = statusOfKey(key)
   if (status === null) return null
   return (
     <span
@@ -248,9 +261,15 @@ function KidsCount({ kids }: { kids: number }) {
   )
 }
 
-function ThinRow({
+/**
+ * A row of the list. It gets only its own data, never the whole snapshot,
+ * and it is memoized: a change to one thread draws one row again, not
+ * each row of the list.
+ */
+const ThinRow = React.memo(function ThinRow({
   thread,
-  snapshot,
+  openCard,
+  seenSeq,
   selected,
   marked,
   banded,
@@ -259,13 +278,17 @@ function ThinRow({
   holds,
   kids,
   fold,
-  actions,
+  onToggleFold,
+  rowActions,
   muted,
   onNavigate,
   onOpen,
 }: {
   thread: ListThread
-  snapshot: ThreadListSnapshot
+  /** The open card of the thread (`ThreadListSnapshot.openCards`), or null. */
+  openCard: OpenCard | null
+  /** The seen mark of the thread (`seenSeqOf`). */
+  seenSeq: number
   selected: boolean
   /** The keyboard mark of the full list is on this row. */
   marked: boolean
@@ -284,18 +307,22 @@ function ThinRow({
    * it, the child count is the button that opens and closes the fold.
    * Without it (the "Needs you" filter), the rows are flat and no count shows.
    */
-  fold?: { open: boolean; controls: string; onToggle: () => void }
-  actions: React.ReactNode
+  fold?: "open" | "closed"
+  /** Opens or closes the fold of the row with this id. */
+  onToggleFold?: (id: string) => void
+  /** The actions at the right of the row (`SidebarSlots.rowActions`). */
+  rowActions?: (thread: ListThread) => React.ReactNode
   muted: boolean
   onNavigate?: () => void
   /** Opens a thread from the full list: the list shrinks first. */
   onOpen: (id: string) => void
 }) {
   const { summary } = thread
-  const rowBand = useRowBand(thread, snapshot, banded || filtered)
+  const rowBand = useRowBand(thread, seenSeq, openCard, banded || filtered)
   const band = banded ? rowBand : null
   // The filter of a thin list: the row shows part 3 under its two lines.
   const owner = !banded && filtered ? (rowBand?.owner ?? null) : null
+  const actions = rowActions?.(thread)
   return (
     <div
       data-slot="thread-row"
@@ -347,7 +374,7 @@ function ThinRow({
               {engineText(thread)}
             </span>
           </span>
-          <RowStatus thread={thread} snapshot={snapshot} />
+          <RowStatus thread={thread} openCard={openCard} />
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (
@@ -368,19 +395,17 @@ function ThinRow({
           </span>
         </span>
         {owner !== null && <OwnerLine owner={owner} />}
-        {band !== null && (
-          <BandLead thread={thread} snapshot={snapshot} band={band} />
-        )}
+        {band !== null && <BandLead openCard={openCard} band={band} />}
       </Link>
       {kids > 0 && fold !== undefined && (
         <button
           type="button"
           data-slot="row-kids"
-          aria-expanded={fold.open}
-          aria-controls={fold.open ? fold.controls : undefined}
+          aria-expanded={fold === "open"}
+          aria-controls={fold === "open" ? childrenIdOf(summary.id) : undefined}
           aria-label={kidsLabel(kids)}
-          title={`${fold.open ? "Hide" : "Show"} ${kidsLabel(kids)}`}
-          onClick={fold.onToggle}
+          title={`${fold === "open" ? "Hide" : "Show"} ${kidsLabel(kids)}`}
+          onClick={() => onToggleFold?.(summary.id)}
           className={cn(
             kidsChip,
             "absolute top-[26px] left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -413,6 +438,11 @@ function ThinRow({
       )}
     </div>
   )
+})
+
+/** The id of the box of the children of a row, for `aria-controls`. */
+function childrenIdOf(id: string): string {
+  return `thread-children-${id}`
 }
 
 type RowFold = React.ComponentProps<typeof ThinRow>["fold"]
@@ -438,12 +468,14 @@ function TreeRows({
   ) => React.ReactNode
 }) {
   const id = node.thread.summary.id
-  const childrenId = `thread-children-${id}`
+  const childrenId = childrenIdOf(id)
   const open = folds !== null && !folds.folds.has(id)
   const fold: RowFold =
     folds === null || node.children.length === 0
       ? undefined
-      : { open, controls: childrenId, onToggle: () => folds.toggle(id) }
+      : open
+        ? "open"
+        : "closed"
   return (
     <>
       {renderRow(node.thread, fold, node.children.length)}
@@ -844,7 +876,10 @@ export function ThinSidebar({
                       renderRow={(thread, fold, kids) => (
                         <ThinRow
                           thread={thread}
-                          snapshot={snapshot}
+                          openCard={
+                            snapshot.openCards.get(thread.summary.id) ?? null
+                          }
+                          seenSeq={seenSeqOf(thread.summary, snapshot.marks)}
                           selected={thread.summary.id === selectedThread}
                           marked={full && thread.summary.id === mark}
                           banded={banded}
@@ -854,7 +889,8 @@ export function ThinSidebar({
                           onOpen={openRow}
                           kids={kids}
                           fold={fold}
-                          actions={slots.rowActions?.(thread)}
+                          onToggleFold={childFolds.toggle}
+                          rowActions={slots.rowActions}
                           muted={slots.muted?.(thread) ?? false}
                           onNavigate={onRowNavigate}
                         />

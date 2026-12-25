@@ -9,7 +9,7 @@ import { expect, test } from "bun:test"
 import { planLimitsQuery, readPlanLimitsAgain } from "./limits"
 import { codexSignInLine, limitLine, planLimitsReadOf } from "./limits-view"
 
-import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { PlanLimits, ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 
 const now = Date.UTC(2030, 0, 1, 12, 0, 0)
 const inMinutes = (minutes: number) => now / 1000 + minutes * 60

@@ -68,7 +68,7 @@ import type {
   Draft,
   ResultEvent,
   TokenCounts,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { ThreadSettings } from "../../thread/host"
 
