@@ -15,6 +15,7 @@ import { RepoMark } from "@/components/repo-mark"
 import { SettingRow } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { recall, remember } from "@/lib/remember"
 
 import type { ApiRepositoryMark } from "@platform/http/api-types"
 
@@ -120,28 +121,85 @@ function RepositoryRow({ mark }: { mark: ApiRepositoryMark }) {
   )
 }
 
-/** Two rows in the shape of a repository row, while the list loads. */
+/** The list of the last visit: its width, its height and its row count. */
+const REPOSITORY_ROWS = "settings-repository-rows"
+type RowsBox = { width: number; height: number; count: number }
+
+/** Rows in the shape of the repository rows, while the list loads. The
+ * skeleton draws as many rows as the last visit listed, or two on a first
+ * visit. At the same width, it also takes the height of that list. */
 function RepositoryRowsSkeleton() {
+  const saved = recall<RowsBox>(REPOSITORY_ROWS)
+  const count = saved?.count ?? 2
+  if (count === 0) {
+    return (
+      <p aria-hidden className="py-3">
+        <span className="flex h-4 items-center">
+          <Skeleton className="h-2.5 w-56" />
+        </span>
+      </p>
+    )
+  }
   return (
-    <>
-      {[0, 1].map((index) => (
+    <div
+      aria-hidden
+      className="flex flex-col"
+      ref={(el) => {
+        if (el && saved && saved.width === el.clientWidth) {
+          el.style.minHeight = `${saved.height}px`
+        }
+      }}
+    >
+      {Array.from({ length: count }, (_, index) => (
         <div
           key={index}
-          className="flex items-center gap-4 py-3 not-first:border-t"
+          className="flex min-h-13 items-center gap-4 py-2 not-first:border-t"
         >
-          <div className="flex min-w-0 grow flex-col gap-1">
+          <div className="flex min-w-0 grow flex-col gap-0.5">
             <div className="flex h-5 items-center gap-2">
               <Skeleton className="size-4" />
               <Skeleton className="h-3 w-40" />
             </div>
-            <div className="flex h-4 items-center">
+            <div className="flex h-4.5 items-center">
               <Skeleton className="h-2.5 w-56" />
             </div>
           </div>
           <Skeleton className="h-7 w-16" />
         </div>
       ))}
-    </>
+    </div>
+  )
+}
+
+/** The loaded list. It saves its box each time its size changes, for the
+ * skeleton of the next visit. */
+function SavedRows({
+  count,
+  children,
+}: {
+  count: number
+  children: React.ReactNode
+}) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const observer = new ResizeObserver(() => {
+      // A hidden list has no width, and its box is of no use.
+      if (el.clientWidth === 0) return
+      remember(REPOSITORY_ROWS, {
+        width: el.clientWidth,
+        height: el.offsetHeight,
+        count,
+      } satisfies RowsBox)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [count])
+  return (
+    <div ref={ref} className="flex flex-col">
+      {children}
+    </div>
   )
 }
 
@@ -158,16 +216,18 @@ export function RepositoryMarksSetting() {
   }
   if (data.length === 0) {
     return (
-      <p className="py-3 text-xs text-muted-foreground">
-        No thread names a repository yet.
-      </p>
+      <SavedRows count={0}>
+        <p className="py-3 text-xs text-muted-foreground">
+          No thread names a repository yet.
+        </p>
+      </SavedRows>
     )
   }
   return (
-    <>
+    <SavedRows count={data.length}>
       {data.map((mark) => (
         <RepositoryRow key={mark.repository} mark={mark} />
       ))}
-    </>
+    </SavedRows>
   )
 }

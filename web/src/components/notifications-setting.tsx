@@ -7,6 +7,7 @@ import { refresh } from "@/api/refresh"
 import { SettingRow } from "@/components/settings-row"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
+import { recall, remember } from "@/lib/remember"
 import { readsHost } from "@/lib/shell"
 
 import type {
@@ -35,7 +36,7 @@ function pushSupported(): boolean {
   )
 }
 
-const keyQuery = {
+export const pushKeyQuery = {
   queryKey: ["push", "key"] as const,
   queryFn: ({ signal }: { signal: AbortSignal }) =>
     api.get<PushKeyResponse>("/api/push/key", signal),
@@ -121,7 +122,7 @@ async function readState(publicKey: string): Promise<SubscriptionState> {
 export function usePushState() {
   // Web Push is of the host. The shell reads no host (desktop shell spec
   // 5.4) and shows its own alerts.
-  const key = useQuery({ ...keyQuery, enabled: readsHost })
+  const key = useQuery({ ...pushKeyQuery, enabled: readsHost })
   const supported = pushSupported()
   const subscription = useQuery({
     queryKey: ["push", "subscription", key.data?.publicKey ?? null],
@@ -136,6 +137,10 @@ export function usePushState() {
 function failed(title: string) {
   toast.add({ title, description: "Try again.", timeout: 8_000 })
 }
+
+/** The line of the row on the last visit, kept for the next page load. */
+const NOTIFICATIONS_LINE = "settings-notifications-line"
+type Line = { blocked: string | null; warning: boolean; error: boolean }
 
 const title = "Push notifications"
 const what = "An alert on this device when a run waits for you."
@@ -231,8 +236,26 @@ export function NotificationsSetting() {
 
   // A failed count, or a failed refetch that keeps the old data, shows no
   // warning: the warning must not be a guess.
-  const noDevice =
+  const noDeviceNow =
     publicKey != null && !devices.isError && devices.data?.count === 0
+  const error = subscription.isError
+  // While the key or the state loads, the row keeps its shape with a
+  // disabled switch, so nothing shifts when the answer comes.
+  const loading = key.isPending || (blocked === null && subscription.isPending)
+  const settled = !loading && (publicKey == null || !devices.isPending)
+  // Until every read answers, the row shows the line of the last visit. The
+  // line can then wrap to the same height, so the groups under it stay put.
+  const line: Line = { blocked, warning: noDeviceNow, error }
+  const shown = settled ? line : (recall<Line>(NOTIFICATIONS_LINE) ?? line)
+  React.useEffect(() => {
+    if (!settled) return
+    remember(NOTIFICATIONS_LINE, {
+      blocked,
+      warning: noDeviceNow,
+      error,
+    } satisfies Line)
+  }, [settled, blocked, noDeviceNow, error])
+  const noDevice = shown.warning
   const warning = noDevice ? (
     <span
       role="status"
@@ -246,22 +269,19 @@ export function NotificationsSetting() {
 
   // A failed read is "off": the owner can turn it on, which tries again.
   const on = subscription.data?.kind === "ready" && subscription.data.on
-  // While the key or the state loads, the row keeps its shape with a
-  // disabled switch, so nothing shifts when the answer comes.
-  const loading = key.isPending || (blocked === null && subscription.isPending)
   return (
     <SettingRow
       data-slot="notifications-setting"
       title={title}
       description={
-        blocked !== null ? (
+        shown.blocked !== null ? (
           // Why this browser cannot act, and the warning under it: the
           // phone may still be the device that should take the alerts.
           <>
-            {blocked}
+            {shown.blocked}
             {warning}
           </>
-        ) : subscription.isError ? (
+        ) : shown.error ? (
           <span role="alert" className="text-destructive">
             The service did not take the subscription. Turn them on to try
             again.
