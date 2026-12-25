@@ -42,7 +42,7 @@ One runner test, bug name "the line count follows a link or waits on a FIFO that
 
 ## Dependencies
 
-Thread protocol issue 21 changes the docs of `uncounted`, and can land in the same pull request. Thread screens issue 20 changes `readOnce` in the same file. Open PR 850 changes `countFile` to take a path as bytes. Owner-git 07 changes `noFilters` in the same file. The one that lands second rebases on the other.
+Thread protocol issue 21 changes the docs of `uncounted`, and can land in the same pull request. Thread screens issue 20 changes `readOnce` in the same file. Open PR 850 changes `countFile` to take a path as bytes. Owner-git 07 changes `noFilters` in the same file. Each one that lands later rebases on the ones before it.
 
 <!--
 Sources of each fact:

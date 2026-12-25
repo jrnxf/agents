@@ -27,7 +27,7 @@ No new test file. The check is the hidden Electron check (`bun run test:desktop`
 
 ## Dependencies
 
-PR 826 (merged) added the uncounted row for a folder that the runner cannot search. If thread screens issue 22 lands first, hide the button by its new mark. Open PR 850 hides the button on an unreadable row in the same condition. The one that lands second rebases on the other.
+PR 826 (merged) added the uncounted row for a folder that the runner cannot search. If thread screens issue 22 lands first, hide the button by its new mark. Open PR 850 hides the button on an unreadable row in the same `file.isDeleted` check of `FileRow`. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:

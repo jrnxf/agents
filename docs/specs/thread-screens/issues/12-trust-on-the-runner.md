@@ -26,7 +26,7 @@ So after runner issue 12 lands, the runner refuses each thread in a new folder, 
    | Answer | Where | What the app does |
    |---|---|---|
    | `folder_untrusted` on the receipt of `thread.create` | Mac | Opens the dialog for the folder again. The mark is gone, or the app read another path than the runner |
-   | `folder_untrusted` on the receipt of `thread.create` | Phone | The runner's text under the composer: "Trust this folder on the Mac first." |
+   | `folder_untrusted` on the receipt of `thread.create` | Phone | The runner's message of `folder_untrusted` under the composer |
    | 400 `folder_missing` from `POST` | Mac | Closes the dialog. "This folder is not on this Mac. Choose another folder." |
    | 400 `folder_too_wide` from `POST` | Mac | Keeps the dialog open, and shows the runner's message of `folder_too_wide` |
    | 400 `body_invalid` from `POST` | Mac | Closes the dialog and shows the runner's message. It is a bug of the app, so it gets no text of its own |

@@ -23,14 +23,14 @@ The owner cannot fix a refusal without its cause. The text of case 2 asks the ow
 2. Make `ownPath` return the same reason when it refuses with no writer.
 3. Give `FolderTooWide` the reason and the path, and give the `untrusted` kind of `Trust` an optional reason and path.
 4. Write one refusal text for each reason. Each text names the path and the one cause, and says what the owner can do.
-5. Keep "This folder is not trusted, or it failed the trust check. Trust it again on the Mac." only for a folder that no mark covers.
+5. Keep the current text, or a shorter one with no trust-check clause, only for a folder that no mark covers.
 6. Update section 5.11 with the new texts.
 
 ## Acceptance check
 
 - A folder that another user can write gets a `folder_too_wide` text that names that folder and that cause.
 - A thread in a marked folder, whose folder another user can now write, gets a text that names that folder and that cause, not "This folder is not trusted, or it failed the trust check. Trust it again on the Mac."
-- A thread in a folder that no mark covers still gets "This folder is not trusted, or it failed the trust check. Trust it again on the Mac."
+- A thread in a folder that no mark covers still gets the current text, or a shorter one with no trust-check clause.
 - `bun preflight` passes.
 
 ## Tests
@@ -39,7 +39,7 @@ One runner test, bug name "a marked folder that another user can write asks the 
 
 ## Dependencies
 
-Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It does not change `canHoldMark`, the `untrusted` kind or its text. The one that lands second rebases on the other.
+Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It changes the return value of `ownPath`, which item 2 changes. It does not change `canHoldMark`, the `untrusted` kind or its text. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:
