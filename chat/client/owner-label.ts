@@ -62,7 +62,10 @@ export type OwnerInput = {
   lastCardAnswer?: SummaryCardAnswer | null
   /** The pull requests of the thread. A closed or merged one is left out. */
   pullRequests?: readonly PullRequestView[]
-  /** The time now, in ms, for the time of a running check. Absent: no time. */
+  /**
+   * The time now, in ms, for the time of a running check and the end of a
+   * limit. Absent: no time, and a limit holds.
+   */
   now?: number
   /** The time zone of a reset time, as `Europe/Berlin`. Absent: the local one. */
   timeZone?: string
@@ -225,6 +228,19 @@ export function resetClockTime(unixSeconds: number, timeZone?: string): string {
   }
 }
 
+/**
+ * Whether a limit still holds at `now` (spec 5.8): until its reset time. A
+ * limit with no reset time, or a reader with no time, holds.
+ */
+export function limitHolds(
+  limit: Pick<LimitStop, "resetsAt">,
+  now: number | undefined,
+): boolean {
+  return limit.resetsAt === null || now === undefined
+    ? true
+    : now < limit.resetsAt * 1000
+}
+
 function limitText(limit: LimitStop, timeZone: string | undefined): string {
   const name = limitWindowName(limit.window)
   const head = name === null ? "Usage" : name === "weekly" ? "Weekly" : name
@@ -366,6 +382,42 @@ function needsYou(
 // --- The function -----------------------------------------------------------
 
 /**
+ * Whether the last turn failed, by the rules of spec 5.8 at `now`: the state
+ * `failed`, or, while no turn runs, a failed last `result` with no cut turn
+ * that waits and no limit that holds. The runner sets `failed` by the same
+ * rule, with two gaps that the last result fills: a turn that a limit
+ * stopped stays `idle` after the reset, and a result outside a turn never
+ * sets `failed`.
+ */
+export function lastTurnFailed(input: OwnerInput): boolean {
+  const { state } = input
+  const result = input.lastResult ?? null
+  const noTurnRuns = state === "idle" || state === "failed"
+  const cutWaits =
+    noTurnRuns && result !== null && CUT_WAITS.has(result.subtype)
+  const limited =
+    noTurnRuns && input.limit != null && limitHolds(input.limit, input.now)
+  const denied =
+    input.lastCardAnswer?.answer === "deny" && result?.status === "error"
+  const resultFailed =
+    result !== null &&
+    turnFailed({
+      status: result.status,
+      subtype: result.subtype,
+      cancelled: result.cancelled === true,
+      denied,
+      // The limit is checked below.
+      limited: false,
+    })
+  // A cancel or a deny of an older turn never hides a real `failed` state.
+  return (
+    !cutWaits &&
+    !limited &&
+    (state === "failed" || (noTurnRuns && resultFailed))
+  )
+}
+
+/**
  * Who owns the next step of a thread: the first case of the table of spec
  * 5.8 that holds wins. It never throws.
  */
@@ -379,29 +431,16 @@ export function ownerOf(input: OwnerInput): OwnerLabel {
   // `ended` takes no more messages, so it gets only the Done row.
   const noTurnRuns = state === "idle" || state === "failed"
 
-  // The rules of a failed turn (spec 5.8): a source that sets no `failed`
-  // (an older runner, a hub copy) leaves it to the last result, by the rule
-  // that the runner uses to set it.
   const cutLine =
     noTurnRuns && result !== null ? CUT_WAITS.get(result.subtype) : undefined
-  const cutWaits = cutLine !== undefined
-  const limit = noTurnRuns ? (input.limit ?? null) : null
+  // A limit holds until its reset (spec 5.8). After it, the label is the
+  // one with no limit.
+  const limit =
+    noTurnRuns && input.limit != null && limitHolds(input.limit, input.now)
+      ? input.limit
+      : null
   const denied = answer?.answer === "deny" && result?.status === "error"
-  const resultFailed =
-    result !== null &&
-    turnFailed({
-      status: result.status,
-      subtype: result.subtype,
-      cancelled: result.cancelled === true,
-      denied,
-      // `failed` below checks the limit itself.
-      limited: false,
-    })
-  // A cancel or a deny of an older turn never hides a real `failed` state.
-  const failed =
-    !cutWaits &&
-    limit === null &&
-    (state === "failed" || (noTurnRuns && resultFailed))
+  const failed = lastTurnFailed(input)
 
   const failedPrs = prs.filter((pr) => pullRequestStatus(pr) === "failed")
   const fixing = failedPrs.find((pr) => pr.fixer === "agent")
