@@ -30,6 +30,7 @@ import {
   findRepository,
   readConfig,
   submodulePaths,
+  type Setting,
 } from "./git-config"
 import { aclWrite, ownedAlone, stickyKeeps, type Seen } from "./owner"
 
@@ -82,9 +83,10 @@ const MAX_HOPS = 40
  * and the temp folder as the disk spells it, with its device and inode, or
  * null for them when the check cannot read them. `writerOf` gives the
  * folder of a thread whose agent can write a real path (`WriterOf`), and
- * `writer` keeps the one that the git check found, with `key`, the config
- * key that names the path, or null for a path of the git folder, and
- * `file`, the old remote file that names a remote with no key, or null.
+ * `writer` keeps the first one that the git check found, with `settings`,
+ * each config key that names a path that it can write, with its file, or
+ * null when it can write a path of the git folder, and `file`, the old
+ * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
  * from which the refusal names that file, or null.
  */
@@ -96,7 +98,7 @@ type Check = {
   tempId: Id | null
   writerOf: WriterOf
   writer: string | null
-  key: string | null
+  settings: Setting[] | null
   file: string | null
   root: string | null
 }
@@ -121,7 +123,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     tempId: idOf(resolve(tmpdir())),
     writerOf,
     writer: null,
-    key: null,
+    settings: [],
     file: null,
     root: null,
   }
@@ -924,23 +926,45 @@ function ownConfig(
   // folder. An included file or a program there does not: it can name any
   // command after the check, and the runner turns off only some of them.
   const work = spelled(base)
+  // Each path that a thread can write counts, so the refusal names each key
+  // of the first such thread, and the owner clears them all at once.
+  let hit = false
   const exposed = (
     from: string,
     name: string,
     hooks = false,
     anyGit = false,
+    keyed = name,
   ): boolean => {
     // No `resolve`: it drops `<link>/..` as text, and git and `follow` take
     // `..` from the folder that the link leads to.
     const ways = follow(isAbsolute(name) ? name : `${from}${sep}${name}`).ways
     for (const way of ways) {
       if (hooks && covers(work, way)) continue
-      check.writer = anyGit ? threadOf(way, check) : check.writerOf(way)
-      if (check.writer !== null) {
-        check.key = named.keys.get(name) ?? null
-        check.file = null
-        return true
+      const writer = anyGit ? threadOf(way, check) : check.writerOf(way)
+      if (writer === null) continue
+      hit = true
+      check.writer ??= writer
+      if (writer !== check.writer) return true
+      // A path that no key names (a config file, the git folder) makes the
+      // refusal name the git folder: no line to remove clears it.
+      const settings = named.keys.get(keyed)
+      const file = anyGit ? named.legacy.get(keyed) : undefined
+      if (settings !== undefined) {
+        for (const one of settings) {
+          const has = check.settings?.some(
+            (it) => it.key === one.key && it.file === one.file,
+          )
+          if (has === false) check.settings?.push(one)
+        }
+      } else if (file !== undefined) {
+        const root = check.root
+        check.file ??=
+          root !== null && covers(root, file) ? relative(root, file) : file
+      } else {
+        check.settings = null
       }
+      return true
     }
     return false
   }
@@ -950,20 +974,16 @@ function ownConfig(
   const dangles = (path: string): boolean =>
     follow(path).dangling.some((link) => !covers(work, link))
   for (const file of named.files) {
-    if (exposed(base, file)) return false
+    if (exposed(base, file)) continue
     if (!ownFound(targetOf(base, file, check), check)) return false
   }
   for (const hooks of named.hooks) {
-    if (exposed(base, hooks, true)) return false
+    if (exposed(base, hooks, true)) continue
     if (!ownFoundTree(targetOf(base, hooks, check), check)) return false
   }
   // Git reads an old remote file as it reads the config.
-  for (const kind of ["remotes", "branches"]) {
-    if (exposed(base, join(common, kind))) return false
-  }
-  for (const file of legacy.files) {
-    if (exposed(base, file)) return false
-  }
+  for (const kind of ["remotes", "branches"]) exposed(base, join(common, kind))
+  for (const file of legacy.files) exposed(base, file)
   // The owner's push to a local remote runs the hooks of the repository
   // that git takes there, which no option of the push turns off
   // (`--no-verify`, `-c core.hooksPath`). A thread folder must hold none of
@@ -979,26 +999,16 @@ function ownConfig(
     if (ways === null) return false
     for (const way of ways) {
       if (dangles(way)) return false
-      if (!exposed(base, way, true, true)) continue
-      check.key = named.keys.get(remote) ?? null
-      const file = check.key === null ? named.legacy.get(remote) : undefined
-      const root = check.root
-      check.file =
-        file === undefined
-          ? null
-          : root !== null && covers(root, file)
-            ? relative(root, file)
-            : file
-      return false
+      if (exposed(base, way, true, true, remote)) break
     }
   }
   for (const program of named.programs) {
     for (const folder of from) {
-      if (exposed(folder, program)) return false
+      if (exposed(folder, program)) continue
       if (!ownProgram(folder, program, check)) return false
     }
   }
-  return true
+  return !hit
 }
 
 /**
@@ -1081,9 +1091,10 @@ function ownGit(
       // on a disk that spells the folder `a`), so the path counts as the
       // disk spells it too (`spelled`).
       check.writer = check.writerOf(spelled(path))
-      check.key = null
+      if (check.writer === null) continue
+      check.settings = null
       check.file = null
-      if (check.writer !== null) return false
+      return false
     }
   }
   if (!ownWay(real, own, top === null, check)) return false
@@ -1194,14 +1205,16 @@ function ownAbove(real: string, check: Check): boolean {
 /**
  * What `ownPath` says: the mark trusts the folder, or it does not. `writer`
  * is the folder of the thread whose agent can write the git setup, when
- * that is why, and `key` the config key that names the path it can write.
+ * that is why, and `settings` each config key that names a path it can
+ * write, with its file, or none for a path of the git folder. `file` is the
+ * old remote file that names such a path, when no key does.
  */
 export type Owned =
   | { own: true }
   | {
       own: false
       writer: string | null
-      key: string | null
+      settings: Setting[]
       file?: string
     }
 
@@ -1221,7 +1234,7 @@ export function ownPath(
   mark: string,
   writerOf: WriterOf = noWriter,
 ): Owned {
-  const no: Owned = { own: false, writer: null, key: null }
+  const no: Owned = { own: false, writer: null, settings: [] }
   if (!covers(mark, real)) return no
   const check = newCheck(writerOf)
   let folder = real
@@ -1238,8 +1251,10 @@ export function ownPath(
   return {
     own: false,
     writer: check.writer,
-    key: check.key,
-    ...(check.file === null ? {} : { file: check.file }),
+    settings: check.settings ?? [],
+    ...(check.file === null || check.settings?.length !== 0
+      ? {}
+      : { file: check.file }),
   }
 }
 

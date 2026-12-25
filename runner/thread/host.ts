@@ -105,6 +105,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
+import type { Setting } from "../repositories/git-config"
 import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
@@ -685,11 +686,38 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
+/** The words joined as a list: "a", "a and b", "a, b and c". */
+function listed(words: readonly string[]): string {
+  const last = words.at(-1) ?? ""
+  return words.length < 2
+    ? last
+    : `${words.slice(0, -1).join(", ")} and ${last}`
+}
+
+/**
+ * The lines that the owner removes to clear the settings, by config file in
+ * the order git reads them: "each core.pager and core.editor line from
+ * <file> and each core.fsmonitor line from <other file>".
+ */
+function lines(settings: readonly Setting[]): string {
+  const files = new Map<string, string[]>()
+  for (const { key, file } of settings) {
+    files.set(file, [...(files.get(file) ?? []), key])
+  }
+  return listed(
+    [...files].map(([file, keys]) => `each ${listed(keys)} line from ${file}`),
+  )
+}
+
 /** The refusal of a folder that the trust rule does not trust. */
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
-  const { writer, key, file } = trust
+  const { writer, settings, file } = trust
+  const keys = [...new Set(settings.map((setting) => setting.key))]
+  const one = keys.length === 1
+  const setting = `the git ${one ? "setting" : "settings"} ${listed(keys)}`
+  const names = one ? "names" : "name"
   if (file !== undefined) {
     return {
       code: REFUSAL.gitFolderExposed,
@@ -700,17 +728,17 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     return {
       code: REFUSAL.gitFolderExposed,
       message:
-        key === null
+        settings.length === 0
           ? "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository."
-          : `This thread can write a path that the git setting ${key} of its repository names. Remove each ${key} line from the git config file that sets it, or start the thread in a folder that does not hold that path.`,
+          : `This thread can write a path that ${setting} of its repository ${names}. Remove ${lines(settings)}, or start the thread in a folder that does not hold that path.`,
     }
   }
   return {
     code: REFUSAL.gitFolderExposed,
     message:
-      key === null
+      settings.length === 0
         ? `A thread in ${writer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`
-        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove each ${key} line from the git config file that sets it.`,
+        : `A thread in ${writer} can write a path that ${setting} of this repository ${names}. Archive or delete that thread, or remove ${lines(settings)}.`,
   }
 }
 

@@ -18,6 +18,7 @@ import { threadFolders, writerOf } from "./thread-folders"
 import type { Repository } from "@jrnxf/agents/chat/protocol"
 
 import type { StoredRepository, Store } from "../store/store"
+import type { Setting } from "./git-config"
 
 /** The folder is not an absolute path of a folder that exists on the Mac. */
 export class FolderMissing extends Error {
@@ -51,9 +52,9 @@ export class FolderTooWide extends Error {
  * What the trust rule says about a folder: a mark covers it (with its real
  * path), no mark covers it, the agent of another thread can write the git
  * folder of its repository (with the real folder of that thread as
- * `writer`, and the config key that names the path it can write as `key`,
- * or null, and the old remote file that names it as `file`), or it is not a
- * folder on the Mac.
+ * `writer`, each config key that names a path it can write, with its file,
+ * as `settings`, or none, and the old remote file that names it as `file`),
+ * or it is not a folder on the Mac.
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
@@ -62,7 +63,7 @@ export type Trust =
       kind: "exposed"
       folder: string
       writer: string
-      key: string | null
+      settings: Setting[]
       file?: string
     }
   | { kind: "missing" }
@@ -188,7 +189,7 @@ export function makeRepositories(
       const writer = (path: string) => writerOf(folders, path)
       let exposed: {
         writer: string
-        key: string | null
+        settings: Setting[]
         file?: string
       } | null = null
       for (const row of store.repositories()) {
@@ -198,7 +199,7 @@ export function makeRepositories(
         if (exposed === null && owned.writer !== null) {
           exposed = {
             writer: owned.writer,
-            key: owned.key,
+            settings: owned.settings,
             ...(owned.file === undefined ? {} : { file: owned.file }),
           }
         }

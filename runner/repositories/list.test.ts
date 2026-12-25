@@ -89,6 +89,11 @@ function tempFolder(prefix: string): string {
   return folder
 }
 
+/** The setting `key` of the `.git/config` of `folder`, or none for null. */
+function local(folder: string, key: string | null) {
+  return key === null ? [] : [{ key, file: join(folder, ".git", "config") }]
+}
+
 /**
  * A new folder strictly below the home folder, at its real path. The first
  * start marks only such a folder. The rule and this helper both read
@@ -1826,7 +1831,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: nested,
       writer: outer,
-      key: null,
+      settings: [],
     })
     // The sandbox guards the `.git` at the top of the outer thread's folder.
     expect(repositories.trusted(outer).kind).toBe("trusted")
@@ -1846,7 +1851,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: worktree,
       writer: outer,
-      key: null,
+      settings: [],
     })
   })
 
@@ -1866,7 +1871,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder: worktree,
       writer: place,
-      key: null,
+      settings: [],
     })
   })
 
@@ -2029,7 +2034,7 @@ describe("a git folder that another thread can write", () => {
         state: "refused",
         reason: {
           code: REFUSAL.gitFolderExposed,
-          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove each ${said} line from the git config file that sets it.`,
+          message: `A thread in ${writable} can write a path that the git setting ${said} of this repository names. Archive or delete that thread, or remove each ${said} line from ${folder}/.git/config.`,
         },
       })
       expect(h.core.log(inFolder.thread)).toBeNull()
@@ -2050,11 +2055,58 @@ describe("a git folder that another thread can write", () => {
       state: "refused",
       reason: {
         code: REFUSAL.gitFolderExposed,
-        message:
-          "This thread can write a path that the git setting include.path of its repository names. Remove each include.path line from the git config file that sets it, or start the thread in a folder that does not hold that path.",
+        message: `This thread can write a path that the git setting include.path of its repository names. Remove each include.path line from ${folder}/.git/config, or start the thread in a folder that does not hold that path.`,
       },
     })
     expect(h.core.log(inFolder.thread)).toBeNull()
+  })
+
+  // Bug: the text named only the first key of the first path, and no file,
+  // so the owner cleared one key a time, and `git config --unset` of a key
+  // of an included file exits 5. Two keys name one path, a key names a
+  // second path, and a key is in an included file.
+  test("thread.create in a repository whose config names paths in another thread's folder names each key and each file", async () => {
+    const h = harness()
+    const writable = repository(tempFolder("runner-trust-writable-"))
+    await trust(h, writable)
+    expect((await h.core.command(create(h.core, writable))).state).toBe(
+      "accepted",
+    )
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    const config = join(folder, ".git", "config")
+    const included = join(folder, ".git", "extra.inc")
+    writeFileSync(included, `[core]\n\tfsmonitor = ${join(writable, "b.sh")}\n`)
+    git(folder, "config", "core.pager", join(writable, "a.sh"))
+    git(folder, "config", "core.editor", join(writable, "a.sh"))
+    git(folder, "config", "include.path", "extra.inc")
+    // A safe command after them: its key names none of their paths.
+    git(folder, "config", "core.askpass", "/usr/bin/true")
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${writable} can write a path that the git settings core.pager, core.editor and core.fsmonitor of this repository name. Archive or delete that thread, or remove each core.pager and core.editor line from ${config} and each core.fsmonitor line from ${included}.`,
+      },
+    })
+    // The lines that the text names are enough to clear the refusal.
+    for (const [file, key] of [
+      [config, "core.pager"],
+      [config, "core.editor"],
+      [included, "core.fsmonitor"],
+    ] as const) {
+      const unset = spawnSync(
+        "git",
+        ["config", "--file", file, "--unset-all", key],
+        { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } },
+      )
+      expect(unset.status).toBe(0)
+    }
+    const again = create(h.core, folder)
+    expect((await h.core.command(again)).state).toBe("accepted")
   })
 
   // An old remote file has no key, so the text names the file.
@@ -2125,7 +2177,7 @@ describe("a git folder that another thread can write", () => {
         kind: "exposed",
         folder: worktree,
         writer: outer,
-        key: null,
+        settings: [],
       })
     })
   }
@@ -2191,7 +2243,7 @@ describe("a git folder that another thread can write", () => {
       kind: "exposed",
       folder,
       writer: folder,
-      key: "include.path",
+      settings: local(folder, "include.path"),
     })
     addThread(store, folder)
     expect(repositories.trusted(folder).kind).toBe("exposed")
@@ -2214,7 +2266,7 @@ describe("a git folder that another thread can write", () => {
           kind: "exposed",
           folder,
           writer: writable,
-          key: key.toLowerCase(),
+          settings: local(folder, key.toLowerCase()),
         })
       },
     )
@@ -2324,7 +2376,7 @@ describe("a git folder that another thread can write", () => {
         kind: "exposed",
         folder,
         writer: writable,
-        key: key(writable),
+        settings: local(folder, key(writable)),
       })
     })
   }
@@ -2366,7 +2418,7 @@ describe("a git folder that another thread can write", () => {
         kind: "exposed",
         folder,
         writer: writable,
-        key: "remote.origin.url",
+        settings: local(folder, "remote.origin.url"),
       })
     }
   })
@@ -2391,7 +2443,7 @@ describe("a git folder that another thread can write", () => {
         kind: "exposed",
         folder,
         writer: writable,
-        key: null,
+        settings: [],
         file: join(".git", name),
       })
     }
@@ -2478,7 +2530,7 @@ console.log(${own(many)}, ${own(piped)})`
       kind: "exposed",
       folder,
       writer: writable,
-      key: null,
+      settings: [],
       file: join(".git", "modules", "sub", "remotes", "leg"),
     })
   })
@@ -2515,7 +2567,7 @@ console.log(${own(many)}, ${own(piped)})`
       results.map(([name, , , folder]) => [
         name,
         "trusted",
-        { kind: "exposed", folder, writer: writable, key: null },
+        { kind: "exposed", folder, writer: writable, settings: [] },
         folder,
       ]),
     )
@@ -2621,7 +2673,7 @@ console.log(${own(many)}, ${own(piped)})`
           kind: "exposed",
           folder,
           writer,
-          key: null,
+          settings: [],
           file: join(".git", name),
         },
         folder,
@@ -2868,7 +2920,7 @@ console.log(${own(many)}, ${own(piped)})`
           kind: "exposed",
           folder,
           writer: writable,
-          key: cases[at]?.[2] ?? null,
+          settings: local(folder, cases[at]?.[2] ?? null),
         },
         folder,
         writable,
@@ -2991,7 +3043,7 @@ console.log(${own(plain)}, ${own(piped)})`
       kind: "exposed",
       folder: worktree,
       writer: writable,
-      key: null,
+      settings: [],
       file,
     })
   })
@@ -3013,7 +3065,7 @@ console.log(${own(plain)}, ${own(piped)})`
       kind: "exposed",
       folder: nested,
       writer: outer,
-      key: null,
+      settings: [],
     })
   })
 })
