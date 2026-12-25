@@ -47,6 +47,7 @@ import { cn } from "@/lib/utils"
 import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
 import type {
   ApiRun,
+  ApiRunState,
   ApiSkill,
   SteerRunRequest,
 } from "@platform/http/api-types"
@@ -87,8 +88,32 @@ function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   ]
 }
 
-/** True when the steer field of the last run page offered skills. */
-export const RUN_SKILLS = "run-composer-skills"
+/** The key of the run composer that the last run page showed. */
+export const RUN_COMPOSER = "run-composer"
+
+/** The run composer of one run: its placeholder, which can wrap on a
+ *  narrow phone, and whether it shows the Skills button. */
+export type RunComposerFace = {
+  runId: string
+  placeholder: string
+  skills: boolean
+}
+
+/** The mode of the run composer in each run state. */
+export function composerMode(state: ApiRunState): ComposerMode {
+  if (state === "running" || state === "queued") return "steer"
+  return state === "waiting" ? "note" : "follow-up"
+}
+
+/** The placeholder of the run composer. */
+export function composerPlaceholder(
+  mode: ComposerMode,
+  skills: boolean,
+): string {
+  if (mode === "note") return "Add a note. It goes with your answer."
+  if (mode === "follow-up") return "Ask for more."
+  return skills ? "Steer the agent. Type / for a skill." : "Steer the agent."
+}
 
 export function Composer({
   run,
@@ -111,14 +136,17 @@ export function Composer({
   // A run with no workspace has no skills: its slash rule knows none, so
   // the composer offers no skill menu.
   const hasSkills = run.workspace !== null
-  // The skeleton of the next run page draws the steer placeholder that this
-  // field shows now. The long one wraps on a narrow phone, so a skeleton
-  // with the short one would grow 18px at the swap. Only the steer field
-  // offers skills: a run that ended asks for more with a short text.
-  const steerSkills = mode === "steer" && hasSkills
+  const placeholder = composerPlaceholder(mode, hasSkills)
+  // The skeleton of the next visit to this run draws this field. Its
+  // placeholder can wrap on a narrow phone, so a skeleton with a shorter
+  // one would grow 18px at the swap.
   React.useEffect(() => {
-    remember(RUN_SKILLS, steerSkills)
-  }, [steerSkills])
+    remember(RUN_COMPOSER, {
+      runId: run.id,
+      placeholder,
+      skills: hasSkills,
+    } satisfies RunComposerFace)
+  }, [run.id, placeholder, hasSkills])
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.
@@ -301,14 +329,6 @@ export function Composer({
     })
   }
 
-  const placeholder =
-    mode === "note"
-      ? "Add a note. It goes with your answer."
-      : mode === "steer"
-        ? hasSkills
-          ? "Steer the agent. Type / for a skill."
-          : "Steer the agent."
-        : "Ask for more."
   const label =
     mode === "note"
       ? "Note for your answer"

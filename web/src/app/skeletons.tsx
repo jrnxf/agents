@@ -3,6 +3,7 @@
 // data goes, so nothing moves when the data comes in.
 
 import { useQueryClient } from "@tanstack/react-query"
+import { useParams } from "@tanstack/react-router"
 import { BotIcon, FolderGit2Icon, FolderXIcon } from "lucide-react"
 
 import { nowLabel } from "@/api/home-view"
@@ -33,7 +34,12 @@ import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
-import { RUN_SKILLS } from "@/components/run/composer"
+import {
+  composerMode,
+  composerPlaceholder,
+  RUN_COMPOSER,
+  type RunComposerFace,
+} from "@/components/run/composer"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
 import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -51,6 +57,7 @@ import {
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
+import type { ApiRun } from "@platform/http/api-types"
 import type { ReactNode } from "react"
 
 /** Gives the skeleton the height that the section had at this width on the last visit. */
@@ -548,11 +555,30 @@ export function RunTranscriptSkeleton() {
 /** The model and effort menu of a run, 147px wide and 32px high. */
 const RUN_OPTIONS = ["h-8 w-[9.1875rem] rounded-md"]
 
-/** The run view while the run row and the first frames of its stream load. */
-export function RunSkeleton() {
-  // The steer field of the last run page: with skills, its long placeholder
-  // and the Skills button. The long text wraps on a narrow phone.
-  const skills = recall<boolean>(RUN_SKILLS) === true
+/**
+ * The run composer that the skeleton draws: from the row when it is loaded,
+ * else as the last run page saved it, but only for the same run. Another
+ * run gets the short steer field with no Skills button.
+ */
+function runComposer(
+  run: ApiRun | undefined,
+  runId: string | undefined,
+): Omit<RunComposerFace, "runId"> {
+  if (run !== undefined) {
+    const skills = run.workspace !== null
+    const placeholder = composerPlaceholder(composerMode(run.state), skills)
+    return { placeholder, skills }
+  }
+  const last = recall<RunComposerFace>(RUN_COMPOSER)
+  if (runId !== undefined && last?.runId === runId) return last
+  return { placeholder: composerPlaceholder("steer", false), skills: false }
+}
+
+/** The run view while the run row and the first frames of its stream load.
+ *  With the row, it draws the composer of the run. */
+export function RunSkeleton({ run }: { run?: ApiRun }) {
+  const { runId } = useParams({ strict: false })
+  const composer = runComposer(run, runId)
   // The shape of the run screen: the slim header, the chat and the composer.
   return (
     <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
@@ -578,17 +604,16 @@ export function RunSkeleton() {
         </div>
       </div>
       <div className="shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">
-        {/* The composer of a run that runs: the steer field, the plus, and
-            the model and effort menu. */}
+        {/* The composer of the run: the field with its placeholder, the
+            plus, the Skills button when the run has skills, and the model
+            and effort menu. */}
         <div className="mx-auto w-full max-w-3xl">
           <ComposerSkeleton
-            placeholder={
-              skills
-                ? "Steer the agent. Type / for a skill."
-                : "Steer the agent."
-            }
+            placeholder={composer.placeholder}
             tools={
-              skills ? [<FootBar key="skills" bar="w-7 rounded-md" />] : []
+              composer.skills
+                ? [<FootBar key="skills" bar="w-7 rounded-md" />]
+                : []
             }
             options={RUN_OPTIONS.map((bar) => (
               <FootBar key={bar} bar={bar} />

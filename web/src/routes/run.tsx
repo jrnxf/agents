@@ -335,7 +335,7 @@ function RunPageBody({
       </div>
     )
   }
-  if (loading) return <RunSkeleton />
+  if (loading) return <RunSkeleton run={run.data.run} />
   const row = run.data.run
   const agent = agents.data.find((entry) => entry.id === row.agentId)
   return (
