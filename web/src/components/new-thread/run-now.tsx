@@ -37,7 +37,7 @@ function whenLabel(atMs: number, nowMs: number): string {
 const RUN_NOW_ROW = "new-thread-run-now-row"
 type RunNowRow = {
   width: number
-  chips: { name: string; atMs?: number }[]
+  chips: { name: string; at?: string }[]
   /** The agents of the more chip. 0: no more chip. */
   more: number
 }
@@ -126,7 +126,6 @@ function ChipBar({
  */
 export function RunNowSkeleton() {
   const row = React.useRef<HTMLDivElement>(null)
-  const now = useMinute()
   const [saved, setSaved] = React.useState<RunNowRow | null>(null)
   React.useLayoutEffect(() => {
     const node = row.current
@@ -155,16 +154,7 @@ export function RunNowSkeleton() {
         <>
           {saved.chips.map((chip) => (
             <ChipBar key={chip.name}>
-              <ChipFace
-                name={chip.name}
-                // A row of an older visit holds a label, not a time: it
-                // shows no time until the next settle writes the time.
-                at={
-                  typeof chip.atMs === "number"
-                    ? whenLabel(chip.atMs, now)
-                    : undefined
-                }
-              />
+              <ChipFace name={chip.name} at={chip.at} />
             </ChipBar>
           ))}
           {saved.more > 0 && (
@@ -264,7 +254,7 @@ export function RunNow({
         const at = next.get(agent.id)
         return at === undefined
           ? { name: agent.id }
-          : { name: agent.id, atMs: at }
+          : { name: agent.id, at: whenLabel(at, now) }
       }),
       more: rest,
     }
@@ -284,7 +274,7 @@ export function RunNow({
         ? was
         : new Set(names),
     )
-  }, [fit, agents, next])
+  }, [fit, agents, next, now])
 
   if (agents.length === 0) return null
   const rest = agents.slice(shown)
