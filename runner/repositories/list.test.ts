@@ -2039,8 +2039,6 @@ describe("a git folder that another thread can write", () => {
     })
   })
 
-  // A thread that can write the `.git` file of a worktree can point it to a
-  // git folder of its own, with a config that git then runs.
   // Bug: the rule took the real path of the program of a known tool, past a
   // link in the folder of another thread.
   test("a known tool program through a link in another thread's folder is refused", async () => {
@@ -2076,6 +2074,8 @@ describe("a git folder that another thread can write", () => {
     }
   })
 
+  // A thread that can write the `.git` file of a worktree can point it to a
+  // git folder of its own, with a config that git then runs.
   test("a worktree whose .git file is below another thread is refused", () => {
     const main = repository(tempFolder("runner-trust-main-"))
     const place = tempFolder("runner-trust-place-")
