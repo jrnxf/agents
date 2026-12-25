@@ -89,7 +89,8 @@ const MAX_HOPS = 40
  * null when it can write a path of the git folder, and `file`, the old
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
- * from which the refusal names that file, or null.
+ * from which the refusal names that file, or null. `asks` gives each shell
+ * setting of each config that the check read (`ConfigPaths`).
  */
 type Check = {
   seen: Seen[]
@@ -102,6 +103,7 @@ type Check = {
   settings: Setting[] | null
   file: string | null
   root: string | null
+  asks: (Setting & { value: string })[]
 }
 
 /**
@@ -127,6 +129,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     settings: [],
     file: null,
     root: null,
+    asks: [],
   }
 }
 
@@ -915,6 +918,13 @@ function ownConfig(
   if (legacy === null) return false
   const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return false
+  for (const ask of named.asks) {
+    const has = check.asks.some(
+      (it) =>
+        it.key === ask.key && it.file === ask.file && it.value === ask.value,
+    )
+    if (!has) check.asks.push(ask)
+  }
   if (
     unused &&
     (named.commands || named.hooks.some(climbs) || named.remotes.some(climbs))
@@ -1237,6 +1247,11 @@ export type Owned =
       writer: string | null
       settings: Setting[]
       file?: string
+      /**
+       * Each shell setting of the repository, when each check passes but
+       * these: the thread is refused with its keys and files.
+       */
+      asks?: (Setting & { value: string })[]
     }
 
 /**
@@ -1267,7 +1282,8 @@ export function ownPath(
     folder = up
   }
   if (ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)) {
-    return { own: true }
+    if (check.asks.length === 0) return { own: true }
+    return { own: false, writer: null, settings: [], asks: check.asks }
   }
   return {
     own: false,
