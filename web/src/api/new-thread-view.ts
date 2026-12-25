@@ -1,11 +1,19 @@
 // What the new thread page shows of the agents: the agents that the
 // composer names, the chips that start a run with no text, and the
 // repository of each agent.
+import {
+  type EffortFace,
+  effortShown,
+  modelShown,
+} from "@/components/new-thread/pickers"
+import { AUTO, openingEffort, openingModel } from "@/lib/thread-defaults"
+
 import type {
   ApiAgent,
   ApiAgentEntry,
   ApiRun,
   ApiSchedule,
+  Effort,
 } from "@platform/http/api-types"
 
 export type StartAgent = Extract<ApiAgent, { kind: "agent" }>
@@ -64,6 +72,89 @@ export function repositoryMode(agent: StartAgent): RepositoryMode {
   if (agent.workspace === null) return { kind: "none" }
   if (agent.workspace.repository === null) return { kind: "pick" }
   return { kind: "fixed", name: agent.workspace.repository }
+}
+
+/**
+ * What the repository picker of the foot shows: a label for no repository
+ * or a fixed one, else a menu with its pick or none.
+ */
+export type RepositoryFace =
+  | { kind: "none" }
+  | { kind: "fixed"; name: string }
+  | { kind: "pick"; name: string | null }
+
+/**
+ * The faces of the foot of the composer at rest: what each picker shows.
+ * The skeleton of the page draws them, so the swap moves nothing.
+ */
+export type FootFaces = {
+  agent: string
+  repository: RepositoryFace
+  /** The text of the model picker. */
+  model: string
+  effort: EffortFace | null
+}
+
+/**
+ * The faces of the foot that the composer opens on for this agent, with
+ * the defaults of Settings and the repository that it opens on.
+ */
+export function footFaces(
+  agent: StartAgent,
+  wanted: { model: string | undefined; effort: Effort | undefined },
+  repository: string | null,
+): FootFaces {
+  const mode = repositoryMode(agent)
+  const model = openingModel(agent, wanted.model)
+  return {
+    agent: agent.id,
+    repository:
+      mode.kind === "pick" ? { kind: "pick", name: repository } : mode,
+    model: modelShown(model, null),
+    effort: effortShown(
+      agent.efforts,
+      openingEffort(agent, wanted.effort),
+      model === AUTO,
+      null,
+    ),
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null
+
+function isRepositoryFace(value: unknown): value is RepositoryFace {
+  if (!isRecord(value)) return false
+  if (value.kind === "none") return true
+  if (value.kind === "fixed") return typeof value.name === "string"
+  if (value.kind === "pick") {
+    return value.name === null || typeof value.name === "string"
+  }
+  return false
+}
+
+const isEffortFace = (value: unknown): value is EffortFace =>
+  isRecord(value) &&
+  typeof value.fixed === "boolean" &&
+  typeof value.label === "string"
+
+/**
+ * The faces that the browser kept, or null when the value is not one: an
+ * older shape, or an edit by hand. The skeleton then draws plain bars.
+ */
+export function readFootFaces(value: unknown): FootFaces | null {
+  if (!isRecord(value)) return null
+  const { agent, repository, model, effort } = value
+  if (typeof agent !== "string" || agent === "") return null
+  if (typeof model !== "string" || !isRepositoryFace(repository)) return null
+  if (effort !== null && !isEffortFace(effort)) return null
+  return {
+    agent,
+    repository,
+    model,
+    effort:
+      effort === null ? null : { fixed: effort.fixed, label: effort.label },
+  }
 }
 
 /** The next run of each scheduled agent, the soonest slot of its schedules. */

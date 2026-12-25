@@ -216,7 +216,7 @@ function NewThreadBody({
       />
     )
   }
-  if (waiting) return <NewThreadSkeleton agent={opening?.id} />
+  if (waiting) return <NewThreadSkeleton agent={opening} />
   return <NewThreadScreen agent={agent} />
 }
 

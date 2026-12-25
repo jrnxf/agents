@@ -8,6 +8,8 @@ import * as React from "react"
 
 import { sizeLabel } from "@/api/attachments"
 import {
+  type FootFaces,
+  footFaces,
   openingAgent,
   repositoryMode,
   type StartAgent,
@@ -79,6 +81,29 @@ function useRestingBox(
     observer.observe(root)
     return () => observer.disconnect()
   }, [field, resting])
+}
+
+/**
+ * Where the browser keeps the faces of the foot at rest from the last
+ * visit: what each picker showed. The skeleton draws them before the agents
+ * come, so the pickers do not move when the composer replaces it.
+ */
+export const COMPOSER_FOOT = "new-thread-composer-foot"
+
+/**
+ * Remembers the faces of the foot while the composer is at rest. Only faces
+ * that differ from the ones this tab last wrote or read are written.
+ */
+function useRestingFaces(faces: FootFaces | null, resting: boolean) {
+  const written = React.useRef<string>(undefined)
+  const text = faces === null ? null : JSON.stringify(faces)
+  React.useEffect(() => {
+    if (!resting || text === null) return
+    written.current ??= JSON.stringify(recall(COMPOSER_FOOT))
+    if (written.current === text) return
+    written.current = text
+    remember(COMPOSER_FOOT, JSON.parse(text))
+  }, [resting, text])
 }
 
 /**
@@ -216,16 +241,19 @@ export function NewThreadComposer({
   const listLate =
     pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
   const listPending = pickMode && repositoryPick.pending
-  useRestingBox(
-    field,
+  const resting =
     picked === null &&
-      choice === null &&
-      !repoPicked &&
-      !listPending &&
-      text === "" &&
-      files.uploads.length === 0 &&
-      refusal === null &&
-      !start.isError,
+    choice === null &&
+    !repoPicked &&
+    !listPending &&
+    text === "" &&
+    files.uploads.length === 0 &&
+    refusal === null &&
+    !start.isError
+  useRestingBox(field, resting)
+  useRestingFaces(
+    agent === undefined ? null : footFaces(agent, wanted, repository),
+    resting,
   )
   useHeldBox(field, listLate)
 
