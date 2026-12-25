@@ -148,6 +148,7 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 - The hub keeps the line of each runner in a map by runner id. A new line of the same runner closes the old one with 4409 (rule 2).
 - The hub reads frames of one line in order, one at a time. Each frame that changes the store is one transaction.
 - Under backpressure (`send` gives -1), the hub sends no more `command` frames until `drain`. `entries` frames need no such rule: the runner sends a batch only after a `want` or an `ack` (protocol section 5.7).
+- The runner keeps at most 24 frames that the hub may not have read yet, under the 32 of the 1013 close. It sends a `ping` after each 8 frames. The hub reads in order and answers each `ping` with a `pong`, so a `pong` counts each frame before its `ping` as read. Live frames, receipts and pings go before the frames of the copy. A new line sends a `state` only when it differs from the last one that the hub read on this pairing, or after a `want` from 0.
 
 The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 
