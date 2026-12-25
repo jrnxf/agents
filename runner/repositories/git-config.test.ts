@@ -353,6 +353,12 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   // A nested home path in quotes is unsafe.
   const deep = String.raw`sh -c "sh -c \"sh -c \\\"~'/x'\\\"\""`
   expect(programs("core.editor", deep).unsafe).toBe(true)
+  // A nested command in quotes keeps the thread path.
+  const quoted = "sh -c '\"/srv/w/a\\'\"\n\"'b/x\"'"
+  expect(programs("core.editor", quoted).programs).toContain("/srv/w/ab/x")
+  // A nested command keeps a later path.
+  const later = "sh -c 'true #\\'\"\n\"'/srv/w/x'"
+  expect(programs("core.editor", later).programs).toContain("/srv/w/x")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")

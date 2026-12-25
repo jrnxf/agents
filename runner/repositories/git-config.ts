@@ -116,11 +116,12 @@ const MAX_DEPTH = 8
  * newline and each of ``;&|()<>` ``, with the quotes and the backslashes
  * removed.
  */
-function wordsOf(command: string): string[] {
+function wordsOf(command: string, comments = false): string[] {
   const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
+  let quoted = false
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
     if (quote !== null) {
@@ -137,6 +138,9 @@ function wordsOf(command: string): string[] {
       } else word += char
     } else if (char === '"' || char === "'") {
       quote = char
+      quoted = true
+    } else if (comments && char === "#" && word === "" && !quoted) {
+      while (at + 1 < text.length && text[at + 1] !== "\n") at += 1
     } else if (char === "\\" && text[at + 1] === "\n") {
       at += 1
     } else if (char === "\\" && at + 1 < text.length) {
@@ -145,6 +149,7 @@ function wordsOf(command: string): string[] {
     } else if (/[ \t\n;&|()<>`]/.test(char)) {
       if (word !== "") words.push(word)
       word = ""
+      quoted = false
     } else {
       word += char
     }
@@ -192,7 +197,8 @@ function addPrograms(
     if (/^~[^/]/.test(word)) return false
     if (split) {
       if (depth >= MAX_DEPTH) return false
-      if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
+      const parts = new Set([...wordsOf(word), ...wordsOf(word, true)])
+      if (!addPrograms([...parts], home, programs, depth + 1)) return false
     }
     // The shell expands a glob or a brace to paths that the rule does not
     // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
