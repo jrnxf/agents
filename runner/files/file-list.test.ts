@@ -273,10 +273,16 @@ describe("the file list", () => {
       writeFileSync(join(folder, "f", `${i}.txt`), "")
     }
 
-    const answer = await find(folder)
+    // The test removes its 25,001 files itself, in its own 30s. An afterEach
+    // hook gets only 5s, and a busy disk can take longer than that.
+    try {
+      const answer = await find(folder)
 
-    expect(answer.truncated).toBe(true)
-    expect(answer.files).toHaveLength(50)
+      expect(answer.truncated).toBe(true)
+      expect(answer.files).toHaveLength(50)
+    } finally {
+      rmSync(folder, { recursive: true, force: true })
+    }
   }, 30_000)
 
   test("gives the best 50 matches, with runner/queue/types.ts first for qtyp", async () => {
