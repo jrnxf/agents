@@ -32,6 +32,7 @@ import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
 import {
+  GitError,
   HOOK_LIST,
   hookNames,
   TOO_MANY_HOOKS,
@@ -247,6 +248,9 @@ function ok(run: { code: number; out: string }, what: string): string {
 /** The keys of a filter driver that turn it off. */
 const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
 
+const DRIVER_NOT_UTF8 =
+  "A filter driver name in the git config of this folder is not UTF-8."
+
 /** A config key of a filter driver, with the name of the driver and the key. */
 const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
 
@@ -259,6 +263,9 @@ const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
  * LFS file whose stat changed can then show as changed. The keys are in the
  * environment, not in `-c`, as git splits `-c` at the first `=`, and the
  * name of a driver can hold one.
+ *
+ * A driver name that is not UTF-8 throws a `GitError`, as no key can turn
+ * that driver off exactly.
  *
  * `drivers` holds each driver whose last `clean` or `process` value is a
  * command: an owner commit refuses a path that one of them filters (owner
@@ -302,6 +309,9 @@ export async function noFilters(
     if (match === null) continue
     // The name can be empty: `[filter ""]`, which `filter=` names.
     const [, name = "", kind] = match
+    // Each invalid UTF-8 sequence becomes U+FFFD, so the off key would name
+    // another driver.
+    if (name.includes("\uFFFD")) throw new GitError(DRIVER_NOT_UTF8)
     names.add(name)
     if (kind === "clean" || kind === "process") {
       commands.set(key, {
