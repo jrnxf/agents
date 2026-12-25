@@ -143,7 +143,8 @@ export function newChangesMemo(): ChangesMemo {
  * no trace2 file. A call that reads files of the work tree takes
  * `noFilters` too, as `config`. A call that prints paths takes `bytes`:
  * its output is then one char for each byte (latin1), so a name that is not
- * UTF-8 keeps its bytes.
+ * UTF-8 keeps its bytes. The hooks to turn off come from `hookList`, once
+ * for each `signal` and repository.
  */
 async function git(
   cwd: string,
@@ -168,15 +169,58 @@ async function git(
     ...NO_TRACE,
     ...config,
   }
-  // The output goes to `names` as it comes, so the runner never holds it.
-  const names = hookNames()
-  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env, names)
-  // 1: no hook key.
-  if (listed.code !== 0 && listed.code !== 1) {
-    throw new Error(`git config ended with code ${listed.code}.`)
-  }
-  const off = hooksOff(names.end(), env)
+  const off = hooksOff(await hookList(cwd, signal, env), env)
   return gitOnce(cwd, args, signal, input, { ...env, ...off }, undefined, bytes)
+}
+
+/**
+ * The hook lists of each `signal`: one read, one owner commit check or one
+ * ignore check. Each key is a repository, as `git()` names it.
+ */
+const hookLists = new WeakMap<
+  AbortSignal,
+  Map<string, Promise<ReadonlySet<string>>>
+>()
+
+/**
+ * The hook names of `HOOK_LIST` in `cwd`, listed once for each `signal`
+ * and repository, not once for each call: the list was 7 of the 14 git
+ * spawns of a read, and each spawn costs the runner about 12-16ms of CPU.
+ * The filter and pathspec keys of `env` name no hook, so they share the
+ * list.
+ *
+ * The limit: an agent that adds a hook of the config during a read can run
+ * it in a later call of that read, within its time limit, where it had
+ * about 2ms before (see `hooksOff` in git.ts). No call of a read writes the
+ * index or a ref (git 2.54), so no call of a read fires a hook event.
+ */
+function hookList(
+  cwd: string,
+  signal: AbortSignal,
+  env: Record<string, string | undefined>,
+): Promise<ReadonlySet<string>> {
+  let lists = hookLists.get(signal)
+  if (lists === undefined) {
+    lists = new Map()
+    hookLists.set(signal, lists)
+  }
+  const key = [cwd, env.GIT_DIR ?? "", env.GIT_WORK_TREE ?? ""].join("\0")
+  let listed = lists.get(key)
+  if (listed === undefined) {
+    // The output goes to `names` as it comes, so the runner never holds it.
+    const names = hookNames()
+    listed = gitOnce(cwd, HOOK_LIST, signal, undefined, env, names).then(
+      (run) => {
+        // 1: no hook key.
+        if (run.code !== 0 && run.code !== 1) {
+          throw new Error(`git config ended with code ${run.code}.`)
+        }
+        return names.end()
+      },
+    )
+    lists.set(key, listed)
+  }
+  return listed
 }
 
 /**
