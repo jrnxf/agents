@@ -604,6 +604,40 @@ describe("readChanges", () => {
     },
   )
 
+  // Review of PR 850: the strict decoder dropped a leading byte order
+  // mark, so the third diff asked for `a` in place of the BOM name.
+  test.skipIf(!acceptsBytes || process.getuid?.() === 0)(
+    "a name with a byte order mark keeps its own row beside a blocked name",
+    async () => {
+      const folder = repository()
+      const name = (text: string) =>
+        Buffer.concat([Buffer.from(folder), Buffer.from(`/${text}`, "latin1")])
+      const bom = "\xef\xbb\xbfa"
+      const blocked = "\xfe\xfe\xfea"
+      for (const text of ["a", bom, blocked]) writeFileSync(name(text), "one\n")
+      git(folder, "add", "-A")
+      git(folder, "commit", "-q", "-m", "three names")
+      for (const text of ["a", bom, blocked]) {
+        writeFileSync(name(text), "one\ntwo\n")
+      }
+      chmodSync(name(blocked), 0o000)
+
+      const changes = await readChanges(folder)
+
+      expect(changes?.uncommitted.files).toEqual([
+        { path: "a", added: 1, removed: 0 },
+        { path: "\ufeffa", added: 1, removed: 0 },
+        {
+          path: String.raw`"\376\376\376a"`,
+          added: 0,
+          removed: 0,
+          uncounted: true,
+          unreadable: true,
+        },
+      ])
+    },
+  )
+
   test("a file replacing a submodule with no local blob leaves other counts intact", async () => {
     const folder = repository()
     // A gitlink names a commit in another repository, not a local blob.

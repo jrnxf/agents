@@ -499,7 +499,7 @@ function aheadOf(top: string, since: string | null, signal: AbortSignal) {
 }
 
 /** Throws on bytes that are not UTF-8. */
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true })
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 /** The escapes of `quote_c_style` in git (quote.c), by byte. */
 const C_ESCAPES: Record<number, string> = {
@@ -1076,31 +1076,47 @@ async function readDiff(
       )
     const skipped = new Set(blocked.map((file) => file.path))
     const texts: string[] = []
+    const waiting: DiffFile[] = []
     const parts = raw.split("\0")
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const path = parts[i + 1] ?? ""
       if (path === "" || files.has(path) || skipped.has(path)) continue
       if (!near(path)) continue
-      const text = utf8Of(path)
-      if (text !== null) {
-        texts.push(`:(literal,top)${text}`)
-        continue
-      }
-      // Bun cannot pass this name to git: no counts, but its marks.
       const status = (parts[i] ?? "").split(" ").at(-1)
-      files.set(path, {
+      const row: DiffFile = {
         path,
         added: 0,
         removed: 0,
         uncounted: true,
         ...(status === "A" ? { new: true as const } : {}),
         ...(status === "D" ? { deleted: true as const } : {}),
-      })
+      }
+      const text = utf8Of(path)
+      // Bun cannot pass this name to git: no counts, but its marks.
+      if (text === null) files.set(path, row)
+      else {
+        texts.push(`:(literal,top)${text}`)
+        waiting.push(row)
+      }
     }
     // A valid name gets its counts and marks, and a file whose only change
-    // is its time drops, as in the first diff.
-    if (texts.length > 0) {
-      const third = await run(["--numstat", rev, "--", ...texts])
+    // is its time drops, as in the first diff. Git tries each name against
+    // each pathspec, so the time grows with the square of the names. Past
+    // `cap` names, or past the room that an exec gives, each one keeps its
+    // row with no counts.
+    const cap = 1000
+    let third: Awaited<ReturnType<typeof run>> | null = null
+    if (texts.length > 0 && texts.length <= cap) {
+      try {
+        third = await run(["--numstat", rev, "--", ...texts])
+      } catch (error) {
+        const cause = error instanceof Error ? error.cause : undefined
+        const code = cause instanceof Error && "code" in cause && cause.code
+        if (code !== "E2BIG") throw error
+      }
+    }
+    if (third === null) for (const row of waiting) files.set(row.path, row)
+    else {
       for (const [path, file] of parseDiff(ok(third, "diff"))) {
         files.set(path, file)
       }

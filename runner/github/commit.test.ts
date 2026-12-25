@@ -331,6 +331,30 @@ describe("the owner commit", () => {
     expect(committed(folder)).toEqual(["[id].tsx"])
   })
 
+  // Review of PR 850: the changes list quotes a name that starts with `"`,
+  // and `update-index` took the quoted text as the name.
+  test("a file named with a leading quote commits by its wire path", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, '"lead'), "lead\n")
+
+    expect(await commit(folder, [String.raw`"\"lead"`])).toBeNull()
+    expect(committed(folder)).toEqual([String.raw`"\"lead"`])
+
+    // check-attr sees the name, so its filter refuses it as for `x.bin`.
+    git(folder, "config", "filter.x.clean", "cat")
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    writeFileSync(join(folder, '"x.bin'), "secret\n")
+    const before = head(folder)
+    expect(await commit(folder, [String.raw`"\"x.bin"`])).toEqual({
+      code: "clean_filter",
+      message: String.raw`"\"x.bin" uses a git filter. Commit it from a terminal.`,
+    })
+    expect(head(folder)).toBe(before)
+  })
+
   test("an owner commit on the base branch or a detached HEAD commits", async () => {
     const folder = repository()
     git(folder, "switch", "-q", "main")
