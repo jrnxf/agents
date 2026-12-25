@@ -769,6 +769,37 @@ function fitting(settings: readonly Setting[]): Setting[] {
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.kind === "commands") {
+    // The text names each key and its file, never the command.
+    const shown = fitting(trust.settings)
+    const left = trust.settings.length - shown.length
+    const keys = keysOf(shown)
+    const one = keys.length + left === 1
+    const what =
+      shown.length === 0
+        ? `${left} git ${one ? "setting" : "settings"}`
+        : `The git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
+    const runs = one ? "runs a shell command" : "run shell commands"
+    const remove =
+      shown.length === 0
+        ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
+        : listed([
+            ...lineParts(shown),
+            ...(left === 0
+              ? []
+              : [
+                  `the lines of ${left} more ${left === 1 ? "setting" : "settings"}`,
+                ]),
+          ])
+    const more =
+      left === 0
+        ? ""
+        : " Run git config --show-origin --list to see each line with its file."
+    return {
+      code: REFUSAL.gitCommandUnapproved,
+      message: `${what} of this repository ${runs} that the runner does not read. Remove ${remove}.${more}`,
+    }
+  }
   const { settings, file } = trust
   const writer = quoted(trust.writer)
   const shown = fitting(settings)

@@ -56,7 +56,8 @@ export class FolderTooWide extends Error {
  * folder of its repository (with the real folder of that thread as
  * `writer`, each config key that names a path it can write, with its file,
  * as `settings`, or none, and the old remote file that names it as `file`),
- * or it is not a folder on the Mac.
+ * a mark covers it but its repository has a shell setting (with each one,
+ * its key, file and text, as `settings`), or it is not a folder on the Mac.
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
@@ -67,6 +68,11 @@ export type Trust =
       writer: string
       settings: Setting[]
       file?: string
+    }
+  | {
+      kind: "commands"
+      folder: string
+      settings: (Setting & { value: string })[]
     }
   | { kind: "missing" }
 
@@ -194,6 +200,9 @@ export function makeRepositories(
         settings: Setting[]
         file?: string
       } | null = null
+      // A mark that trusts the folder wins, then a thread that can write
+      // its git folder, then a shell setting of its repository.
+      let asks: (Setting & { value: string })[] | null = null
       for (const row of store.repositories()) {
         if (row.trustedAt === null) continue
         const owned = ownPath(real, row.folder, writer)
@@ -205,10 +214,12 @@ export function makeRepositories(
             ...(owned.file === undefined ? {} : { file: owned.file }),
           }
         }
+        if (asks === null && owned.asks !== undefined) asks = owned.asks
       }
-      return exposed === null
+      if (exposed !== null) return { kind: "exposed", folder: real, ...exposed }
+      return asks === null
         ? { kind: "untrusted" }
-        : { kind: "exposed", folder: real, ...exposed }
+        : { kind: "commands", folder: real, settings: asks }
     },
 
     // The row comes first, and the read of git after it only updates it:

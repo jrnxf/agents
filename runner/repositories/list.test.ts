@@ -96,6 +96,12 @@ function local(folder: string, key: string | null) {
 }
 
 /**
+ * The kind of a folder whose path checks all pass: trusted, or a shell
+ * setting of its repository, which refuses the thread with its own kind.
+ */
+const passed = expect.stringMatching(/^(trusted|commands)$/)
+
+/**
  * A new folder strictly below the home folder, at its real path. The first
  * start marks only such a folder. The rule and this helper both read
  * `homedir()`, which follows `HOME`, so they agree on the home folder.
@@ -891,23 +897,24 @@ describe("the trust mark", () => {
     writeFileSync(join(hooks, "pre-commit"), "")
     const included = join(away, "more.cfg")
     writeFileSync(included, "[x]\n\ty = 1\n")
-    const monitor = join(away, "monitor.sh")
-    writeFileSync(monitor, "")
+    const program = join(away, "git-crypt")
+    writeFileSync(program, "")
     git(folder, "config", "core.hooksPath", hooks)
     git(folder, "config", "include.path", included)
-    git(folder, "config", "core.fsmonitor", monitor)
+    git(folder, "config", "filter.x.clean", `"${program}" clean`)
     writeFileSync(join(folder, ".git", "config.worktree"), "")
-    expect(trusted()).toBe("trusted")
+    // A program in the temp folder is a shell setting.
+    expect(trusted()).toBe("commands")
     opened("the hooks folder of the config", hooks, 0o777)
     opened("a hook of the hooks folder", join(hooks, "pre-commit"), 0o666)
     opened("the folder above the hooks folder", away, 0o777)
     opened("an included file", included, 0o666)
-    opened("the monitor program of the config", monitor, 0o666)
+    opened("the program of a filter of the config", program, 0o666)
     // An included file that is not there yet, in a folder that each user
     // can write: another user can make it.
     const open = tempFolder("runner-trust-open-")
     git(folder, "config", "--add", "include.path", join(open, "later.cfg"))
-    expect(trusted()).toBe("trusted")
+    expect(trusted()).toBe("commands")
     opened("the folder of a missing included file", open, 0o777)
     opened(
       "the worktree config",
@@ -987,7 +994,7 @@ describe("the trust mark", () => {
     ) => {
       expect({ name, kind: h.core.repositories.trusted(folder).kind }).toEqual({
         name,
-        kind: "trusted",
+        kind: passed,
       })
       const before = statSync(path).mode & 0o7777
       chmodSync(path, mode)
@@ -1008,9 +1015,9 @@ describe("the trust mark", () => {
     await trust(h, sub)
     const hook = join(outer, ".git", "hooks", "pre-commit")
     writeFileSync(hook, "")
-    const outerMonitor = join(away, "outer-monitor.sh")
-    writeFileSync(outerMonitor, "")
-    git(outer, "config", "core.fsmonitor", outerMonitor)
+    const outerProgram = join(away, "git-crypt")
+    writeFileSync(outerProgram, "")
+    git(outer, "config", "filter.x.clean", `"${outerProgram}" clean`)
     opened(
       sub,
       "the config above the mark",
@@ -1018,7 +1025,7 @@ describe("the trust mark", () => {
       0o666,
     )
     opened(sub, "a hook above the mark", hook, 0o777)
-    opened(sub, "the monitor of the config above the mark", outerMonitor, 0o666)
+    opened(sub, "the program of the config above the mark", outerProgram, 0o666)
 
     // A script that a command runs, past the first word. A word that names a
     // device runs nothing.
@@ -1076,7 +1083,7 @@ describe("the trust mark", () => {
       path: string,
       mode: number,
     ) => {
-      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: passed })
       const before = statSync(path).mode & 0o7777
       chmodSync(path, mode)
       expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
@@ -1127,9 +1134,127 @@ describe("the trust mark", () => {
       0o666,
     )
 
-    // A path that the shell makes is not trusted at all.
+    // Each other command is a shell setting.
     git(folder, "config", "core.pager", "$HOME/bin/pager.sh")
-    expect(kind(folder)).toBe("untrusted")
+    expect(kind(folder)).toBe("commands")
+  })
+
+  // Bug: the rule took the program of a known tool in the repository itself.
+  // A test cannot make a folder of the owner outside the home and temp
+  // folders, so the check of that folder is mocked to pass.
+  test("a known tool program inside the repository is a shell setting", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const repo = tempFolder("runner-trust-tool-")
+    const sub = join(repo, "sub")
+    mkdirSync(sub)
+    await trust(h, sub)
+    git(repo, "init", "-q")
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) =>
+        path.startsWith("/") ? realpathSync(path) : null,
+    }))
+    try {
+      const away = join(tempFolder("runner-trust-away-"), "git-crypt")
+      writeFileSync(away, "", { mode: 0o755 })
+      for (const [program, target] of [
+        [join(repo, ".git", "git-crypt"), null],
+        [join(repo, "tools", "git-crypt"), null],
+        [join(repo, "link", "git-crypt"), away],
+      ] as const) {
+        mkdirSync(dirname(program), { recursive: true })
+        if (target === null) writeFileSync(program, "", { mode: 0o755 })
+        else symlinkSync(target, program)
+        git(repo, "config", "filter.git-crypt.clean", `"${program}" clean`)
+        const kind = h.core.repositories.trusted(sub).kind
+        expect({ program, kind }).toEqual({ program, kind: "commands" })
+      }
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
+  // Bug: the rule took the program of a known tool in another work tree of
+  // the repository or in the work tree of the superproject.
+  test("a known tool program in another work tree or the superproject is a shell setting", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(
+        spawnSync("git", [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "-c",
+          "protocol.file.allow=always",
+          "-C",
+          cwd,
+          ...args,
+        ]).status,
+      ).toBe(0)
+    const source = tempFolder("runner-trust-tool-source-")
+    git(source, "init", "-q")
+    git(source, "commit", "-q", "--allow-empty", "-m", "first")
+    const outer = tempFolder("runner-trust-tool-outer-")
+    git(outer, "init", "-q")
+    git(outer, "submodule", "add", "-q", source, "sub")
+    const docs = join(outer, "docs")
+    mkdirSync(docs)
+    const main = tempFolder("runner-trust-tool-main-")
+    git(main, "init", "-q")
+    git(main, "commit", "-q", "--allow-empty", "-m", "first")
+    const place = tempFolder("runner-trust-tool-place-")
+    const worktree = join(place, "wt")
+    git(main, "worktree", "add", "-q", worktree)
+    const split = join(tempFolder("runner-trust-tool-split-"), "main")
+    git(dirname(split), "init", "-q", `--separate-git-dir=${split}.git`, split)
+    git(split, "commit", "-q", "--allow-empty", "-m", "first")
+    git(split, "worktree", "add", "-q", join(place, "split"))
+    git(join(outer, "sub"), "worktree", "add", "-q", join(place, "sub"))
+    const away = tempFolder("runner-trust-tool-away-")
+    const work = join(away, "main")
+    mkdirSync(join(away, "else"))
+    git(away, "init", "-q", `--separate-git-dir=${away}/else/.git`, work)
+    git(work, "commit", "-q", "--allow-empty", "-m", "first")
+    git(work, "worktree", "add", "-q", join(place, "away"))
+    const moved = tempFolder("runner-trust-tool-moved-")
+    git(moved, "init", "-q")
+    git(moved, "commit", "-q", "--allow-empty", "-m", "first")
+    git(moved, "worktree", "add", "-q", join(place, "moved"))
+    const there = tempFolder("runner-trust-tool-there-")
+    git(moved, "config", "core.worktree", there)
+    const other = join(tempFolder("runner-trust-tool-other-"), "other")
+    git(main, "worktree", "add", "-q", other)
+    await trust(h, docs)
+    await trust(h, place)
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+    }))
+    try {
+      for (const [folder, config, top] of [
+        [docs, join(outer, "sub"), outer],
+        [worktree, main, main],
+        [join(place, "split"), split, split],
+        [join(place, "sub"), join(outer, "sub"), outer],
+        [join(place, "away"), work, work],
+        [join(place, "moved"), moved, there],
+        [worktree, main, other],
+      ] as const) {
+        const program = join(top, "tools", "git-crypt")
+        mkdirSync(dirname(program), { recursive: true })
+        writeFileSync(program, "", { mode: 0o755 })
+        git(config, "config", "filter.git-crypt.clean", `"${program}" clean`)
+        const kind = h.core.repositories.trusted(folder).kind
+        expect({ folder, kind }).toEqual({ folder, kind: "commands" })
+      }
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
   })
 
   // Bug guard: a FIFO at an include path blocks `git config`, so the check
@@ -1169,7 +1294,7 @@ describe("the trust mark", () => {
       path: string,
       mode: number,
     ) => {
-      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: passed })
       const before = statSync(path).mode & 0o7777
       chmodSync(path, mode)
       expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
@@ -1273,7 +1398,7 @@ describe("the trust mark", () => {
       path: string,
       mode: number,
     ) => {
-      expect({ name, kind: kind(folder) }).toEqual({ name, kind: "trusted" })
+      expect({ name, kind: kind(folder) }).toEqual({ name, kind: passed })
       const before = statSync(path).mode & 0o7777
       chmodSync(path, mode)
       expect({ name, kind: kind(folder) }).toEqual({ name, kind: "untrusted" })
@@ -1338,9 +1463,11 @@ describe("the trust mark", () => {
     opened(top, "a hooks folder that a submodule config names", shared, 0o777)
     git(top, "config", "-f", oldConfig, "--unset", "core.hooksPath")
     const libConfig = join(modules, "lib", "config")
-    git(top, "config", "-f", libConfig, "core.fsmonitor", monitor)
-    opened(top, "a monitor that a submodule config names", monitor, 0o777)
-    git(top, "config", "-f", libConfig, "--unset", "core.fsmonitor")
+    const program = join(shared, "git-crypt")
+    writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 })
+    git(top, "config", "-f", libConfig, "filter.x.clean", `"${program}" clean`)
+    opened(top, "a program that a submodule config names", program, 0o777)
+    git(top, "config", "-f", libConfig, "--unset", "filter.x.clean")
     // A config that no work tree uses may hold no command at all.
     git(top, "config", "-f", oldConfig, "core.fsmonitor", monitor)
     expect(kind(top)).toBe("untrusted")
@@ -1538,7 +1665,8 @@ describe("the trust mark", () => {
       "a program",
       (work, temp) => {
         run(work, "init", "-q")
-        run(work, "config", "core.fsmonitor", `sh ${join(temp, "monitor.sh")}`)
+        const program = join(temp, "git-crypt")
+        run(work, "config", "filter.x.clean", `"${program}" clean`)
         return work
       },
     ],
@@ -1554,7 +1682,7 @@ describe("the trust mark", () => {
       // A mark from before the rule. The folder is trusted while the temp
       // folder is elsewhere.
       store.putRepository({ folder, repository: null, trust: true })
-      expect(repositories.trusted(folder).kind).toBe("trusted")
+      expect(repositories.trusted(folder).kind).toEqual(passed)
       const before = process.env.TMPDIR
       process.env.TMPDIR = temp
       try {
@@ -1928,6 +2056,41 @@ describe("a git folder that another thread can write", () => {
     })
   })
 
+  // Bug: the rule took the real path of the program of a known tool, past a
+  // link in the folder of another thread.
+  test("a known tool program through a link in another thread's folder is refused", async () => {
+    const folder = repository(tempFolder("runner-trust-tool-"))
+    const other = tempFolder("runner-trust-other-")
+    const target = join(tempFolder("runner-trust-away-"), "git-crypt")
+    writeFileSync(target, "", { mode: 0o755 })
+    const program = join(other, "git-crypt")
+    symlinkSync(target, program)
+    git(folder, "config", "filter.git-crypt.clean", `"${program}" clean`)
+    const { store, repositories } = marked(folder)
+    addThread(store, other)
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) =>
+        path.startsWith("/") ? realpathSync(path) : null,
+    }))
+    try {
+      expect(repositories.trusted(folder)).toEqual({
+        kind: "exposed",
+        folder,
+        writer: other,
+        settings: [
+          {
+            key: "filter.git-crypt.clean",
+            file: join(folder, ".git", "config"),
+          },
+        ],
+      })
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
   // A thread that can write the `.git` file of a worktree can point it to a
   // git folder of its own, with a config that git then runs.
   test("a worktree whose .git file is below another thread is refused", () => {
@@ -2053,6 +2216,47 @@ describe("a git folder that another thread can write", () => {
       },
     })
     expect(h.core.log(inBare.thread)).toBeNull()
+  })
+
+  // Bug: a repository config command that is not one of the known tool
+  // shapes let the thread start. The refusal names each key with its file,
+  // so the owner finds the lines, and never the command.
+  test("a shell setting is refused with its key and file", async () => {
+    const h = harness()
+    const folder = repository(tempFolder("runner-trust-shell-"))
+    const config = join(folder, ".git", "config")
+    const included = join(folder, ".git", "extra.inc")
+    writeFileSync(included, "[core]\n\tpager = less -R\n")
+    git(folder, "config", "alias.st", "status")
+    git(folder, "config", "core.editor", "vim")
+    git(folder, "config", "include.path", "extra.inc")
+    git(folder, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+    // The mark takes the folder: the thread is refused, not the mark.
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitCommandUnapproved,
+        message: `The git settings core.editor, alias.st and core.pager of this repository run shell commands that the runner does not read. Remove each core.editor and alias.st line from ${config} and each core.pager line from ${included}.`,
+      },
+    })
+    expect(h.core.log(inFolder.thread)).toBeNull()
+    unsetAll([config, "alias.st"], [included, "core.pager"])
+    const next = create(h.core, folder)
+    expect(await h.core.command(next)).toEqual({
+      command: next.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitCommandUnapproved,
+        message: `The git setting core.editor of this repository runs a shell command that the runner does not read. Remove each core.editor line from ${config}.`,
+      },
+    })
+    unsetAll([config, "core.editor"])
+    const again = create(h.core, folder)
+    expect((await h.core.command(again)).state).toBe("accepted")
   })
 
   // The refusal names the key as git spells it: the section and the name in
@@ -2193,7 +2397,10 @@ describe("a git folder that another thread can write", () => {
     })
     unsetAll([included, "core.sshcommand"])
     const again = create(h.core, folder)
-    expect((await h.core.command(again)).state).toBe("accepted")
+    expect(await h.core.command(again)).toMatchObject({
+      state: "refused",
+      reason: { code: REFUSAL.gitCommandUnapproved },
+    })
   })
 
   // Bug: the text named each line of a file that the other thread can
@@ -2367,12 +2574,18 @@ describe("a git folder that another thread can write", () => {
     ["include.path", (writable) => ["include.path", join(writable, "x.inc")]],
     [
       "a program",
-      (writable) => ["core.fsmonitor", join(writable, "monitor.sh")],
+      (writable) => [
+        "filter.x.clean",
+        `"${join(writable, "git-crypt")}" clean`,
+      ],
     ],
     // Git takes any character but a newline in a quoted subsection.
     [
       "a program under a key with any subsection",
-      (writable) => ["filter.x\u2028y.clean", join(writable, "clean.sh")],
+      (writable) => [
+        "filter.x\u2028y.clean",
+        `"${join(writable, "git-crypt")}" clean`,
+      ],
     ],
     [
       "a hooks path through a link in the folder",
@@ -2437,7 +2650,7 @@ describe("a git folder that another thread can write", () => {
         git(folder, "config", key, value)
         const { store, repositories } = marked(folder)
         addThread(store, folder)
-        expect(repositories.trusted(folder).kind).toBe("trusted")
+        expect(repositories.trusted(folder).kind).toEqual(passed)
 
         addThread(store, writable)
         expect(repositories.trusted(folder)).toEqual({
@@ -2980,14 +3193,14 @@ console.log(${own(many)}, ${own(piped)})`
         "a program path with a `..` after a link",
         (folder, writable, elsewhere) => {
           mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
-          const program = join(elsewhere, "deep", "prog")
+          const program = join(elsewhere, "deep", "git-crypt")
           writeFileSync(program, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
           symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
           symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
-          const monitor = `${join(elsewhere, "l1")}/../prog`
-          git(folder, "config", "core.fsmonitor", monitor)
+          const named = `${join(elsewhere, "l1")}/../git-crypt`
+          git(folder, "config", "filter.x.clean", `"${named}" clean`)
         },
-        "core.fsmonitor",
+        "filter.x.clean",
       ],
       [
         "a remote with a `..` after a link",
@@ -3099,7 +3312,7 @@ console.log(${own(many)}, ${own(piped)})`
     expect(results).toEqual(
       results.map(([label, , , folder, writable], at) => [
         label,
-        "trusted",
+        passed,
         {
           kind: "exposed",
           folder,
