@@ -2588,6 +2588,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
             await halt()
+            // The next start that fails again keeps the time of this stop.
+            if (stateMark?.name !== "failed") {
+              stateMark = { name: "failed", since: store.now() }
+            }
+            try {
+              markStored = store.setStateMark(thread, stateMark)
+            } catch {
+              // The mark is lost, and the check error below still throws.
+            }
           }
           throw error
         } finally {

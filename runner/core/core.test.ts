@@ -3789,6 +3789,37 @@ describe("the summary facts", () => {
     expect(row(h)?.stateSince).toBe(since)
   })
 
+  // Bug: a host that a failed restart check stopped stored no mark, so each
+  // runner start gave a new stateSince, and the hub pushed "Failed" again.
+  test("a failed restart check keeps stateSince across two runner starts", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    await cutTurn(h)
+    // The group of the cut turn cannot be ended.
+    h.processes = {
+      ...fake.table,
+      async end(kept) {
+        throw new Error(`The group ${kept.group} still runs.`)
+      },
+    }
+    let runner = await h.start()
+    await runner.ready
+    await waitFor(() => row(h)?.state === "failed", "the state failed")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    runner = await h.start()
+    await runner.ready
+    await waitFor(() => row(h)?.state === "failed", "the state failed")
+    expect(row(h)?.stateSince).toBe(since)
+  })
+
   // Bug: a thread of an older runner had none of the facts of its log, so
   // its row could not show a failed turn or a limit with no stream.
   test("a thread from before the migration has no facts", async () => {
