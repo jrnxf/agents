@@ -10,6 +10,8 @@ On the phone, the new thread page shows a row "Trust it on the Mac first" under 
 
 So at 195px, on a page whose repository is not trusted, the content moves at the swap from the skeleton. The review of PR 866 saw it.
 
+The chip row of the skeleton is 114px high, and the loaded row is 74px. Both start at 78px, so nothing below the row moves. UI build 2 measured this with `bun run shape` at 195x700.
+
 ## Why
 
 The page jumps at the swap. The spec rule asks for no layout shift.
@@ -25,15 +27,16 @@ Save whether the trust row showed on the last visit, as the other skeletons save
 
 ## Tests
 
-No new test. The repo rule says a browser test does not assert a layout. Open PR 866 adds a shape check for this skeleton. If it lands, extend that check to the trust row.
+No new test. The repo rule says a browser test does not assert a layout. PR 866 added a shape check for this skeleton. Extend that check to the trust row.
 
 ## Dependencies
 
-Open PR 866 adds a shape check for the new thread skeleton.
+None.
 
 <!--
 Sources of each fact:
 - The trust row: read, web/src/routes/protocol-new-thread.tsx:181-182 and :465-473 on origin/main 78884c641.
 - The phone skeleton: read, web/src/routes/protocol-new-thread.tsx:105-170 on origin/main 78884c641. No trust row in it, and none in web/src/app/skeletons.tsx (a search).
 - The move at 195px: seen in the review of PR 866. Not measured here.
+- The chip row heights (114px and 74px, both at top 78px): measured on 2026-12-25 with bun run shape, on main after PR 866, by UI build 2. Not measured here.
 -->
