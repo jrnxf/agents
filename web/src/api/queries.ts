@@ -957,6 +957,18 @@ export function useRepositories(enabled: boolean) {
 }
 
 /**
+ * Every read of the repository list so far failed. A read again resets the
+ * query to pending while it has no data, so this keys on a past error: each
+ * caller keeps the error and its Try again in place, with the focus, while
+ * the read runs, and draws no skeleton.
+ */
+export function repositoriesFailed(
+  list: Pick<ReturnType<typeof useRepositories>, "data" | "errorUpdateCount">,
+): boolean {
+  return list.data === undefined && list.errorUpdateCount > 0
+}
+
+/**
  * The workflows of one repository that may run with secrets on a pull
  * request of the agent (M4 6.15, S12). The service keeps the answer for each
  * head commit, so a read in a minute costs at most two GitHub calls. It
