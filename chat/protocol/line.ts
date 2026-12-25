@@ -316,7 +316,9 @@ export function readFrame<
 /**
  * The codes and the reasons with which the hub closes the line of a
  * runner. RFC 6455 keeps 4000 to 4999 for an application. A restart of the
- * hub closes with 1001, the code of the WebSocket standard.
+ * hub closes with 1001, the code of the WebSocket standard. Either side may
+ * close with 4400: the runner does on a frame of the hub other than `ping`
+ * or `pong` before `welcome`.
  */
 export const LINE_CLOSE = {
   /** A frame fails its schema, or comes before `welcome`. The runner connects again with the backoff. */

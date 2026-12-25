@@ -2369,6 +2369,11 @@ describe("a git folder that another thread can write", () => {
       "a program",
       (writable) => ["core.fsmonitor", join(writable, "monitor.sh")],
     ],
+    // Git takes any character but a newline in a quoted subsection.
+    [
+      "a program under a key with any subsection",
+      (writable) => ["filter.x\u2028y.clean", join(writable, "clean.sh")],
+    ],
     [
       "a hooks path through a link in the folder",
       (writable) => {
@@ -2479,6 +2484,12 @@ describe("a git folder that another thread can write", () => {
         ["remote.origin.pushurl", join(writable, "bare.git")],
       ],
       () => "remote.origin.pushurl",
+    ],
+    // Git takes any character but a newline in a quoted subsection.
+    [
+      "a remote under any subsection",
+      (writable) => [["remote.x\u2028y.url", join(writable, "bare.git")]],
+      () => "remote.x\u2028y.url",
     ],
     [
       "an insteadOf to a file:// folder",
