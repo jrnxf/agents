@@ -300,6 +300,40 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
+// Bug: the parse did not split or unquote a command as the shell does. It
+// dropped a backslash inside double quotes before any character, split at a
+// CR, VT, FF and no-break space, and expanded a quoted or escaped `~`. So
+// the rule checked an owner path, and the shell ran a work-tree file.
+test("a command is split and unquoted as the shell does it", () => {
+  const paths = (key: string, value: string) =>
+    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+  // Inside double quotes the shell drops a backslash only before $ ` " \
+  // and a line end.
+  expect(paths("alias.x", '!"\\/usr/bin/true"').programs).toEqual([
+    "\\/usr/bin/true",
+  ])
+  // The shell splits only at a space, a tab and a line end.
+  for (const blank of ["\r", "\v", "\f", "\u00a0"]) {
+    expect(paths("alias.x", `!x${blank}/usr/bin/true`).programs).toEqual([
+      `x${blank}/usr/bin/true`,
+    ])
+  }
+  // The shell does not expand a quoted or escaped `~`, or a `~` with a quote
+  // or a backslash before its `/`.
+  for (const value of [
+    "!'~/bin/x'",
+    '!"~/bin/x"',
+    "!\\~/bin/x",
+    '!~"/bin/x"',
+    "!~\\/bin/x",
+  ]) {
+    expect({ value, unsafe: paths("alias.x", value).unsafe }).toEqual({
+      value,
+      unsafe: true,
+    })
+  }
+})
+
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)
 // or the hook of `git gc`, nor the path after an option letter
 // (`env -S/srv/x`), so git ran a script that another user could write.
@@ -430,6 +464,8 @@ test.each([
   ["alias.x", "!git log ./x/y", "./x/y"],
   ["alias.x", "!git log 'sh x/y'", "x/y"],
   ["alias.x", "!flock log scripts/x.sh", "scripts/x.sh"],
+  ["alias.x", "!alias git=' ' log=sh\ngit log x/y", "x/y"],
+  ["alias.x", "!PATH=x\ngit log origin/main", "origin/main"],
 ])(
   "%s = %s can run a file of the work tree, so it counts",
   (key, value, path) => {

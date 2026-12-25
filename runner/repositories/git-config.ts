@@ -110,8 +110,9 @@ type Part = { word: string; after: string }
 
 /**
  * The words of a command as the shell splits them (`Part`), with the
- * quotes and the backslashes removed. A leading `!` (a shell command of
- * git) is not part of a word.
+ * quotes removed, and each backslash that the shell removes: inside double
+ * quotes, only one before ``$`"\`` or a line end. A leading `!` (a shell
+ * command of git) is not part of a word.
  */
 function partsOf(command: string): Part[] {
   const text = command.trim().replace(/^!/, "")
@@ -123,7 +124,11 @@ function partsOf(command: string): Part[] {
     const char = text[at] ?? ""
     if (quote !== null) {
       if (char === quote) quote = null
-      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+      else if (
+        char === "\\" &&
+        quote === '"' &&
+        /[$`"\\\n]/.test(text[at + 1] ?? "")
+      ) {
         at += 1
         word += text[at] ?? ""
       } else word += char
@@ -347,12 +352,21 @@ function addCommand(
 ): boolean {
   if (/\\\r?\n/.test(command) || /`/.test(command)) return false
   if (/\$(?![#?])/.test(command)) return false
-  for (const parts of commandsOf(command)) {
-    const free = gitArgs(parts)
+  // The shell does not expand a quoted or escaped `~`, or a `~` with a quote
+  // or a backslash before its `/`: `"~/x"` and `~"/x"` run the work-tree
+  // path `./~/x`.
+  if (/['"\\]~|~['"\\]/.test(command)) return false
+  // A word is free only when each simple command is git: a command before
+  // it can change what `git` runs (`alias git=' ' log=sh`, `PATH=x`).
+  const all = commandsOf(command)
+  const gitOnly = all.every((parts) => parts[0]?.word === "git")
+  for (const parts of all) {
+    const free = gitOnly ? gitArgs(parts) : new Set<number>()
     const words: string[] = []
     for (const [at, { word }] of parts.entries()) {
       // A word that git never runs names no program, and keeps the check of
-      // a `$`, a glob and a `~name`.
+      // a glob, a `~name` and a `$#` or `$?`. Each other `$` is refused
+      // above.
       if (!free.has(at)) words.push(word)
       else if (!addPrograms([word], home, new Set())) return false
     }
