@@ -32,6 +32,7 @@ import {
 } from "@/components/new-thread/pickers"
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
+import { Button } from "@/components/ui/button"
 import { useUploads } from "@/hooks/use-uploads"
 import { recall, remember } from "@/lib/remember"
 import {
@@ -239,19 +240,30 @@ export function NewThreadComposer({
   // The agent, model and repository of the next visit are not the ones
   // picked here by hand, and an error line or a file adds rows. In pick mode
   // the repository sets the shape, so the box waits for it. A list that
-  // failed every read saves its short box: the next skeleton opens on no
-  // repository too. The hold ends at the first failure, so a list that fails
-  // shows the short composer at once. (A query that is off stays pending, so
-  // only pick mode counts.)
+  // failed every read shows its error line, so it saves no box: the next
+  // skeleton keeps the last good one. The hold ends at the first failure, so
+  // a list that fails shows the short composer at once. (A query that is off
+  // stays pending, so only pick mode counts.)
   const pickMode = mode.kind === "pick"
+  // With no list, the picker has nothing to show, so the error line says so.
+  // A read again resets the query to pending while it has no data, so the
+  // line keys on a past error and stays until a list comes.
+  const listFailed =
+    pickMode &&
+    repositoryPick.list.data === undefined &&
+    repositoryPick.list.errorUpdateCount > 0
   const listLate =
-    pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
+    pickMode &&
+    repositoryPick.pending &&
+    repositoryPick.list.failureCount === 0 &&
+    !listFailed
   const listPending = pickMode && repositoryPick.pending
   const resting =
     picked === null &&
     choice === null &&
     !repoPicked &&
     !listPending &&
+    !listFailed &&
     text === "" &&
     files.uploads.length === 0 &&
     refusal === null &&
@@ -328,6 +340,9 @@ export function NewThreadComposer({
   function submit() {
     if (pending) return
     if (mode.kind === "pick" && repository === null) {
+      // The error line already says that no list came, and the menu would
+      // only say it again.
+      if (listFailed) return
       // No repository yet: ask for one, and a pick sends.
       setAsked("Pick a repository to start the thread")
       setRepoOpen(true)
@@ -475,7 +490,25 @@ export function NewThreadComposer({
           />
         </>
       }
-      error={refusal ?? start.error?.message}
+      error={
+        refusal ??
+        start.error?.message ??
+        (listFailed ? (
+          <>
+            Couldn’t read the repositories.
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="ml-auto"
+              disabled={repositoryPick.list.isFetching}
+              onClick={() => void repositoryPick.list.refetch()}
+            >
+              <span className="text-foreground">Try again</span>
+            </Button>
+          </>
+        ) : undefined)
+      }
     />
   )
 }
