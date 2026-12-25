@@ -502,6 +502,7 @@ export function NewThreadComposer({
               size="xs"
               className="ml-auto"
               disabled={repositoryPick.list.isFetching}
+              focusableWhenDisabled
               onClick={() => void repositoryPick.list.refetch()}
             >
               <span className="text-foreground">Try again</span>

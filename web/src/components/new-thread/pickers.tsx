@@ -275,6 +275,7 @@ export function RepositoryPicker({
               event.key !== "Enter" ||
               asked === null ||
               highlighted.current !== null ||
+              event.currentTarget.value !== "" ||
               picked === null
             ) {
               return
