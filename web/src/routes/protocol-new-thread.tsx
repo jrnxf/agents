@@ -363,8 +363,10 @@ export function ProtocolNewThreadPage({
   })
   const providers = providersQuery.data ?? []
   // The loader does not wait for the providers, so the page can show first.
+  // A read again after a failure resets the query to pending, so this keys on
+  // a past error, as `repositoriesFailed` does: no bars while the reads fail.
   const providersLoading =
-    providersQuery.data === undefined && !providersQuery.isError
+    providersQuery.data === undefined && providersQuery.errorUpdateCount === 0
   const info = infoQuery.data ?? null
   const summaries = threadsQuery.data ?? NO_SUMMARIES
   const missing =
