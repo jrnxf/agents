@@ -685,8 +685,10 @@ function statOf(path: string): Seen | null {
  */
 function repositoryWays(path: string): string[] {
   const ways: string[] = []
+  // No `join` or `resolve`: they drop `<link>/..` as text, and git takes
+  // `..` from the folder that the link leads to.
   for (const way of [
-    join(path, ".git"),
+    `${path}${sep}.git`,
     path,
     `${path}.git/.git`,
     `${path}.git`,
@@ -698,12 +700,14 @@ function repositoryWays(path: string): string[] {
     if (found.stat.isFile()) {
       const named = pointerText(found, "gitdir: ")
       if (named === null) continue
-      gitDir = resolve(dirname(way), named)
+      gitDir = isAbsolute(named) ? named : `${dirname(way)}${sep}${named}`
       ways.push(gitDir)
     } else if (!found.stat.isDirectory()) continue
-    const pointer = statOf(join(gitDir, "commondir"))
+    const pointer = statOf(`${gitDir}${sep}commondir`)
     const common = pointer === null ? null : pointerText(pointer, "")
-    if (common !== null) ways.push(resolve(gitDir, common))
+    if (common !== null) {
+      ways.push(isAbsolute(common) ? common : `${gitDir}${sep}${common}`)
+    }
   }
   return ways
 }
@@ -928,7 +932,10 @@ function ownConfig(
   // the sandbox guards that `.git` only once it exists. A remote counts as a
   // hooks folder: one in the work tree is the threads' by design.
   for (const remote of named.remotes) {
-    const path = isAbsolute(remote) ? remote : `${base}${sep}${remote}`
+    // Git drops each `/` at the end before it adds `.git` (`enter_repo`).
+    const path = (
+      isAbsolute(remote) ? remote : `${base}${sep}${remote}`
+    ).replace(/(?<=[^/])\/+$/, "")
     for (const way of repositoryWays(path)) {
       if (dangles(way)) return false
       if (!exposed(base, way, true, true)) continue

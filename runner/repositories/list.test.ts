@@ -2296,6 +2296,14 @@ describe("a git folder that another thread can write", () => {
       (writable) => [["remote.origin.url", join(writable, ".git", "x.git")]],
       () => "remote.origin.url",
     ],
+    // Bug: git drops each `/` at the end before it adds `.git`.
+    [
+      "a path with a / at its end that git ends with .git",
+      (writable) => [
+        ["remote.origin.url", `${writable.slice(0, -".git".length)}/`],
+      ],
+      () => "remote.origin.url",
+    ],
   ]
   for (const [label, config, key] of remotes) {
     test(`a config that names a path in another thread's folder is refused (${label})`, () => {
@@ -2734,6 +2742,63 @@ describe("a git folder that another thread can write", () => {
           symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
           symlinkSync(join(writable, "l2"), join(folder, "sub"))
           git(folder, "config", remote, "sub/../r.git")
+        },
+        remote,
+      ],
+      [
+        "a remote with a `..` after a link, whose .git is a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          mkdirSync(join(elsewhere, "deep", "r"))
+          mkdirSync(join(elsewhere, "safe"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(
+            join(writable, "l2"),
+            join(elsewhere, "deep", "r", ".git"),
+          )
+          symlinkSync(join(elsewhere, "deep", "d"), join(folder, "sub"))
+          git(folder, "config", remote, "sub/../r")
+        },
+        remote,
+      ],
+      [
+        "a remote with a `..` after a link, whose gitdir file names a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          mkdirSync(join(elsewhere, "deep", "r"))
+          writeFileSync(join(elsewhere, "deep", "r", ".git"), "gitdir: ../g\n")
+          mkdirSync(join(elsewhere, "safe"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "deep", "g"))
+          symlinkSync(join(elsewhere, "deep", "d"), join(folder, "sub"))
+          git(folder, "config", remote, "sub/../r")
+        },
+        remote,
+      ],
+      [
+        "a remote with a `..` after a link, whose commondir names a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          mkdirSync(join(elsewhere, "deep", "r.git"))
+          writeFileSync(join(elsewhere, "deep", "r.git", "commondir"), "../c\n")
+          mkdirSync(join(elsewhere, "safe"))
+          symlinkSync(join(elsewhere, "safe"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "deep", "c"))
+          symlinkSync(join(elsewhere, "deep", "d"), join(folder, "sub"))
+          git(folder, "config", remote, "sub/../r.git")
+        },
+        remote,
+      ],
+      [
+        "a gitdir file with a `..` after a link in its text",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          mkdirSync(join(elsewhere, "r"))
+          symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          const named = `${join(elsewhere, "l1")}/../g`
+          writeFileSync(join(elsewhere, "r", ".git"), `gitdir: ${named}\n`)
+          git(folder, "config", remote, join(elsewhere, "r"))
         },
         remote,
       ],
