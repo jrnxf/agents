@@ -103,7 +103,7 @@ function removeTemps(folder: string): void {
  * FIFO does not wait for a writer, so the check below refuses it.
  */
 function readKey(file: string): Uint8Array {
-  const changed = `The receipt key ${file} changed while it was read. Make sure that no other process writes it, then start the runner again.`
+  const changed = `The receipt key ${file} changed while it was read. Make sure that no other process writes or removes it, then start the runner again.`
   let fd: number
   try {
     fd = openSync(
@@ -132,13 +132,13 @@ function readKey(file: string): Uint8Array {
     if (stat.nlink === 0) throw new Error(changed)
     if (stat.nlink !== 1) {
       throw new Error(
-        `The receipt key ${file} has another name (a hard link). Replace it with a copy of itself: the copy keeps the key and has one name.`,
+        `The receipt key ${file} has another name (a hard link), so another path holds the key. Remove it and its other name: ${NEW_KEY}`,
       )
     }
     const uid = process.getuid?.()
     if (uid !== undefined && stat.uid !== uid) {
       throw new Error(
-        `The receipt key ${file} belongs to another user. Give it to the user that runs the runner (chown).`,
+        `The receipt key ${file} belongs to another user. Remove it: ${NEW_KEY}`,
       )
     }
     if (stat.size !== KEY_BYTES) {

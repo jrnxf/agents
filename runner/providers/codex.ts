@@ -137,6 +137,7 @@ async function inspect(rpc: ReturnType<typeof startCodex>): Promise<Probe> {
   const limits = await rpc
     .read("account/rateLimits/read", undefined, rateLimitSnapshot)
     .catch(() => null)
+  // After the deadline, inspect() updates only this, never the cache or the models.
   if (limits) recordCodexLimits(limits.rateLimits, "full")
   return {
     provider: {
