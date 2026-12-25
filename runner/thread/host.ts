@@ -1321,6 +1321,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
 
   function fail(error: unknown, { resume = true } = {}): never {
+    console.error(
+      `A step of the thread ${thread} failed, so its host stops.`,
+      error,
+    )
     const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error

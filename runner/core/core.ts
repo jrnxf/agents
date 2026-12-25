@@ -622,6 +622,9 @@ export function startRunner(options: RunnerOptions): Runner {
     if (before === undefined) return
     const timer = setTimeout(() => {
       held.delete(thread)
+      console.log(
+        `The thread ${thread} did not open again within ${reopenHoldMs}ms of its failed step, so it shows failed.`,
+      )
       show(thread)
     }, reopenHoldMs)
     held.set(thread, {
@@ -724,6 +727,7 @@ export function startRunner(options: RunnerOptions): Runner {
         // step that keeps failing cannot loop.
         if (recovering) return
         const start = !reopenStarts.has(thread)
+        const failedAt = performance.now()
         void agentStopped.then(async () => {
           if (stopped) return
           if (!store.threads().some((row) => row.id === thread)) {
@@ -731,7 +735,7 @@ export function startRunner(options: RunnerOptions): Runner {
             show(thread)
             return
           }
-          await open(thread, { resume })
+          await open(thread, { resume, failedAt })
           const again = hosts.get(thread)
           if (!start || stopped || store.settings().paused) return
           if (again === undefined || again.closed || again.deleting) return
@@ -750,7 +754,11 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
-  function open(thread: string, { resume = true } = {}): Promise<void> {
+  function open(
+    thread: string,
+    { resume = true, failedAt }: { resume?: boolean; failedAt?: number } = {},
+  ): Promise<void> {
+    const stoppedAt = performance.now()
     const host = makeHost(thread)
     hosts.set(thread, host)
     show(thread)
@@ -759,6 +767,12 @@ export function startRunner(options: RunnerOptions): Runner {
     const settle = () => {
       countTurns()
       if (hosts.get(thread) !== host) return
+      if (failedAt !== undefined) {
+        const now = performance.now()
+        console.log(
+          `The thread ${thread} opened again ${Math.round(now - failedAt)}ms after its failed step: the stop took ${Math.round(stoppedAt - failedAt)}ms and the restart check ${Math.round(now - stoppedAt)}ms (hold ${reopenHoldMs}ms).`,
+        )
+      }
       unhold(thread)
       show(thread)
     }
