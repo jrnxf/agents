@@ -125,7 +125,11 @@ function wordsOf(command: string): string[] {
     const char = text[at] ?? ""
     if (quote !== null) {
       if (char === quote) quote = null
-      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+      else if (
+        char === "\\" &&
+        quote === '"' &&
+        /[$`"\\\n]/.test(text[at + 1] ?? "")
+      ) {
         at += 1
         word += text[at] ?? ""
       } else word += char
@@ -181,10 +185,11 @@ function addPrograms(
     // again, and its own words get the check of a `$`: `sh -c './bin/x "$@"'
     // --` runs `./bin/x`. As one word it is a path that no shell expands.
     const split = /[ \t\n;&|()<>'"\\]/.test(word)
+    if (/^~[^/]/.test(word)) return false
     if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
-    } else if (/^~[^/]/.test(word)) return false
+    }
     // The shell expands a glob or a brace to paths that the rule does not
     // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
     // `..` with no `/` (`cd .?`, `cd .$E.`).

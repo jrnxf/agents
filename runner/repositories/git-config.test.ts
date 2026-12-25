@@ -343,6 +343,10 @@ test("a hook of the config, a path after an option letter, and a quoted script c
     programs("core.editor", `sh -c "'/srv/w/a'" '"/srv/w/b"' '\\/srv/w/c'`)
       .programs,
   ).toEqual(expect.arrayContaining(["/srv/w/a", "/srv/w/b", "/srv/w/c"]))
+  // A shell does not expand a tilde with a quoted character after it.
+  expect(programs("core.editor", `sh -c "~'/x'"`).unsafe).toBe(true)
+  // In double quotes, a shell keeps most backslashes.
+  expect(programs("core.editor", `"\\l"/x`).programs).toContain("\\l/x")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
