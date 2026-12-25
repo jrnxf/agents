@@ -19,7 +19,7 @@ import type {
   Receipt,
   ResultEvent,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 export type ChildDeps = {
   threads(): ThreadSummary[]

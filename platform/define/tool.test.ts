@@ -1,4 +1,4 @@
-import { fromSdkName, toSdkName } from "@jrnxf/agents/chat/protocol"
+import { fromSdkName, toSdkName } from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 import { z } from "zod"
 

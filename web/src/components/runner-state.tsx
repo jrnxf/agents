@@ -10,7 +10,7 @@ import {
   runnerViewIn,
   type ListThread,
   type RunnerView,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { useReadPlanLimitsWhenRunnerReturns } from "@/api/limits"

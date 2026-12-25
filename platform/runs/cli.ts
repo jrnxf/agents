@@ -3,14 +3,14 @@
 // open the database as the store command does: they call the HTTP API of the
 // service that runs now.
 //
-//   agents runs start <agent> [input]
-//   agents runs list
-//   agents runs show <run>
-//   agents runs watch <run>
-//   agents runs cancel <run>
-//   agents runs steer <run> <text>
-//   agents runs retry <run>
-//   agents runs follow-up <run> <text>
+//   tiller runs start <agent> [input]
+//   tiller runs list
+//   tiller runs show <run>
+//   tiller runs watch <run>
+//   tiller runs cancel <run>
+//   tiller runs steer <run> <text>
+//   tiller runs retry <run>
+//   tiller runs follow-up <run> <text>
 //
 // platform/cli.ts runs them.
 
@@ -41,22 +41,22 @@ import type {
 } from "../http/api-types"
 
 export const runsUsage = `Usage:
-  agents runs start <agent> [input] [--repository <owner/name>] [--model <id>] [--effort <level>] [--wait]
-  agents runs list [--agent <id>] [--state <state>] [--limit <n>]
-  agents runs show <run>
-  agents runs watch <run> [--timeout <seconds>]
-  agents runs cancel <run>
-  agents runs steer <run> <text>
-  agents runs retry <run> [--from step|start] [--model <id>] [--effort <level>] [--wait]
-  agents runs follow-up <run> <text> [--model <id>] [--effort <level>] [--wait]
+  tiller runs start <agent> [input] [--repository <owner/name>] [--model <id>] [--effort <level>] [--wait]
+  tiller runs list [--agent <id>] [--state <state>] [--limit <n>]
+  tiller runs show <run>
+  tiller runs watch <run> [--timeout <seconds>]
+  tiller runs cancel <run>
+  tiller runs steer <run> <text>
+  tiller runs retry <run> [--from step|start] [--model <id>] [--effort <level>] [--wait]
+  tiller runs follow-up <run> <text> [--model <id>] [--effort <level>] [--wait]
 
 Each command takes:
-  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT
+  --url <origin>  The service to call. The default is TILLER_URL, else the service of LISTEN_HOST and LISTEN_PORT
   --json          Print JSON, one value per line
 
 show prints the transcript so far. watch follows the run to its end, and so does --wait.
 A command with --wait also takes --timeout <seconds>.
-Each request carries the runs token: the one in the file of AGENTS_RUNS_TOKEN_FILE,
+Each request carries the runs token: the one in the file of TILLER_RUNS_TOKEN_FILE,
 else RUNS_API_TOKEN. On the host, run the command with the env file of the service.
 
 watch and --wait exit with:
@@ -69,7 +69,7 @@ export type RunsCommandDeps = {
   /** The origin of the service, such as http://127.0.0.1:3000. */
   url: string
   /**
-   * The runs token from AGENTS_RUNS_TOKEN_FILE. Without it, the command sends
+   * The runs token from TILLER_RUNS_TOKEN_FILE. Without it, the command sends
    * RUNS_API_TOKEN of its environment, and refuses to run with neither.
    */
   token?: string
@@ -216,7 +216,7 @@ export async function runRunsCommand(
     } finally {
       clearTimeout(timer)
     }
-    const again = `agents runs watch ${runId}`
+    const again = `tiller runs watch ${runId}`
     if (state === "waiting") {
       print(
         { type: "waiting" },

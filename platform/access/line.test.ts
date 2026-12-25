@@ -7,7 +7,7 @@
 // runner", is platform/hub/line.test.ts: the check of `hello` is the default
 // check of the line server.
 
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 

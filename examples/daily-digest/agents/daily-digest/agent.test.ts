@@ -17,7 +17,7 @@ import {
   type TestPlatform,
   type TestPostgres,
   type TestSmtpServer,
-} from "@jrnxf/agents/testing"
+} from "@jrnxf/tiller/testing"
 import {
   afterAll,
   afterEach,
@@ -39,7 +39,7 @@ import {
 } from "./prompt"
 import { createMailSendTool } from "./tools/mail"
 
-import type { Json, ToolContext } from "@jrnxf/agents/define"
+import type { Json, ToolContext } from "@jrnxf/tiller/define"
 
 const context: ToolContext = {
   run: { id: "run-1" },
@@ -223,7 +223,7 @@ describe("the daily-digest prompt", () => {
     // The end card of the failed run offers the first code span to copy.
     const text = digestPrompt(null, new Date(firstSlot))
     expect(text).toContain(
-      `\`agents store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``,
+      `\`tiller store set daily-digest ${digestKeys.feeds} '["<feed URL>"]'\``,
     )
     expect(text).toContain("give no result")
   })

@@ -47,7 +47,7 @@ import { failOn, readNote } from "@/tests/fixtures/agents/failing-tool/agent"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { ApiError } from "../http/api-types"
 import type { Registry } from "../registry"

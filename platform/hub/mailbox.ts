@@ -25,7 +25,7 @@ import {
   type Command,
   type Receipt,
   waitingFor,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { lockRunner } from "../db/hub-line"
 import {

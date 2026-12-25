@@ -1,9 +1,9 @@
-// Bug: on a machine that the service does not trust, `agents runs watch`
+// Bug: on a machine that the service does not trust, `tiller runs watch`
 // gets 401 because one kind of request (a read, a change or the event
 // stream) leaves without the runs token.
 //
 // Bug: another program answers HTML at the address (a web app on port 3000),
-// and `agents runs list` prints "JSON Parse error: Unrecognized token '<'".
+// and `tiller runs list` prints "JSON Parse error: Unrecognized token '<'".
 
 import { afterAll, expect, test } from "bun:test"
 
@@ -75,7 +75,7 @@ test("an address that answers HTML gets one line that names it", async () => {
     expect(error).toBeInstanceOf(ServiceError)
     expect(error instanceof Error ? error.message : "").toMatch(
       new RegExp(
-        `^${origin} does not answer as a tiller service \\(status \\d+, .+\\)\\. Name the service with --url or AGENTS_URL\\.$`,
+        `^${origin} does not answer as a tiller service \\(status \\d+, .+\\)\\. Name the service with --url or TILLER_URL\\.$`,
       ),
     )
   }

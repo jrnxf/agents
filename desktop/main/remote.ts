@@ -5,7 +5,7 @@
 // The tunnel to its socket and the pairing with the hub come later, so the
 // card shows the result of the last connect.
 
-import { STOP_WAIT_MS } from "@jrnxf/agents/runner/launchd"
+import { STOP_WAIT_MS } from "@jrnxf/tiller/runner/launchd"
 import { dialog, type MessageBoxOptions } from "electron"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -49,7 +49,7 @@ import {
 import { fingerprintShaped, readHostKey, trustHostKey } from "./remote/trust"
 
 // The build (desktop/build.ts) sets it from the package.json of the repository.
-declare const AGENTS_VERSION: string
+declare const TILLER_VERSION: string
 
 /** The ssh `ConnectTimeout` of 10s, plus 5s for the script on the host. */
 const CONNECT_MARGIN_MS = 15_000
@@ -70,7 +70,7 @@ const INSTALL_TIMEOUT_MS = 15 * 60_000
 
 /** The ssh program. Only a hidden check may point it at a fake one. */
 function sshOf(context: ShellContext): string {
-  const fake = process.env.AGENTS_DESKTOP_SSH
+  const fake = process.env.TILLER_DESKTOP_SSH
   return context.hidden && fake !== undefined ? fake : SSH
 }
 
@@ -446,7 +446,7 @@ function depsOf(context: ShellContext): RemoteDeps {
   return {
     folder: context.dataDir,
     ssh: sshOf(context),
-    version: AGENTS_VERSION,
+    version: TILLER_VERSION,
     emit: (step) => {
       context.window()?.webContents.send(channelOf("onRemoteAddStep"), step)
     },

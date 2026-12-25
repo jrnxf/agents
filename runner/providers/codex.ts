@@ -10,7 +10,7 @@ import { codexWindows, planLimits } from "../limits"
 import { findOwnerTool } from "../system/tools"
 import { access } from "./modes"
 
-import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 import type { z } from "zod"
 
 import type { DriverModes } from "../queue/types"

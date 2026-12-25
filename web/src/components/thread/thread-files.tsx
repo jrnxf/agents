@@ -3,7 +3,7 @@
 // an object URL: an <img> cannot send the header. A file that the hub names
 // and that the Mac has not sent yet says so, with its name from the entry.
 
-import { REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
@@ -12,7 +12,7 @@ import { ProtocolError } from "@/api/protocol-client"
 import { MessageAttachments } from "@/components/ai/message"
 import { SentAttachment } from "@/components/chat/transcript"
 
-import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
+import type { AttachmentRef } from "@jrnxf/tiller/chat/protocol"
 
 import type { AttachmentFile, ProtocolClient } from "@/api/protocol-client"
 

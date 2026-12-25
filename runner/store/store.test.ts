@@ -1,6 +1,6 @@
 // The tests of the store (runner issue 02). Each test opens a store in a
 // folder of its own.
-import { entrySchema } from "@jrnxf/agents/chat/protocol"
+import { entrySchema } from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -10,7 +10,7 @@ import { join } from "node:path"
 import { SCHEMA_VERSION, sqliteFloorProblem } from "./migrate"
 import { openStore, STORE_FILE, StoreLocked } from "./store"
 
-import type { Command, Receipt } from "@jrnxf/agents/chat/protocol"
+import type { Command, Receipt } from "@jrnxf/tiller/chat/protocol"
 
 import type { Store } from "./store"
 

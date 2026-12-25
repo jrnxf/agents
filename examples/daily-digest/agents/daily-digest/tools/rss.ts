@@ -2,8 +2,8 @@
 // Atom feed and returns its items with a stable id, a title, a link and a
 // date. It has a read effect and shares the size and time limits of `fetch`.
 
-import { defineTool } from "@jrnxf/agents/define"
-import { createGuardedFetch, fetchLimits, readBody } from "@jrnxf/agents/tools"
+import { defineTool } from "@jrnxf/tiller/define"
+import { createGuardedFetch, fetchLimits, readBody } from "@jrnxf/tiller/tools"
 import { parseFeed } from "feedsmith"
 import { createHash } from "node:crypto"
 import { z } from "zod"

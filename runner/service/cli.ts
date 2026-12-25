@@ -60,7 +60,7 @@ function serviceOf(platform: NodeJS.Platform, bundled: string | null) {
     }
   }
   if (platform === "darwin") {
-    const data = process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+    const data = process.env.TILLER_RUNNER_DATA ?? defaultDataFolder()
     // The Mac app keeps the owner's "removed" setting. Here the owner's
     // command is the act, so nothing is removed before it.
     let removed = false

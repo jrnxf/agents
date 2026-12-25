@@ -537,7 +537,7 @@ export function runRoutes(deps: {
     {
       method: "POST",
       path: "/api/runs",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ request }) => {
         return start(parseBody(startBody, await readBody(request)))
@@ -546,7 +546,7 @@ export function runRoutes(deps: {
     {
       method: "GET",
       path: "/api/runs",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ url }) => {
         const limit = positiveInteger(
@@ -660,7 +660,7 @@ export function runRoutes(deps: {
     {
       method: "GET",
       path: "/api/runs/:id",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ params }) => {
         const id = params.id ?? ""

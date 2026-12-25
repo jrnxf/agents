@@ -2,7 +2,7 @@
 // 5.1, 5.3, 5.4): each list as a tree, the state of each ticket in a few
 // words, and the blocker question. Every word comes from a stored field.
 // ticket-graph.ts turns an approved list into the graph that the section draws.
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 
 import type {
   ApiPullChecks,

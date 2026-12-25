@@ -1,6 +1,6 @@
 // The agents side of the SSE streams (spec 5.4): the session of a chat, and
 // the stream of the live runs. The session stream itself is chat code
-// (@jrnxf/agents/chat/client), and the tiller source gives it the runs of the
+// (@jrnxf/tiller/chat/client), and the tiller source gives it the runs of the
 // chat (./session-source).
 import {
   follow,
@@ -12,7 +12,7 @@ import {
   type Connection,
   type RunView,
   type SessionView,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import * as React from "react"
 

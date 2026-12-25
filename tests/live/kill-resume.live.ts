@@ -10,7 +10,7 @@
 // It guards the alpha `sessionStoreFlush: 'eager'` (R4): an SDK upgrade that
 // breaks the store breaks this test. One run costs about 0.001 USD.
 
-import { toSdkName } from "@jrnxf/agents/chat/protocol"
+import { toSdkName } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, expect, test } from "bun:test"
 import {
   existsSync,

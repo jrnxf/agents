@@ -542,7 +542,7 @@ describe("a run whose claude runs in its sandbox", () => {
 
     const run = await getRun(db, submitted.id)
     expect(run?.state).toBe("failed")
-    expect(run?.failureMessage).toContain("agents sandbox ensure")
+    expect(run?.failureMessage).toContain("tiller sandbox ensure")
     expect(attaches(submitted.id)).toEqual([])
     expect(proxy.openRuns()).toEqual([])
   })
@@ -816,12 +816,12 @@ describe("a run whose claude runs in its sandbox", () => {
     expect(order).toEqual(["attach"])
     const failed = await getRun(db, run.id)
     expect(failed?.state).toBe("failed")
-    expect(failed?.failureMessage).toContain("agents sandbox ensure")
+    expect(failed?.failureMessage).toContain("tiller sandbox ensure")
   })
 
   // Bug: a run whose container was made before the model proxy, or from an
-  // image of an older SDK, failed with "Build it with: agents sandbox build"
-  // (now "agents sandbox ensure") at each resume, and a build cannot fix it.
+  // image of an older SDK, failed with "Build it with: tiller sandbox build"
+  // (now "tiller sandbox ensure") at each resume, and a build cannot fix it.
   test.each([
     ["was made with no model mount", "host"],
     ["holds the claude of an older SDK", "older"],
@@ -887,7 +887,7 @@ describe("a run whose claude runs in its sandbox", () => {
 
 // Bug: a deploy replaced the SDK in place, ensure built the image for its
 // claude, and the old service, not yet restarted, told each run to run
-// `agents sandbox ensure`, which reports that the image is up to date.
+// `tiller sandbox ensure`, which reports that the image is up to date.
 test("a service started with an older SDK than the image says to restart", async () => {
   const { sandbox } = spySandbox()
   const run = await createRun(db, {

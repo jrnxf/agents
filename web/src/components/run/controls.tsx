@@ -24,7 +24,7 @@ import {
   type HostApprovalCard,
 } from "@/components/chat/approval-card"
 
-import type { StreamStep } from "@jrnxf/agents/chat/client"
+import type { StreamStep } from "@jrnxf/tiller/chat/client"
 import type {
   ApiRun,
   FollowUpRequest,

@@ -12,7 +12,7 @@ import {
   type Command,
   type Receipt,
   type TerminalFrame,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -365,9 +365,9 @@ describe("the server on the Unix socket", () => {
     const env = {
       ...process.env,
       SHELL: "",
-      AGENTS_RUNNER_DATA: join(folder, "data"),
-      AGENTS_RUNNER_LOGS: join(folder, "logs"),
-      AGENTS_RUNNER_FAKE_SCRIPT: script,
+      TILLER_RUNNER_DATA: join(folder, "data"),
+      TILLER_RUNNER_LOGS: join(folder, "logs"),
+      TILLER_RUNNER_FAKE_SCRIPT: script,
     }
     const socket = join(folder, "data", SOCKET_FILE)
 
@@ -403,7 +403,7 @@ describe("the server on the Unix socket", () => {
   // stops reading, died with EPIPE soon after a log line.
   test("a runner whose stdout closes goes on, and stops cleanly", async () => {
     const { socket, env } = scriptedRunner()
-    const log = join(env.AGENTS_RUNNER_LOGS, LOG_FILE)
+    const log = join(env.TILLER_RUNNER_LOGS, LOG_FILE)
     const child = Bun.spawn(["bun", join(import.meta.dir, "..", "main.ts")], {
       env,
       stdout: "pipe",

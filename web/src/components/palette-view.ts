@@ -11,7 +11,7 @@ import {
   wordsOf,
   type ListThread,
   type LogSearch,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   ArchiveIcon,
   InboxIcon,

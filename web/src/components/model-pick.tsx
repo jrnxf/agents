@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 
 // The controls of a model pick (model pick spec 10): the model and effort
 // selects of the start form, and the quiet select of an approval row.

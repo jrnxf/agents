@@ -1,5 +1,5 @@
-ARG AGENTS_BASE
-FROM ${AGENTS_BASE}
+ARG TILLER_BASE
+FROM ${TILLER_BASE}
 # The Postgres 17 programs for the throwaway test clusters
 # (platform/testing/postgres.ts). The apt sources of the base point at a
 # fixed Debian snapshot, so the version cannot move.

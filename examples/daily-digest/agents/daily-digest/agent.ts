@@ -4,8 +4,8 @@ import {
   schedule,
   type AgentResult,
   type AnyTool,
-} from "@jrnxf/agents/define"
-import { createFetchTool, fetchPage, kv } from "@jrnxf/agents/tools"
+} from "@jrnxf/tiller/define"
+import { createFetchTool, fetchPage, kv } from "@jrnxf/tiller/tools"
 import { z } from "zod"
 
 import { digestLabel, digestPrompt, quietLabel, quietSentence } from "./prompt"

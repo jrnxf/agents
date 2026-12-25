@@ -1,9 +1,9 @@
 // A machine that is not the service host (the owner's laptop, a coding
 // session elsewhere) installs the agents command as a copy of the source with
-// no node_modules, and names the service with AGENTS_URL. The bugs this
-// guards: an npm import in the path of a client command (`agents runs`,
-// `agents reminders`, `agents tickets`) makes that install fail with "Cannot find package", or
-// the command ignores AGENTS_URL and calls loopback, or it sends a token that
+// no node_modules, and names the service with TILLER_URL. The bugs this
+// guards: an npm import in the path of a client command (`tiller runs`,
+// `tiller reminders`, `tiller tickets`) makes that install fail with "Cannot find package", or
+// the command ignores TILLER_URL and calls loopback, or it sends a token that
 // the route refuses (sign-in spec 5.13). A host command there
 // must say that it needs the service's own install, not crash on a package.
 
@@ -16,7 +16,7 @@ const root = resolve(import.meta.dir, "../..")
 let copy: string
 
 beforeAll(() => {
-  copy = mkdtempSync(join(tmpdir(), "agents-runs-copy-"))
+  copy = mkdtempSync(join(tmpdir(), "tiller-runs-copy-"))
   // The same files as the package that installs the command.
   for (const name of ["package.json", "tsconfig.json", "platform", "chat"]) {
     cpSync(join(root, name), join(copy, name), { recursive: true })
@@ -37,7 +37,7 @@ async function run(args: string[], url: string) {
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
-      AGENTS_URL: url,
+      TILLER_URL: url,
       RUNS_API_TOKEN: runsToken,
       TICKETS_API_TOKEN: ticketsToken,
     },
@@ -51,7 +51,7 @@ async function run(args: string[], url: string) {
   return { args, code, stderr }
 }
 
-test("the client commands work from a copy with no node_modules, at AGENTS_URL", async () => {
+test("the client commands work from a copy with no node_modules, at TILLER_URL", async () => {
   const paths: string[] = []
   const server = Bun.serve({
     hostname: "127.0.0.1",

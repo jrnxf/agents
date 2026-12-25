@@ -12,7 +12,7 @@ import {
   titleText,
   turnStarts,
   type LastStarts,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
 import {
   and,
@@ -67,7 +67,7 @@ import type {
   SearchQuery,
   RunnerSettingsPatch,
   ThreadPlace,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The name of the database file in the data folder. */

@@ -26,7 +26,7 @@
 // runner sends it nowhere until the owner pairs it again. Each check decides
 // first, then records the refusal: a write of `hub.json` that fails is
 // logged, and the line stops all the same.
-import { lineWelcomeSchema } from "@jrnxf/agents/chat/protocol"
+import { lineWelcomeSchema } from "@jrnxf/tiller/chat/protocol"
 
 import type { HubPairing, PairedFile, RefusedCode } from "./pairing"
 

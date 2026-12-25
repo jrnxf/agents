@@ -1,4 +1,4 @@
-import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // The fake runner plays tests/fixtures/sdk/echo-read.jsonl for this agent.

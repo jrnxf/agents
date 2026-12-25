@@ -18,7 +18,7 @@ import {
   type PairingState,
   type PairingStatus,
   type RunnerAccessRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { connections } from "../../access/connections"
 import { isIdle, secretDigest } from "../../access/credential"

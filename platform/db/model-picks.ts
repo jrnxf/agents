@@ -105,7 +105,7 @@ export async function markPickOverridden(db: Db, id: string): Promise<void> {
   )
 }
 
-/** One line of `agents model-picks`: the picked runs of one model. */
+/** One line of `tiller model-picks`: the picked runs of one model. */
 export type ModelPickReportRow = {
   model: string
   runs: number

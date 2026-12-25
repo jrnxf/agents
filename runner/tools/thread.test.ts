@@ -22,7 +22,7 @@ import { openStore, STORE_FILE } from "../store/store"
 import { threadTools } from "./index"
 import { MAX_CHAIN, MAX_RUNNING_CHILDREN, MAX_SENDS_PER_TURN } from "./limits"
 
-import type { Command, Entry, ThreadPlace } from "@jrnxf/agents/chat/protocol"
+import type { Command, Entry, ThreadPlace } from "@jrnxf/tiller/chat/protocol"
 
 import type { ProcessTable } from "../thread/process"
 

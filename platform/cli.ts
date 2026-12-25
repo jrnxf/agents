@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// The `agents` command. An installer runs it in their own project, which holds
+// The `tiller` command. An installer runs it in their own project, which holds
 // the agent files in ./agents. This repository holds no agents, so `start`
 // and `check` fail here. Run them in a project such as examples/starter.
 //
@@ -7,7 +7,7 @@
 // (the migrations, the built UI, the sandbox image files, the recordings of
 // `dev`) resolves from the place of its module, never from the working folder.
 //
-// Each command imports its module when it runs, so `agents --help` loads
+// Each command imports its module when it runs, so `tiller --help` loads
 // nothing, and `start` does not load the fake service.
 
 import { existsSync } from "node:fs"
@@ -15,7 +15,7 @@ import { resolve } from "node:path"
 
 import type { Agent } from "./define"
 
-const usage = `Usage: agents <command>
+const usage = `Usage: tiller <command>
 
 Commands:
   start                  Run the service with the agents of ./agents
@@ -135,7 +135,7 @@ async function access(
 // The run and reminder commands call the service over HTTP, so they need no
 // database and no agents folder. They also import no npm package: a machine
 // that is not the service host runs them from a copy of the source with no
-// node_modules. AGENTS_URL names the service on such a machine
+// node_modules. TILLER_URL names the service on such a machine
 // (platform/service-address.ts).
 async function serviceOf(): Promise<
   { url: string; token: string | undefined } | undefined
@@ -150,19 +150,19 @@ async function serviceOf(): Promise<
   // A machine that the service does not trust sends the runs token. It comes
   // from a file, so the value is never on a command line or in a shell
   // history.
-  const tokenFile = env.AGENTS_RUNS_TOKEN_FILE ?? ""
+  const tokenFile = env.TILLER_RUNS_TOKEN_FILE ?? ""
   if (tokenFile === "") return { url: address.url, token: undefined }
   let token: string
   try {
     token = (await Bun.file(tokenFile).text()).trim()
   } catch {
     console.error(
-      `AGENTS_RUNS_TOKEN_FILE names a file that cannot be read: ${tokenFile}`,
+      `TILLER_RUNS_TOKEN_FILE names a file that cannot be read: ${tokenFile}`,
     )
     return undefined
   }
   if (token === "") {
-    console.error(`AGENTS_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`)
+    console.error(`TILLER_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`)
     return undefined
   }
   return { url: address.url, token }
@@ -273,7 +273,7 @@ async function sandboxEnsure(withProfiles: boolean): Promise<number> {
       agents = (await loadRegistry(dir)).agents()
     } catch (error) {
       console.error(
-        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: agents check`,
+        `The load of the agents failed: ${error instanceof Error ? error.message : String(error)}. Run it by hand: tiller check`,
       )
       return 1
     }
@@ -469,7 +469,7 @@ async function runCommand(args: readonly string[]): Promise<number | null> {
   }
   if (!hasPackages()) {
     console.error(
-      `agents ${command} needs the npm packages of the service's own install, and this install has none. Run it on the service host. Here, only "agents runs", "agents reminders" and "agents tickets" work.`,
+      `agents ${command} needs the npm packages of the service's own install, and this install has none. Run it on the service host. Here, only "tiller runs", "tiller reminders" and "tiller tickets" work.`,
     )
     return 1
   }

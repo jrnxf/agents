@@ -8,7 +8,7 @@
 // bytes on the hub. A device cannot tell a file that the Mac has not sent
 // from a file that does not exist.
 
-import { PROTOCOL_VERSION, type Entry } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, type Entry } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"

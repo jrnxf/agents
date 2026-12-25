@@ -13,11 +13,11 @@ import { preloadFonts } from "./preload-fonts"
 // The service listens here by default. `/api` carries the JSON routes and the
 // SSE streams, so one proxy rule covers both.
 const local = `http://127.0.0.1:${process.env.LISTEN_PORT ?? "3000"}`
-// AGENTS_API points the console at a service that runs elsewhere, such as
+// TILLER_API points the console at a service that runs elsewhere, such as
 // the real one, so a UI edit shows on real agents and runs at once. Each
 // click is real there. The service takes only its own Host, and a write only
 // with its own Origin, so the proxy sends both as the service's.
-const remote = process.env.AGENTS_API
+const remote = process.env.TILLER_API
 const service: ProxyOptions | string =
   remote === undefined || remote === ""
     ? local
@@ -42,7 +42,7 @@ const { version } = JSON.parse(
 
 export default defineConfig({
   root: import.meta.dirname,
-  define: { AGENTS_VERSION: JSON.stringify(version) },
+  define: { TILLER_VERSION: JSON.stringify(version) },
   plugins: [
     // Writes the merge tables of cn from the theme. All class groups stay,
     // so the tables change only with the theme, not with the sources.

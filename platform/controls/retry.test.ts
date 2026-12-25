@@ -56,7 +56,7 @@ import { writeHungPodman } from "@/tests/support/hung-podman"
 import { fakeMirrors } from "@/tests/support/mirrors"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type {
   ApiError,

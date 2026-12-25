@@ -10,7 +10,7 @@ import {
   runsOnChoices,
   withRepositorySettings,
   type RepositorySettings,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ChevronRightIcon } from "lucide-react"
 

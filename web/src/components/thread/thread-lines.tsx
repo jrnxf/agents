@@ -9,7 +9,7 @@ import {
   type CutLine,
   type Delivery,
   type FailedLine,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   CheckIcon,
   CircleAlertIcon,

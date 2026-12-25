@@ -100,7 +100,7 @@ Settled is derived. It has no stored flag (decision 1).
 
 #### The new host need
 
-Added on 2026-12-17, after the build. A coding run at `limited` reaches only the hosts on its list. A refused host went only into the blocked attempts record, and only `agents blocked` read it. The new host need tells the owner, through the same rule and the same rows.
+Added on 2026-12-17, after the build. A coding run at `limited` reaches only the hosts on its list. A refused host went only into the blocked attempts record, and only `tiller blocked` read it. The new host need tells the owner, through the same rule and the same rows.
 
 - The need is a query over `blocked_attempts`, in `needKindOf` (`platform/db/threads.ts`). It adds no table and no migration.
 - A refusal is new when no other run was refused the same `host:port` before it. Equal times order by the run id, so two runs at one instant give one item.

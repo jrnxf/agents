@@ -100,7 +100,7 @@ of_command() {
 # read or a second kill. Podman starts those from outside, so the leader of
 # their session has no parent in the container (ppid 0). No process of the
 # run can make such a session. The attached `claude` (M4 6.3) is one too, and
-# its leader has the marker AGENTS_ATTACHED=1 in its env from podman.ts, so it
+# its leader has the marker TILLER_ATTACHED=1 in its env from podman.ts, so it
 # dies with every process that it started. A process of the run cannot
 # remove the marker: with the Yama ptrace scope of 1 it cannot trace `claude`,
 # its ancestor. A record in the volume, which it can write, would not do.
@@ -133,7 +133,7 @@ attached() {
 $pairs
 " in
     *"
-AGENTS_ATTACHED=1
+TILLER_ATTACHED=1
 "*) return 0 ;;
   esac
   return 1

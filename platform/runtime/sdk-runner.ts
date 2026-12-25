@@ -43,7 +43,7 @@ import {
   messageContent,
   type ImageBlock,
   type UserContent,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 
 import { bundledCliVersion, childFailureDetail } from "./child-detail"
@@ -82,7 +82,7 @@ import type {
   AttachmentRef,
   PlatformEvent,
   ResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Credentials } from "./env"
 import type { ToolFailure } from "./wrap-tools"

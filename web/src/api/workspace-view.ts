@@ -5,7 +5,7 @@ import {
   repositoryLabel,
   shortAge,
   type ThreadGroup,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { planWindow, resetLabel } from "@/api/usage-view"
 

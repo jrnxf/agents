@@ -3,7 +3,7 @@
 
 import { fromSdkName, type Agent, type ToolName } from "../define"
 
-import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
+import type { Json, JsonObject } from "@jrnxf/tiller/chat/protocol"
 
 import type { ToolDecision } from "./runner"
 

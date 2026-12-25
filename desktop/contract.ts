@@ -356,7 +356,7 @@ export type MenuCommand = (typeof MENU_COMMANDS)[number]
 /** The accelerator of each menu command that has a key. */
 export type MenuKeys = Partial<Record<MenuCommand, string>>
 
-// oxlint-disable-next-line agents/chat-wall, agents/desktop-wall -- the sandboxed preload needs just this constant without importing the protocol barrel
+// oxlint-disable-next-line tiller/chat-wall, tiller/desktop-wall -- the sandboxed preload needs just this constant without importing the protocol barrel
 export { LINK_SCHEME } from "../chat/protocol/link-scheme"
 
 /** The name of the preload object on `window`. */

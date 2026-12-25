@@ -1,5 +1,5 @@
 // The bugs (ticket loop spec 5.1.1, 5.2.1): the owner labels a spec and must
-// still run `agents tickets propose` by hand; the list comes minutes after
+// still run `tiller tickets propose` by hand; the list comes minutes after
 // /to-tickets, or as two lists for the two deliveries of one change; the
 // service proposes a list before the last sub-issue exists, or proposes a
 // denied list again; and the label of a spec that gets its sub-issues later

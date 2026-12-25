@@ -27,7 +27,7 @@ async function openHarness(page: Page) {
   const built = await Bun.build({
     entrypoints: [join(import.meta.dir, "support/diff-notes-harness.tsx")],
     target: "browser",
-    conditions: ["agents-source"],
+    conditions: ["tiller-source"],
     define: {
       "import.meta.env.DEV": "false",
       "process.env.NODE_ENV": '"production"',

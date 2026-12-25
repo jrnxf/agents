@@ -3,9 +3,9 @@
 // runs a runner by hand. launchd runs the compiled binary of
 // `scripts/build-runner.ts` (issue 07), and stops it with `SIGTERM`.
 //
-// - AGENTS_RUNNER_DATA: another data folder, for tests.
-// - AGENTS_RUNNER_LOGS: another log folder, for tests.
-// - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
+// - TILLER_RUNNER_DATA: another data folder, for tests.
+// - TILLER_RUNNER_LOGS: another log folder, for tests.
+// - TILLER_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
 //
@@ -20,7 +20,7 @@ import {
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
@@ -82,11 +82,11 @@ declare const RUNNER_CLI_SHA256: string | undefined
 declare const RUNNER_CLI_SIZE: number | undefined
 
 function dataFolder(): string {
-  return process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+  return process.env.TILLER_RUNNER_DATA ?? defaultDataFolder()
 }
 
 function logFolder(): string {
-  return process.env.AGENTS_RUNNER_LOGS ?? defaultLogFolder()
+  return process.env.TILLER_RUNNER_LOGS ?? defaultLogFolder()
 }
 
 /**
@@ -152,7 +152,7 @@ const fakeTurnSchema = z.object({
   result: resultEventSchema,
 })
 
-/** The file of AGENTS_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
+/** The file of TILLER_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
 const fakeScriptSchema = z.object({
   start: fakeTurnSchema,
   resume: fakeTurnSchema,
@@ -224,7 +224,7 @@ async function makeDriver(
   given: string,
   folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
-  const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
+  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
   // The host checks the effort of a new Codex thread against the models of

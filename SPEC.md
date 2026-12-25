@@ -15,7 +15,7 @@ One installation serves one user, and it has no teams. In this spec, "the owner"
 
 V1 is the platform plus the first agent, the scheduled digest.
 
-Since 2026-12-02 this repository holds the app only. An installer keeps the agents in a project of their own, and the `agents` command of the package runs that project. `examples/daily-digest` holds the digest as an example project. The owner's project holds the agents that run on the host.
+Since 2026-12-02 this repository holds the app only. An installer keeps the agents in a project of their own, and the `tiller` command of the package runs that project. `examples/daily-digest` holds the digest as an example project. The owner's project holds the agents that run on the host.
 
 V1 is a success when both of these are true:
 
@@ -320,7 +320,7 @@ The first channel is Web Push, sent by the service itself:
 | `GET /api/agents`, `GET /api/agents/:id` | Agents with trigger, policy, model, pool, budget, tools |
 | `GET /api/agents/:id/runs` | Run feed with counts, filters and missed slots |
 | `GET /api/agents/:id/store` | Keys, values, update times, and who wrote each key last: the owner or the agent |
-| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `agents store` command applies the same checks |
+| `POST /api/agents/:id/store`, `DELETE /api/agents/:id/store` | Set or delete one key. The body holds the key and the `updatedAt` that the client saw. A key that changed since then gives 409. A value over 64 KiB of compact JSON gives 413. The `tiller store` command applies the same checks |
 | `POST /api/runs` | Start a run by hand |
 | `GET /api/runs/:id` | Run record and steps |
 | `GET /api/runs/:id/events` | SSE for one run |
@@ -358,8 +358,8 @@ An agent is one file in the `agents/` folder of the installer's project. This is
 
 ```ts
 // agents/daily-digest/agent.ts
-import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
-import { fetchPage, kv } from "@jrnxf/agents/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/tiller/define"
+import { fetchPage, kv } from "@jrnxf/tiller/tools"
 
 import { mailSend } from "./tools/mail"
 import { rssFetch } from "./tools/rss"
@@ -386,7 +386,7 @@ A tool is one definition with a Zod input schema:
 
 ```ts
 // agents/tools/mail.ts
-import { defineTool } from "@jrnxf/agents/define"
+import { defineTool } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 export const mailSend = defineTool({
@@ -536,7 +536,7 @@ bun run check            bun run preflight: lint, format check, typecheck,
                          bun test, pack:check, test:e2e
 ```
 
-Since the app became a package, the `agents` command of a project (`agents start`, `agents dev`) replaces `bun run start` and the service part of `bun run dev`. The root `dev` script now runs only the Vite server of the console.
+Since the app became a package, the `tiller` command of a project (`tiller start`, `tiller dev`) replaces `bun run start` and the service part of `bun run dev`. The root `dev` script now runs only the Vite server of the console.
 
 ## 11. Project structure
 
@@ -554,7 +554,7 @@ platform/http/       Routes and SSE
 platform/db/         Database access and migrations
 platform/github/     GitHub App token and read client
 platform/tools/      Built-in tools: key-value store, fetch, files, shell, GitHub and Cloudflare reads
-platform/cli.ts      The `agents` command
+platform/cli.ts      The `tiller` command
 relay/               Cloudflare Worker that takes webhooks from the internet
 web/                 The UI
 web/src/components/ui/   shadcn components

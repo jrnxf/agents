@@ -358,7 +358,7 @@ Out of the mock and out of scope (section 12): the "Keep 7d more" and "Remove no
 
 ### 5.10 Files that the agent shows (chat.show)
 
-An agent with a workspace shows a file of its sandbox to the owner with the platform tool `chat.show` (`chatShow` in `@jrnxf/agents/tools`). Before it, a file went only from the owner to the agent.
+An agent with a workspace shows a file of its sandbox to the owner with the platform tool `chat.show` (`chatShow` in `@jrnxf/tiller/tools`). Before it, a file went only from the owner to the agent.
 
 1. The input is `path`, a file under `/work`, and an optional `caption` of up to 200 characters. A path outside `/work` fails the call.
 2. The tool has the effect `read` and needs no approval: the file goes only to the owner, in the console of the service.

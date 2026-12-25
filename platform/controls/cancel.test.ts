@@ -24,7 +24,7 @@ import echo from "@/tests/fixtures/agents/echo/agent"
 import slowTool from "@/tests/fixtures/agents/slow-tool/agent"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { ApiError, CancelRunResponse } from "../http/api-types"
 import type { Registry } from "../registry"

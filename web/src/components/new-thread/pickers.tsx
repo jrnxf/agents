@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 // The pickers in the foot of the new thread composer: the agent, the
 // repository, the model and the effort. Each one is a small button that
 // opens a menu. The agent and the repository menus search.

@@ -115,7 +115,7 @@ const systemRead: ReadCommand = ([name = "", ...args]) =>
  */
 export function unitSafe(
   path: string,
-  variable = "AGENTS_RUNNER_DATA",
+  variable = "TILLER_RUNNER_DATA",
 ): string {
   if (!isAbsolute(path) || /["'\\$\u2028\u2029]|\p{Cc}/u.test(path)) {
     throw new UnitError(
@@ -141,7 +141,7 @@ export function execWord(path: string): string {
 /** The folders that the `Environment=` lines of a unit text pin. */
 function pinned(text: string | null) {
   const value = (name: string) => {
-    const line = new RegExp(`^Environment="AGENTS_RUNNER_${name}=(.*)"$`, "m")
+    const line = new RegExp(`^Environment="TILLER_RUNNER_${name}=(.*)"$`, "m")
     return line.exec(text ?? "")?.[1]?.replaceAll("%%", "%")
   }
   return { data: value("DATA"), logs: value("LOGS") }
@@ -166,8 +166,8 @@ export function makeUnit(program: string, data: string, logs: string): string {
     "",
     "[Service]",
     `ExecStart=${execWord(program)}`,
-    `Environment=${quoted(`AGENTS_RUNNER_DATA=${unitSafe(data)}`)}`,
-    `Environment=${quoted(`AGENTS_RUNNER_LOGS=${unitSafe(logs, "AGENTS_RUNNER_LOGS")}`)}`,
+    `Environment=${quoted(`TILLER_RUNNER_DATA=${unitSafe(data)}`)}`,
+    `Environment=${quoted(`TILLER_RUNNER_LOGS=${unitSafe(logs, "TILLER_RUNNER_LOGS")}`)}`,
     "Restart=on-failure",
     `RestartSec=${THROTTLE_S}`,
     "KillMode=mixed",
@@ -220,7 +220,7 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
   /**
    * The folders of the runner. A unit pins them, so a status, a remove or a
    * second install from a shell with another environment finds the runner
-   * where it runs. An `AGENTS_RUNNER_DATA` set for an install wins.
+   * where it runs. An `TILLER_RUNNER_DATA` set for an install wins.
    */
   async function folders(installing: boolean) {
     const text = existsSync(unitPath) ? await readFile(unitPath, "utf8") : null
@@ -230,8 +230,8 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
       kept: string | undefined,
       base: string,
     ) => resolve(installing ? (set ?? kept ?? base) : (kept ?? set ?? base))
-    const data = pick(env.AGENTS_RUNNER_DATA, pin.data, fallback.data)
-    const logs = pick(env.AGENTS_RUNNER_LOGS, pin.logs, fallback.logs)
+    const data = pick(env.TILLER_RUNNER_DATA, pin.data, fallback.data)
+    const logs = pick(env.TILLER_RUNNER_LOGS, pin.logs, fallback.logs)
     return { data, logs }
   }
 
@@ -262,7 +262,7 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
     const { data, logs } = await folders(true)
     // A path that a unit cannot hold fails here, before any write.
     unitSafe(data)
-    unitSafe(logs, "AGENTS_RUNNER_LOGS")
+    unitSafe(logs, "TILLER_RUNNER_LOGS")
     const made = await mkdir(data, { recursive: true, mode: 0o700 })
     // The unit names the real path, so a link on the way to the data
     // folder that changes later cannot point systemd at another binary.

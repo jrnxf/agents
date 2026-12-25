@@ -219,7 +219,7 @@ export function denyLaterRun(home = homedir(), env: Env = process.env) {
   folders.push(defaultAgentsFolder(home))
   folders.push(join(home, ".ssh"))
   folders.push(
-    env.AGENTS_RUNNER_LOGS ?? defaultLogFolder(home, process.platform, env),
+    env.TILLER_RUNNER_LOGS ?? defaultLogFolder(home, process.platform, env),
   )
   for (const name of ["systemd", "environment.d", "autostart"]) {
     folders.push(...configHomes.map((folder) => join(folder, name)))

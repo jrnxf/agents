@@ -20,7 +20,7 @@ import {
   type ThreadLog,
   type ThreadStatus,
   type ThreadTurn,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import {
   CircleHelpIcon,
@@ -84,7 +84,7 @@ import type {
   SessionSource,
   SourceInfo,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /**
  * The parts that later issues give the view. Each is a plain slot: the view

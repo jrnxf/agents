@@ -7,7 +7,7 @@ import { and, asc, eq, sql } from "drizzle-orm"
 import { run, type Db } from "./pool"
 import { agentStore } from "./schema"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 import type { StoreEntry, ToolStore } from "../define"
 

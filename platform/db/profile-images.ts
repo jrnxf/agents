@@ -10,7 +10,7 @@ import type { ProfileImageSource } from "../profile/image"
 
 /**
  * The current approved profile of each repository, with its image file, for
- * `agents sandbox ensure --profiles`.
+ * `tiller sandbox ensure --profiles`.
  */
 export async function listCurrentProfiles(
   db: Db,

@@ -4,7 +4,7 @@
 // table). Hide keeps the shells and their screens. A tab's X ends its shell.
 // A shell that exits with code 0 closes its tab.
 
-import { TERMINALS_PER_THREAD } from "@jrnxf/agents/chat/protocol"
+import { TERMINALS_PER_THREAD } from "@jrnxf/tiller/chat/protocol"
 import { ChevronDownIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
 import * as React from "react"
 

@@ -26,7 +26,7 @@ import {
   type RunnerReason,
   type SeenBody,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { chmod, mkdtemp, rm } from "node:fs/promises"
 import {
   createServer,

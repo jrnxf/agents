@@ -60,7 +60,7 @@ export type LimitUnit = "usd" | "fraction" | "mb" | "gb" | "minutes"
  */
 export type LimitSetting = {
   key: string
-  /** `repository`: the run profile, `.agents/profile.jsonc`. */
+  /** `repository`: the run profile, `.tiller/profile.jsonc`. */
   where: "agent" | "host" | "retry" | "repository"
   change: "raise" | "lower"
 }

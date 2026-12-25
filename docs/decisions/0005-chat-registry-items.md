@@ -16,9 +16,9 @@ The parts are three shadcn registry items in `registry.json` at the root. The so
 | `chat-transcript` | `web/src/components/chat/*`, apart from the composer | Turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card |
 | `chat-composer` | `web/src/components/chat/composer*.tsx` | The text box, the attachments slot, the send and cancel buttons, and the queue |
 
-- A part takes the state of the chat client (`@jrnxf/agents/chat/client`) as props. It never calls the stream hook and never knows a URL.
+- A part takes the state of the chat client (`@jrnxf/tiller/chat/client`) as props. It never calls the stream hook and never knows a URL.
 - A part imports `@/components/ui/*` as each shadcn app does, and the item lists those ui items in `registryDependencies`. So each host gets them in its own style.
-- The two items above `chat-elements` list it as `@agents/chat-elements`. A host sets `"registries": { "@agents": "<the build folder>/{name}.json" }` in `components.json`. shadcn 4.23.1 reads an absolute path or a URL there, not a relative path.
+- The two items above `chat-elements` list it as `@tiller/chat-elements`. A host sets `"registries": { "@tiller": "<the build folder>/{name}.json" }` in `components.json`. shadcn 4.23.1 reads an absolute path or a URL there, not a relative path.
 - What only tiller has stays in `web/src/components/run/`. It reaches the parts through these seams:
   - `renderers` of `Transcript`: a part for each kind of item that the host adds, by its `type`. tiller adds its pull request row and its failure row. A failure of a whole run is such an item, not `tail`: an item keeps its place when a later run comes after it, and the host owns its words and its retry.
   - `sessionItems` of the chat client: the items of one segment of a session (`MarkerItem`, `UserItem`, `TurnItem`, and an `EventItem` for each host event kind), with the host items placed by step. It builds the turns one run at a time, so a wait between two runs of one log counts in no turn. tiller passes its steers, refusals and network lines as host items.
@@ -33,7 +33,7 @@ The parts are three shadcn registry items in `registry.json` at the root. The so
 
 A host installs the items so:
 
-1. Install `@jrnxf/agents` at the version of the checkout. The parts import its chat doors.
+1. Install `@jrnxf/tiller` at the version of the checkout. The parts import its chat doors.
 2. In a checkout of this repository at that version, run `bun run registry:build`.
 3. In the host, set the `@agents` registry to the absolute path of `dist/registry/{name}.json`.
 4. Run `bunx shadcn add <path>/chat-transcript.json <path>/chat-composer.json`.

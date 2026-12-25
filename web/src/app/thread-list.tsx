@@ -1,4 +1,4 @@
-import { hubRefusedDevice, titleOf } from "@jrnxf/agents/chat/client"
+import { hubRefusedDevice, titleOf } from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { appThreadList } from "@/api/thread-sources"
@@ -12,7 +12,7 @@ import type {
   OpenCard,
   ThreadList,
   ThreadListSnapshot,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 const ThreadListContext = React.createContext<{
   list: ThreadList

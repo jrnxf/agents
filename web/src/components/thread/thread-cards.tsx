@@ -12,7 +12,7 @@ import {
   type OpenApprovalCard,
   type OpenQuestionCard,
   type ThreadRow,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { Link } from "@tanstack/react-router"
 import {
   GitPullRequestIcon,
@@ -31,7 +31,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
-import type { TextPart } from "@jrnxf/agents/chat/protocol"
+import type { TextPart } from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 

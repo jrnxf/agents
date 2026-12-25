@@ -9,7 +9,7 @@ import {
   PROTOCOL_VERSION_HEADER,
   summaryFactsOf,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { createConnection, type Socket } from "node:net"
 import { join } from "node:path"

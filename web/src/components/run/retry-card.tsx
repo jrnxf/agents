@@ -11,7 +11,7 @@ import { inputText } from "@/components/chat/steps"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-import type { StreamStep } from "@jrnxf/agents/chat/client"
+import type { StreamStep } from "@jrnxf/tiller/chat/client"
 import type { ApiFailedRequest } from "@platform/http/api-types"
 
 import type { AnchorRef } from "@/components/chat/anchors"

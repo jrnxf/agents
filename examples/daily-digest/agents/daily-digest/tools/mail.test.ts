@@ -3,7 +3,7 @@ import {
   smtpTestAuth,
   startSmtpServer,
   type TestSmtpServer,
-} from "@jrnxf/agents/testing"
+} from "@jrnxf/tiller/testing"
 import {
   afterAll,
   beforeAll,
@@ -15,7 +15,7 @@ import {
 
 import { createMailSendTool, mailMessageId, type MailConfig } from "./mail"
 
-import type { ToolContext } from "@jrnxf/agents/define"
+import type { ToolContext } from "@jrnxf/tiller/define"
 
 let smtp: TestSmtpServer
 

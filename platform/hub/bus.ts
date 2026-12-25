@@ -24,7 +24,7 @@
 import {
   CLOSED_IDLE_SECONDS,
   type IdleTimeoutServer,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 
 import {
   createStreamEncoder,

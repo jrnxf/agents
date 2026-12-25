@@ -202,5 +202,5 @@ Agent time for each task counts the writing, the review and CI: the continue 1h3
 
 - A per-run memory limit (3.4, section 6).
 - A follow-up of a ticket run.
-- A continue from the `agents runs retry` command. It still refuses a ticket run.
+- A continue from the `tiller runs retry` command. It still refuses a ticket run.
 - An automatic continue. A retry stays the owner's click (ticket loop 5.3).

@@ -52,7 +52,7 @@ export function deviceClientOf(value: string): DeviceClient | "unknown" {
   return DEVICE_CLIENTS.find((client) => client === value) ?? "unknown"
 }
 
-// A name prints in a terminal (`agents devices list`) and in sentences of the
+// A name prints in a terminal (`tiller devices list`) and in sentences of the
 // app, such as "A new device paired: <name>." A control character (an escape
 // sequence) could forge another row. A format character could reverse the
 // text after the name (an unclosed U+202E) or make a name look blank (U+200B).

@@ -1,5 +1,5 @@
 // The fact of a paused pool, in the words of the console banner and of
-// `agents runs list` (credential health spec 4.7): "Plan token refused 14h
+// `tiller runs list` (credential health spec 4.7): "Plan token refused 14h
 // ago. 6 runs of 3 agents wait." The web app imports this file, so it reads
 // no clock and does no I/O.
 

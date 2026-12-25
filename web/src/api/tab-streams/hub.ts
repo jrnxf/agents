@@ -18,7 +18,7 @@ import {
   sseMessages,
   type Fetch,
   type SseMessage,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { replayCache, type ReplayCache } from "./replay"
 import { routeOf, type StreamRoute } from "./routes"

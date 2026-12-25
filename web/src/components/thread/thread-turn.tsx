@@ -21,8 +21,8 @@ import {
   type ThreadRow,
   type ThreadStep,
   type ThreadTurn,
-} from "@jrnxf/agents/chat/client"
-import { cutsOf } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { cutsOf } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   BanIcon,

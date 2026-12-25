@@ -1,4 +1,4 @@
-import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // An agent with `ask` tools for the approval tests (spec 5.7). Its tools are

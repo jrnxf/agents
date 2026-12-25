@@ -76,7 +76,7 @@ const SANDBOX = "agents-sandbox:2"
 
 const run = (deps: EnsureDeps) => ensureSandbox(deps, { claude: CLAUDE })
 
-describe("agents sandbox ensure", () => {
+describe("tiller sandbox ensure", () => {
   // Bug: "a deploy that changed only the Containerfile kept the old image",
   // and the service then refused every run with a workspace.
   test.each<[string, ImageLabels | undefined]>([
@@ -162,6 +162,6 @@ describe("agents sandbox ensure", () => {
   test("exits non-zero with the next command when the build fails", async () => {
     const podman = fakePodman(undefined, { buildCode: 125 })
     expect(await run(podman.deps)).toBe(1)
-    expect(podman.err.join("\n")).toContain("agents sandbox ensure")
+    expect(podman.err.join("\n")).toContain("tiller sandbox ensure")
   })
 })

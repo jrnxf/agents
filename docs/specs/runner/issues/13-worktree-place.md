@@ -17,7 +17,7 @@ Wave 7. Spec: [the runner](../spec.md), rule 4, sections 5.12 and 5.16, the owne
    - The folder of the place must be in a git repository and trusted (issue 12). Otherwise refuse `thread.create` with `not_a_repository` or `folder_untrusted`.
    - The base: `git fetch origin <default branch>` with a limit of 30s, then `origin/<default branch>`. With no `origin`, or when the fetch fails, the local default branch.
    - The branch: `agents/<slug>-<4 hex>`, from the first line of the first message.
-   - From the main checkout: `git worktree add -b <branch> <folder> <base>` for a new branch. A given `branch` that exists and is not checked out elsewhere gets `git worktree add <folder> <branch>`, with no `-b`. The folder is `~/.agents/worktrees/<repository name>/<branch slug>`, the owner's pick of question 7.3.
+   - From the main checkout: `git worktree add -b <branch> <folder> <base>` for a new branch. A given `branch` that exists and is not checked out elsewhere gets `git worktree add <folder> <branch>`, with no `-b`. The folder is `~/.tiller/worktrees/<repository name>/<branch slug>`, the owner's pick of question 7.3.
    - `thread.start` holds the new folder, the branch and `worktree: {main, base}`. A folder inside the repository maps to the same folder inside the worktree.
    - A failed step ends the first turn with a `result` of the status `error` and the subtype `worktree_failed`, with the last line of git in its message. `turn.retry` runs the steps again.
 5. The trust of a worktree. `trusted(folder)` of issue 12 also gives true for the folder of a row of `worktrees` whose main checkout is trusted.

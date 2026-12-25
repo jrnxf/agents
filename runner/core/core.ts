@@ -8,7 +8,7 @@ import {
   messageFits,
   REFUSAL,
   type HistoryPage,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -62,7 +62,7 @@ import type {
   ThreadPlace,
   ThreadState,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type {
   ApprovalAsk,

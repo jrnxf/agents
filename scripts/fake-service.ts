@@ -112,9 +112,9 @@ export type FakeServiceOptions = {
   staticDir?: string
   /** The tape that a run of `echo` with the input "tape" plays. */
   tape?: Tape
-  /** RUNS_API_TOKEN of the service, so `agents runs` reaches `agents dev`. */
+  /** RUNS_API_TOKEN of the service, so `tiller runs` reaches `tiller dev`. */
   runsToken?: string
-  /** TICKETS_API_TOKEN of the service, for `agents tickets list`. */
+  /** TICKETS_API_TOKEN of the service, for `tiller tickets list`. */
   ticketsToken?: string
 }
 
@@ -129,7 +129,7 @@ export type FakeService = {
   readonly session: string
   /**
    * The database of the service, for a command of the host that a test
-   * runs against it, such as `agents pair`.
+   * runs against it, such as `tiller pair`.
    */
   readonly databaseUrl: string
   /**
@@ -166,7 +166,7 @@ async function writeTwoApproved(dir: string): Promise<void> {
 // The init is the one of notes-plan, so the tools of failing-tool match.
 export const noResultInput = "no-result"
 export const noResultText =
-  "The feeds key is empty, so there is nothing to read. Add feed URLs with `agents store set failing-tool feeds '[...]'`, then start the run again."
+  "The feeds key is empty, so there is nothing to read. Add feed URLs with `tiller store set failing-tool feeds '[...]'`, then start the run again."
 const noResult = "no-result"
 
 function isDelta(m: Record<string, unknown>): boolean {

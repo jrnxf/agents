@@ -3,7 +3,7 @@
 // the input of a terminal. The key and the menu item of the shell reach the
 // drawer through `toggleTerminal`.
 
-import { TERMINAL_INPUT_MAX } from "@jrnxf/agents/chat/protocol"
+import { TERMINAL_INPUT_MAX } from "@jrnxf/tiller/chat/protocol"
 import * as React from "react"
 
 /** The threads whose drawer shows. */

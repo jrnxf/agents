@@ -5,7 +5,7 @@
 import {
   DEFAULT_RUNNER_SETTINGS,
   type RunnerView,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
@@ -33,7 +33,7 @@ import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
-import type { KeepAwake } from "@jrnxf/agents/chat/protocol"
+import type { KeepAwake } from "@jrnxf/tiller/chat/protocol"
 
 import type { RunnerUpdateState, ShellApi } from "../../../desktop/contract"
 

@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["import", "typescript", "unicorn", "react", "jsx-a11y"],
-  "jsPlugins": ["@shadcn/lint", "./scripts/lint/agents-plugin.ts"],
+  "jsPlugins": ["@shadcn/lint", "./scripts/lint/tiller-plugin.ts"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn",
@@ -122,10 +122,10 @@
       }
     ],
 
-    "agents/chat-wall": "error",
-    "agents/desktop-wall": "error",
-    "agents/drizzle-run": "error",
-    "agents/podman-boundary": "error"
+    "tiller/chat-wall": "error",
+    "tiller/desktop-wall": "error",
+    "tiller/drizzle-run": "error",
+    "tiller/podman-boundary": "error"
   },
   "overrides": [
     {
@@ -150,15 +150,15 @@
     },
     {
       "files": ["platform/sandbox/podman*", "platform/sandbox/egress.ts"],
-      "rules": { "agents/podman-boundary": "off" }
+      "rules": { "tiller/podman-boundary": "off" }
     },
     {
       "files": ["platform/**/*.ts", "runner/**/*.ts", "scripts/**/*.ts"],
-      "rules": { "agents/no-raw-sql": "error" }
+      "rules": { "tiller/no-raw-sql": "error" }
     },
     {
       "files": ["**/*.test.ts", "**/*.sandbox.ts", "platform/testing/**"],
-      "rules": { "agents/no-raw-sql": "off" }
+      "rules": { "tiller/no-raw-sql": "off" }
     },
     {
       "files": ["chat/client/threads/**"],

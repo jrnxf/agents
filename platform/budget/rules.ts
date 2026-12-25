@@ -27,7 +27,7 @@ import {
   type Period,
 } from "./samples"
 
-import type { TokenCounts } from "@jrnxf/agents/chat/protocol"
+import type { TokenCounts } from "@jrnxf/tiller/chat/protocol"
 
 import type { AtBudget, Pool } from "../define"
 

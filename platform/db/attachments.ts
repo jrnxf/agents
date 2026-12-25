@@ -26,8 +26,8 @@ import type {
   Json,
   NoteEvent,
   SteerEvent,
-} from "@jrnxf/agents/chat/protocol"
-import type { ImageType } from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/protocol"
+import type { ImageType } from "@jrnxf/tiller/chat/server"
 import type { PoolClient } from "pg"
 
 export type AttachmentKind = "image" | "file"

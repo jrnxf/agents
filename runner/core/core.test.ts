@@ -3,7 +3,7 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -58,7 +58,7 @@ import type {
   SendHow,
   SessionState,
   SlashCommand,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type {
   ApprovalAsk,

@@ -3,12 +3,12 @@
 # Chromium with `agent-browser`, socat
 # for the relays to the egress and model proxies, and the `claude` binary of
 # the pinned Agent SDK (M4 6.12).
-# Build it with `agents sandbox ensure` or `agents sandbox build`. It is for
+# Build it with `tiller sandbox ensure` or `tiller sandbox build`. It is for
 # Linux on x86_64, as the host is (docs/host.md).
 #
 # The build gets the binary from the installed SDK, as the build context
 # `claude`, with its version and the checksum of the SDK manifest as ARGs.
-# `agents sandbox build` passes all three. Nothing is downloaded for it.
+# `tiller sandbox build` passes all three. Nothing is downloaded for it.
 #
 # Each tool has a pinned version. To change one, change its ARG, and for Bun,
 # Node, uv and agent-browser also the checksum of the file of that version. The
@@ -191,9 +191,9 @@ COPY --chmod=0755 live-output /usr/local/bin/live-output
 LABEL agents.live-output="1"
 
 # The hash of the build files: this file and each file that it copies.
-# `agents sandbox build` passes it. The service and `agents sandbox ensure`
+# `tiller sandbox build` passes it. The service and `tiller sandbox ensure`
 # compare it with the hash of their own build files, so a change of a build
 # file that changes no other label still makes the image stale.
-ARG AGENTS_BUILD
-RUN test -n "${AGENTS_BUILD}"
-LABEL agents.build="${AGENTS_BUILD}"
+ARG TILLER_BUILD
+RUN test -n "${TILLER_BUILD}"
+LABEL agents.build="${TILLER_BUILD}"

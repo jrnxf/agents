@@ -20,7 +20,7 @@ import {
   type ThreadOwner,
   type ThreadState,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 import { connections } from "../../access/connections"

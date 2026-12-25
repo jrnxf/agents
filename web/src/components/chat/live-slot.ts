@@ -2,7 +2,7 @@
 // does not flicker or jump", 4.3): hidden, visible, lingering, then folded
 // or kept. All times are on the service clock. No React and no DOM, so
 // `bun test` covers it.
-import { callPhase, type OutlineCall } from "@jrnxf/agents/chat/client"
+import { callPhase, type OutlineCall } from "@jrnxf/tiller/chat/client"
 
 import { FLIP_BACK_HOLD_MS, MIN_DISPLAY_MS, REVEAL_MS } from "./live-timing"
 

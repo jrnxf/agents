@@ -3,7 +3,7 @@
 // left in `running`, and then serves the API and the UI. From the start, the
 // sweeper removes what runs left in Podman (M4 6.6).
 //
-//   agents start           (platform/cli.ts)
+//   tiller start           (platform/cli.ts)
 //
 // With the relay settings (M2 spec 5.2), the puller reads the queue of the
 // relay beside the queue worker.
@@ -535,7 +535,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       publishTicketChange,
       { log },
     )
-    // `agents devices remove` removes in its own process, so the service
+    // `tiller devices remove` removes in its own process, so the service
     // hears each removal through Postgres and closes its streams.
     accessRemovals = watchCredentialRemovals({
       databaseUrl: config.databaseUrl,

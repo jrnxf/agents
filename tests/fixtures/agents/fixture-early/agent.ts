@@ -1,4 +1,4 @@
-import { definePlaceholder } from "@jrnxf/agents/define"
+import { definePlaceholder } from "@jrnxf/tiller/define"
 
 export default definePlaceholder({
   id: "fixture-early",

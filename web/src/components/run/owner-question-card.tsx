@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
-import type { StepApproval } from "@jrnxf/agents/chat/client"
+import type { StepApproval } from "@jrnxf/tiller/chat/client"
 
 import type { AnchorRef } from "@/components/chat/anchors"
 import type { HostApprovalCard } from "@/components/chat/approval-card"

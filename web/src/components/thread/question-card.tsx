@@ -13,7 +13,7 @@ import {
   type AnsweredQuestion,
   type OpenQuestionCard,
   type QuestionDraft,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   CheckIcon,
   CircleHelpIcon,
@@ -27,7 +27,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { isTextTarget, openLayer } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
-import type { QuestionItem, QuestionReply } from "@jrnxf/agents/chat/protocol"
+import type { QuestionItem, QuestionReply } from "@jrnxf/tiller/chat/protocol"
 
 /** The answer of `question.answer`. */
 export type QuestionAnswer = "skip" | { answers: QuestionReply[] }
