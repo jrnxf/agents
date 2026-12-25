@@ -234,7 +234,7 @@ export function NotificationsSetting() {
         : denied
           ? "Blocked. Allow them in the settings of the browser."
           : keyFailed
-            ? "The service did not answer. Reload the page to try again."
+            ? "The push key did not load. Reload the page to try again."
             : subscription.data?.kind === "unavailable"
               ? "They could not start. Reload the page to try again."
               : null

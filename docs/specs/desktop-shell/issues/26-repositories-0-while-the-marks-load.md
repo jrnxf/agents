@@ -1,6 +1,6 @@
 # The sidebar shows "Repositories 0" while the marks load
 
-Status: built in the branch of the PR "fix(web): show no false repositories count and say why push is off". Found in the review of PR 857.
+Status: built in PR 906. Found in the review of PR 857.
 
 Spec: [the desktop shell](../spec.md), section 5.12, the Workspace row (Repositories shows a count).
 
