@@ -1,4 +1,3 @@
-import { TRUST_KEY } from "@jrnxf/agents/chat/client"
 // The shape check of a skeleton. A dev web build reads the fake thread
 // source in the page, and the fake service serves it. The check holds the
 // data of the page a few seconds, so the skeleton shows, then lets it load.
@@ -37,6 +36,8 @@ import { TRUST_KEY } from "@jrnxf/agents/chat/client"
 // measure: a width of 768px or more on the new thread page, a failed build,
 // a timeout, a missing part or an error in the page. A page error stops the
 // check at once and prints its stack.
+
+import { TRUST_KEY } from "@jrnxf/agents/chat/client"
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
 import { mkdir, writeFile } from "node:fs/promises"
@@ -574,10 +575,14 @@ async function main(): Promise<number> {
           `| ${part}${saved ? " (saved)" : ""} | ${cells.join(" | ")} |`,
         )
       }
-      const lost =
-        skeletons.length === 0
-          ? missing(screen, undefined, loaded)
-          : skeletons.flatMap((frame) => missing(screen, frame, loaded))
+      // A part missing from several skeleton frames counts once.
+      const lost = [
+        ...new Set(
+          skeletons.length === 0
+            ? missing(screen, undefined, loaded)
+            : skeletons.flatMap((frame) => missing(screen, frame, loaded)),
+        ),
+      ]
       const moves = new Map(
         (loaded === undefined
           ? []
