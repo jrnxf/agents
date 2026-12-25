@@ -813,7 +813,9 @@ describe("threadTurns", () => {
     const [waits] = threadTurns({ log: play(pending), now: 2 * s, clock })
     expect(waits?.waiting).toBe(true)
     expect(waits?.liveStep).toBeNull()
-    expect(waits?.fold).toMatchObject({ steps: 1 })
+    // Bug: the fold said "Worked for 13s" while the card waited, then
+    // "Working 12s" after the answer. The turn runs, so the fold stays live.
+    expect(waits?.fold).toMatchObject({ steps: 1, live: true })
     expect(waits?.steps.map((step) => step.argument)).toContain("bun run notes")
     const said = play([
       ...pending.slice(0, 2),
