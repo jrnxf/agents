@@ -147,9 +147,12 @@ export function PlaceLine({
             className="size-3.5"
           />
           {/* Under 10rem the name gets a few pixels at most, and the line
-              reads "GA · · This Mac": an empty item between two dots. So the
-              name and its dot go, and the mark stays. */}
-          <span className="min-w-0 truncate @max-[10rem]/phone-title:hidden">
+              would read "GA · · This Mac": an empty item between two dots.
+              So the name and its dot go from sight, and the mark stays. A
+              screen reader still reads the name, as the mark is hidden from
+              it. Above 10rem the name keeps 2rem, and a long place
+              truncates in its stead. */}
+          <span className="min-w-8 truncate @max-[10rem]/phone-title:sr-only @max-[10rem]/phone-title:min-w-0">
             {label}
           </span>
           <span aria-hidden className="@max-[10rem]/phone-title:hidden">

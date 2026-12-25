@@ -208,13 +208,13 @@ export function ApprovalCard({
             className="flex flex-wrap items-center justify-end gap-2"
           >
             {answer === undefined ? (
-              <span className="mr-auto min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
                 The run waits for an answer.{" "}
                 {controls.elsewhere ?? "Answer it where the session runs."}
               </span>
             ) : (
               <>
-                <span className="mr-auto min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1 basis-40 text-xs text-muted-foreground">
                   The run waits until you answer.
                 </span>
                 {/* The buttons wrap as one, under the text, on a narrow card. */}
