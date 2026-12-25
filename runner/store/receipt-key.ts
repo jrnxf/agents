@@ -115,7 +115,7 @@ function readKey(file: string): Uint8Array {
     // missing file. The folder itself was read already.
     if ((error as NodeJS.ErrnoException).code === "ELOOP") {
       throw new Error(
-        `The receipt key ${file} is a link. Move the file that it points to into its place. With no such file, remove the link: ${NEW_KEY}`,
+        `The receipt key ${file} is a link. Remove the link: ${NEW_KEY}`,
         { cause: error },
       )
     }
@@ -126,6 +126,11 @@ function readKey(file: string): Uint8Array {
     if (!stat.isFile()) {
       throw new Error(
         `The receipt key ${file} is not a file. Move it away, and put the key file back. With no key file, only move it away: ${NEW_KEY}`,
+      )
+    }
+    if (stat.size !== KEY_BYTES) {
+      throw new Error(
+        `The receipt key ${file} has ${stat.size} bytes, not ${KEY_BYTES}. Put back the key file from a backup. With no backup, remove it: ${NEW_KEY}`,
       )
     }
     // No name: the file was removed after the open.
@@ -139,11 +144,6 @@ function readKey(file: string): Uint8Array {
     if (uid !== undefined && stat.uid !== uid) {
       throw new Error(
         `The receipt key ${file} belongs to another user. Remove it: ${NEW_KEY}`,
-      )
-    }
-    if (stat.size !== KEY_BYTES) {
-      throw new Error(
-        `The receipt key ${file} has ${stat.size} bytes, not ${KEY_BYTES}. Put back the key file from a backup. With no backup, remove it: ${NEW_KEY}`,
       )
     }
     // A copy or a restore can give the file a wider mode.
