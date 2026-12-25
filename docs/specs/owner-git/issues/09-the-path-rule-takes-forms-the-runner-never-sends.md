@@ -22,7 +22,7 @@ The schema of `git.commit` takes any path that is not empty (`chat/protocol/comm
 
 1. Export `wirePath` from `runner/thread/changes.ts` (`:535`).
 2. In `commit`, refuse a path unless `wirePath(bytes.toString("latin1")).path` is the same as the path.
-3. Remove the checks that this rule covers (`runner/github/commit.ts:98` and `:105-117`), and make the doc comment true.
+3. Remove the checks that this rule covers (`runner/github/commit.ts:98` and `:105-117`), and make the doc comment true. The new rule does not refuse a 0 byte, because `wirePath` gives a NUL back as `"\000"`. `pathProblem` (`runner/github/commit.ts:69`, called at `:271`) still refuses it, so the doc comment says so.
 
 ## Acceptance check
 

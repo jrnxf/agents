@@ -45,5 +45,5 @@ Sources of each fact:
 - A deleted row in a folder the runner cannot search becomes uncounted with no deleted mark: read, uncountUnsearchable at runner/thread/changes.ts:1194-1228 on origin/main 195be5f48.
 - That git lists the committed file as deleted in the closed folder: not measured (the likely cause).
 - The grey dot marks a file that is not committed: read, docs/specs/thread-screens/spec.md:293 on origin/main 16bfeec55.
-- The closed-folder tests skip as root: read, runner/thread/changes.test.ts:226-272 (skipIf at :230) on origin/main 195be5f48.
+- The closed-folder tests skip as root: read, runner/thread/changes.test.ts:226-256 (skipIf at :230) on origin/main 195be5f48.
 -->

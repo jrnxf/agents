@@ -42,7 +42,7 @@ Sources of each fact:
 - The thread screens spec says ""not counted" for a new file that the runner did not count": read, docs/specs/thread-screens/spec.md:293 on origin/main 1758113c5.
 - A modified file at mode 000 and a row in a closed folder reach the mark: read by the PR 826 re-check, and by the PR 826 writer for the blocked folder and the unreadable file. On origin/main 195be5f48: unreadable() at runner/thread/changes.ts:1153-1192 and uncountUnsearchable() at :1194-1228 (read).
 - A name that is not UTF-8 and a row past the cap of 1000 names get `uncounted`: read, runner/thread/changes.ts:827-829, :1108-1110 and :1116-1132 on origin/main 195be5f48.
-- PR 850 kept the text of `uncounted` and put `unreadable` after `uncommitted`: read, chat/protocol/session.ts:479-494 and chat/client/thread-panel.ts:327-335 on origin/main 195be5f48. PR 860 is open and changes sections 5.18, 5.3 and 5.8 of the two specs: read, its diff at head d51b5f2c5.
+- PR 850 kept the text of `uncounted` and put `unreadable` after `uncommitted`: read, chat/protocol/session.ts:479-494 and chat/client/thread-panel.ts:327-335 on origin/main 195be5f48. PR 860 is open and changes sections 5.18, 5.3 and 5.8 of the two specs: read, its diff at head 921f95cbe.
 - The label "not counted" is still true: read, web/src/components/thread/thread-panel.tsx:625-627 on origin/main 195be5f48.
 - The new wording: the re-check's proposed fix.
 - The owner agreed to a follow-up issue: read, the base ruling on the PR 826 fix round 1 report.

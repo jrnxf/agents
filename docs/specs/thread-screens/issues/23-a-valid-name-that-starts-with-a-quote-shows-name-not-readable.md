@@ -40,5 +40,5 @@ Sources of each fact:
 - The label "name not readable": read, web/src/components/thread/thread-panel.tsx:615-619 on origin/main 195be5f48.
 - "lead.txt gets unreadable: true in the read, and its commit by the quoted path succeeds: measured, git 2.54.0 on a Mac, on origin/main e20a5f505. wirePath and runner/github/commit.ts are the same on 195be5f48 (read).
 - The spec text of the mark: read, docs/specs/thread-screens/spec.md:293 on origin/main 195be5f48.
-- PR 860 changes sections 5.3 and 5.8 of this spec: read, its diff at head d51b5f2c5.
+- PR 860 changes sections 5.3 and 5.8 of this spec: read, its diff at head 921f95cbe.
 -->

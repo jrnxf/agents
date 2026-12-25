@@ -35,7 +35,7 @@ One runner test, bug name "an E2BIG from long filter driver names blames hooks".
 
 ## Dependencies
 
-Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`). PR 859 (merged) added a refusal to `noFilters` in the same file (`:314`). PR 850 (merged) changed `gitOnce` and the `input` type of `git` and `gitOnce` in `runner/github/git.ts`, but not their `E2BIG` catch. It also added a third diff in `readDiff` that catches an `E2BIG` and keeps the rows with no counts (`runner/thread/changes.ts:1122-1131`). The one of this issue and thread protocol issue 22 that lands second rebases on the other.
+Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`). PR 859 (merged) added a refusal to `noFilters` in the same file (`:314`). PR 850 (merged) changed only the `input` type of `git` and `gitOnce` in `runner/github/git.ts`, but not their `E2BIG` catch. It also added a third diff in `readDiff` that catches an `E2BIG` and keeps the rows with no counts (`runner/thread/changes.ts:1122-1132`). The one of this issue and thread protocol issue 22 that lands second rebases on the other.
 
 <!--
 Sources of each fact:
