@@ -219,8 +219,14 @@ export type ThreadTurn = {
    * steps.
    */
   answer: { lead: string; body: string; streaming: boolean } | null
-  /** The stop line, the limit line and the refusal line, in that order. */
+  /** The refusal lines, the merge lines, the limit line and the stop line, in that order. */
   lines: ThreadLine[]
+  /**
+   * The last of `lines` ends the turn: the limit line or the stop line. The
+   * stop line can show before the result comes, and it still ends the turn.
+   * A merge line can show while the turn runs, and it does not end it.
+   */
+  lineEnds: boolean
   /** The pull requests that the turn opened or linked, in log order. */
   pullRequests: PullRequestLine[]
   /**
@@ -967,6 +973,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       const from = noticeFromOf(message)
       return from === null ? [] : [{ from, text: message.text }]
     })
+    const stopped = stoppedLine(entries, log.entries, notices)
     const lines = [
       ...refusals,
       ...entries.flatMap(({ event }): ThreadLine[] => {
@@ -982,7 +989,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
           : []
       }),
       limit,
-      stoppedLine(entries, log.entries, notices),
+      stopped,
     ].filter((line): line is ThreadLine => line !== null)
     const answers = answerLines(
       entries,
@@ -1061,6 +1068,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
               streaming: running && !waiting,
             },
       lines,
+      lineEnds: limit !== null || stopped !== null,
       pullRequests: entries.flatMap(({ event }) => {
         const line = pullRequestLineOf(event)
         return line === null ? [] : [line]
