@@ -131,10 +131,12 @@ test("each config file, included file, hooks folder and program of a config coun
       "tools/ssh",
       "/opt/my tools/ssh",
       "./tools/conv",
+      "!./pager",
       "./pager",
       "/home/user/bin/edit",
       "/srv/w/fsmon.sh",
       "/srv/w/after.sh",
+      "!/srv/w/helper.sh",
       "/srv/w/helper.sh",
       "/srv/w/my",
       "/srv/w/my clean.sh",
@@ -149,6 +151,7 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/key.sh",
       "/srv/w/trailer.sh",
       "/srv/w/see.sh",
+      "!/srv/w/alias.sh",
       "/srv/w/alias.sh",
       "/srv/w/inner.sh",
       "exec /srv/w/inner.sh --fast",
@@ -324,6 +327,44 @@ test("a hook of the config, a path after an option letter, and a quoted script c
     "/h/bin/edit",
   )
   expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
+  // Git and the shell end a word only at a space, a tab or a newline.
+  expect(programs("core.fsmonitor", "/srv/w/a\u00a0b/m.sh").programs).toEqual([
+    "/srv/w/a\u00a0b/m.sh",
+  ])
+  expect(programs("core.editor", "\u00a0lnk/run.sh").programs).toEqual([
+    "\u00a0lnk/run.sh",
+  ])
+  // A shell ends a command at an operator in a quoted word too.
+  expect(
+    programs("core.editor", "sh -c 'true;/srv/w/a.sh'").programs,
+  ).toContain("/srv/w/a.sh")
+  // A shell that runs a word again also removes its quotes and backslashes.
+  expect(
+    programs("core.editor", `sh -c "'/srv/w/a'" '"/srv/w/b"' '\\/srv/w/c'`)
+      .programs,
+  ).toEqual(expect.arrayContaining(["/srv/w/a", "/srv/w/b", "/srv/w/c"]))
+  // A shell does not expand a tilde with a quoted character after it.
+  expect(programs("core.editor", `sh -c "~'/x'"`).unsafe).toBe(true)
+  // In double quotes, a shell keeps most backslashes.
+  expect(programs("core.editor", `"\\l"/x`).programs).toContain("\\l/x")
+  // A nested command keeps the thread path.
+  const joined = "sh -c '/srv/w/a\\'\"\n\"'b/x'"
+  expect(programs("core.editor", joined).programs).toContain("/srv/w/ab/x")
+  // A nested home path in quotes is unsafe.
+  const deep = String.raw`sh -c "sh -c \"sh -c \\\"~'/x'\\\"\""`
+  expect(programs("core.editor", deep).unsafe).toBe(true)
+  // A nested command in quotes keeps the thread path.
+  const quoted = "sh -c '\"/srv/w/a\\'\"\n\"'b/x\"'"
+  expect(programs("core.editor", quoted).programs).toContain("/srv/w/ab/x")
+  // A nested command keeps a later path.
+  const later = "sh -c 'true #\\'\"\n\"'/srv/w/x'"
+  expect(programs("core.editor", later).programs).toContain("/srv/w/x")
+  // A nested word that is not a script keeps its paths.
+  const piped = "!echo '#x /srv/w/x' | xargs -n1 sh"
+  expect(programs("alias.x", piped).programs).toContain("/srv/w/x")
+  // Each word of a nested command starts fresh.
+  const fresh = "sh -c 'true \"\" #\\'\"\n\"'/srv/w/x'"
+  expect(programs("core.editor", fresh).programs).toContain("/srv/w/x")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
