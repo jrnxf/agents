@@ -67,7 +67,7 @@ import { useThreadActions } from "./thread-actions"
 import { ChildCard } from "./thread-cards"
 import { ThreadFiles } from "./thread-files"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
-import { useThreadViewLog } from "./thread-log-context"
+import { useThreadViewEntries } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { ThreadCallDetail, useWholeText } from "./whole-text"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -311,48 +311,61 @@ function Fold({
         )}
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
-        <div className="flex flex-col gap-px pt-1.5">
-          {steps.map((step) => {
-            const row = (
-              <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
-            )
-            // The diff first, since the call detail also matches an Edit or a Write.
-            const diff = stepDiff(step.step)
-            if (diff !== null) {
-              return (
-                <StepDiff
-                  key={step.step.step}
-                  step={step.step}
-                  diff={diff}
-                  row={(toggle) => React.cloneElement(row, { toggle })}
-                />
-              )
-            }
-            if (opensDetail(step)) {
-              return <CallStep key={step.step.step} step={step} row={row} />
-            }
-            const thought =
-              step.step.kind === "thinking"
-                ? thoughtSource(
-                    turn.stepEnds.get(step.step.step),
-                    step.argument,
-                  )
-                : null
-            return thought === null ? (
-              <React.Fragment key={step.step.step}>{row}</React.Fragment>
-            ) : (
-              <NoteTarget
-                key={step.step.step}
-                seq={thought.seq}
-                source={thought.text}
-              >
-                {React.cloneElement(row, { source: thought.pieces })}
-              </NoteTarget>
-            )
-          })}
-        </div>
+        <FoldSteps turn={turn} steps={steps} />
       </CollapsibleContent>
     </Collapsible>
+  )
+}
+
+/**
+ * The rows of an open fold. The panel of a closed fold draws no children,
+ * so a closed fold reads no diff.
+ */
+function FoldSteps({
+  turn,
+  steps,
+}: {
+  turn: ThreadTurn
+  steps: readonly ThreadStep[]
+}) {
+  return (
+    <div className="flex flex-col gap-px pt-1.5">
+      {steps.map((step) => {
+        const row = (
+          <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
+        )
+        // The diff first, since the call detail also matches an Edit or a Write.
+        const diff = stepDiff(step.step)
+        if (diff !== null) {
+          return (
+            <StepDiff
+              key={step.step.step}
+              step={step.step}
+              diff={diff}
+              row={(toggle) => React.cloneElement(row, { toggle })}
+            />
+          )
+        }
+        if (opensDetail(step)) {
+          return <CallStep key={step.step.step} step={step} row={row} />
+        }
+        const thought =
+          step.step.kind === "thinking"
+            ? thoughtSource(turn.stepEnds.get(step.step.step), step.argument)
+            : null
+        return thought === null ? (
+          <React.Fragment key={step.step.step}>{row}</React.Fragment>
+        ) : (
+          <NoteTarget
+            key={step.step.step}
+            seq={thought.seq}
+            source={thought.text}
+          >
+            {React.cloneElement(row, { source: thought.pieces })}
+          </NoteTarget>
+        )
+      })}
+    </div>
   )
 }
 
@@ -558,10 +571,10 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
 function TakenLine({ draft }: { draft: string | undefined }) {
   const actions = useThreadActions()
   const sent = useSentCommands(actions?.threadId ?? null)
-  const log = useThreadViewLog()
+  const entries = useThreadViewEntries()
   const own =
     draft === undefined ? undefined : sent.find((s) => s.draft === draft)
-  if (own === undefined || log === null) return null
+  if (own === undefined || entries === null) return null
   return (
     <DeliveryLine
       // Close under the message, as round 12 draws it.
@@ -569,7 +582,7 @@ function TakenLine({ draft }: { draft: string | undefined }) {
       delivery={deliveryOf(own, {
         mailbox: [],
         queued: [],
-        entries: log.entries,
+        entries,
       })}
     />
   )
