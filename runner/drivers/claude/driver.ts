@@ -58,7 +58,9 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
 import {
+  EXIT_PLAN_TOOL,
   isStored,
+  OWNER_PLAN_DENY,
   questionItemsSchema,
   type JsonObject,
   type QuestionItem,
@@ -683,11 +685,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // approved ExitPlanMode would change nothing. Claude Code takes a
       // deny of it as "keep planning". A plan that the agent took by itself
       // still asks: options with no mode follow only plan, the owner mode not.
-      if (toolName === "ExitPlanMode" && config.ownerMode?.() === PLAN_MODE) {
+      if (toolName === EXIT_PLAN_TOOL && config.ownerMode?.() === PLAN_MODE) {
         return {
           behavior: "deny",
-          message:
-            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
+          message: OWNER_PLAN_DENY,
           toolUseID: options.toolUseID,
         }
       }

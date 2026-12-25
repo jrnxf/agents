@@ -90,19 +90,20 @@ const COMMAND_KEY = new RegExp(
       "svn(-remote\\..+)?\\.authorsprog",
     ].join("|") +
     ")$",
+  "s",
 )
 
 /**
  * The keys whose value runs as a shell command only when it starts with
  * `!`: an alias, and the update mode of a submodule.
  */
-const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/s
 
 /**
  * The keys whose value is a remote address: an `ext::` address is a command
  * that git runs (git-remote-ext(1)).
  */
-const URL_KEY = /^remote\..+\.(url|pushurl)$/
+const URL_KEY = /^remote\..+\.(url|pushurl)$/s
 
 /** The prefix of an address of the `ext` transport. */
 const EXT = "ext::"
@@ -111,31 +112,44 @@ const EXT = "ext::"
 const MAX_DEPTH = 8
 
 /**
- * The words of a command as the shell splits them: at a space and at each
- * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
- * `!` (a shell command of git) is not part of a word.
+ * The words of a command as the shell splits them: at a space, a tab, a
+ * newline and each of ``;&|()<>` ``, with the quotes and the backslashes
+ * removed.
  */
-function wordsOf(command: string): string[] {
-  const text = command.trim().replace(/^!/, "")
+function wordsOf(command: string, comments = false): string[] {
+  const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
+  let quoted = false
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
     if (quote !== null) {
       if (char === quote) quote = null
-      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+      else if (char === "\\" && quote === '"' && text[at + 1] === "\n") {
+        at += 1
+      } else if (
+        char === "\\" &&
+        quote === '"' &&
+        /[$`"\\\n]/.test(text[at + 1] ?? "")
+      ) {
         at += 1
         word += text[at] ?? ""
       } else word += char
     } else if (char === '"' || char === "'") {
       quote = char
+      quoted = true
+    } else if (comments && char === "#" && word === "" && !quoted) {
+      while (at + 1 < text.length && text[at + 1] !== "\n") at += 1
+    } else if (char === "\\" && text[at + 1] === "\n") {
+      at += 1
     } else if (char === "\\" && at + 1 < text.length) {
       at += 1
       word += text[at] ?? ""
-    } else if (/[\s;&|()<>`]/.test(char)) {
+    } else if (/[ \t\n;&|()<>`]/.test(char)) {
       if (word !== "") words.push(word)
       word = ""
+      quoted = false
     } else {
       word += char
     }
@@ -176,14 +190,16 @@ function addPrograms(
   depth = 0,
 ): boolean {
   for (const word of words) {
-    // A word with a space is split again, and its own words get the check
-    // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
-    // is a path with a space that no shell expands.
-    const split = /\s/.test(word)
+    // A word with a blank, a shell operator, a quote or a backslash is split
+    // again, and its own words get the check of a `$`: `sh -c './bin/x "$@"'
+    // --` runs `./bin/x`. As one word it is a path that no shell expands.
+    const split = /[ \t\n;&|()<>'"\\]/.test(word)
+    if (/^~[^/]/.test(word)) return false
     if (split) {
       if (depth >= MAX_DEPTH) return false
-      if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
-    } else if (/^~[^/]/.test(word)) return false
+      const parts = new Set([...wordsOf(word), ...wordsOf(word, true)])
+      if (!addPrograms([...parts], home, programs, depth + 1)) return false
+    }
     // The shell expands a glob or a brace to paths that the rule does not
     // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
     // `..` with no `/` (`cd .?`, `cd .$E.`).
@@ -236,7 +252,11 @@ function addCommand(
 ): boolean {
   if (/\\\r?\n/.test(command) || /`/.test(command)) return false
   if (/\$(?![#?])/.test(command)) return false
-  return addPrograms(wordsOf(command), home, programs)
+  // Git drops a leading `!` of an alias, a submodule update and a credential
+  // helper, and keeps it for each other key, so both readings count.
+  const text = command.trimStart()
+  const bang = text.startsWith("!") ? wordsOf(text.slice(1)) : []
+  return addPrograms([...wordsOf(command), ...bang], home, programs)
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */
@@ -267,7 +287,7 @@ function folderOf(path: string): string {
  * when it is not the name of a remote.
  */
 const REMOTE_KEY =
-  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/
+  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/s
 
 /**
  * The path of the local repository that a remote address names, or null
@@ -357,7 +377,7 @@ export function configPaths(
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
-    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/is.exec(named)?.[1]
     const ext = base?.startsWith(EXT)
       ? base
       : URL_KEY.test(key) && value.startsWith(EXT)
@@ -400,7 +420,7 @@ export function configPaths(
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
     // a `/` runs as a path from the work tree, which the rule does not read.
-    if (/^remote\..+\.vcs$/.test(key) && value.includes("/")) {
+    if (/^remote\..+\.vcs$/s.test(key) && value.includes("/")) {
       unsafe = true
       commands = true
       continue
@@ -410,7 +430,7 @@ export function configPaths(
     // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`
     // through a link) can differ at the agent's git call, so the rule cannot
     // know that the file stays out.
-    if (/^includeif\..+\.path$/.test(key)) {
+    if (/^includeif\..+\.path$/s.test(key)) {
       unsafe = true
       continue
     }
