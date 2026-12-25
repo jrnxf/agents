@@ -247,3 +247,20 @@ test("approve removal refuses when the files come back or the approval is not th
   expect((other as ProfileApprovalError).code).toBe("changed")
   expect((await getApprovedProfile(db, "example/back"))?.hash).toBe(hash)
 })
+
+test("approve removal in one repository keeps the same profile approved in another", async () => {
+  const { mirrors, push, remove } = branch()
+  const heads = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  // The same files in two repositories have the same hash.
+  push("7", '{ "version": 1, "limits": { "memoryMb": 6144 } }')
+  const shown = await heads.view("example/one")
+  const hash = shown.head?.hash ?? ""
+  await heads.approve("example/one", hash)
+  await heads.approve("example/two", hash)
+
+  remove("8")
+  await heads.remove("example/one", hash)
+
+  expect(await getApprovedProfile(db, "example/one")).toBeNull()
+  expect((await getApprovedProfile(db, "example/two"))?.hash).toBe(hash)
+})
