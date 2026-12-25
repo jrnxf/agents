@@ -701,17 +701,7 @@ function RunViewInner({
                   follow-up. The composer holds its place, so it does not
                   pop in or out when the state changes. */}
               <div inert={queued || ending} className="contents">
-                <Composer
-                  run={run}
-                  mode={
-                    state === "running" || queued
-                      ? "steer"
-                      : state === "waiting"
-                        ? "note"
-                        : "follow-up"
-                  }
-                  view={view}
-                />
+                <Composer run={run} state={state} view={view} />
               </div>
             </div>
           </div>

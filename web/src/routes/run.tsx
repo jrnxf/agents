@@ -22,9 +22,11 @@ import {
 } from "@/api/queries"
 import { refresh } from "@/api/refresh"
 import { useChatSession } from "@/api/sse"
+import { runStateOf } from "@/api/transcript"
 import { RunSkeleton } from "@/app/skeletons"
 import { SendArrival } from "@/components/new-thread/send-motion"
 import { PageHeader } from "@/components/page"
+import { runComposerFace } from "@/components/run/composer"
 import { RunView as RunScreen } from "@/components/run/run-view"
 import { useWatchRun } from "@/hooks/use-watch-run"
 
@@ -335,7 +337,10 @@ function RunPageBody({
       </div>
     )
   }
-  if (loading) return <RunSkeleton />
+  if (loading) {
+    const state = runStateOf(run.data.run, view)
+    return <RunSkeleton composer={runComposerFace(run.data.run, state)} />
+  }
   const row = run.data.run
   const agent = agents.data.find((entry) => entry.id === row.agentId)
   return (
