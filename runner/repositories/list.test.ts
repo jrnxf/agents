@@ -2917,15 +2917,27 @@ console.log(${own(many)}, ${own(piped)})`
     const broken = join(elsewhere, "broken.git", "commondir")
     writeFileSync(broken, "../c\n")
     let brokenFd: number | null = null
+    // The files that the rule opened and did not close. A count of all the
+    // open files of the process also counts those of the runtime, such as
+    // the pipes of a git child, which open and close at any time.
+    const unclosed = new Set<number>()
     const open = fs.openSync
     const opens = spyOn(fs, "openSync").mockImplementation(((
       ...args: Parameters<typeof open>
     ) => {
       if (args[0] === shut) throw new Error("EACCES")
       const fd = open(...args)
+      unclosed.add(fd)
       if (args[0] === broken) brokenFd = fd
       return fd
     }) as typeof open)
+    const close = fs.closeSync
+    const closes = spyOn(fs, "closeSync").mockImplementation(((
+      ...args: Parameters<typeof close>
+    ) => {
+      close(...args)
+      unclosed.delete(args[0])
+    }) as typeof close)
     const read = fs.readSync
     const reads = spyOn(fs, "readSync").mockImplementation(((
       ...args: Parameters<typeof read>
@@ -2941,13 +2953,14 @@ console.log(${own(many)}, ${own(piped)})`
         git(folder, "config", "remote.origin.url", join(elsewhere, name))
         const { store, repositories } = marked(folder)
         addThread(store, folder)
-        // The count of open files shows that each way closes the file.
-        const before = fs.readdirSync("/dev/fd").length
+        // The count of files left open shows that each way closes the file.
+        unclosed.clear()
         const kind = repositories.trusted(folder).kind
-        return [name, kind, fs.readdirSync("/dev/fd").length - before]
+        return [name, kind, unclosed.size]
       })
     } finally {
       opens.mockRestore()
+      closes.mockRestore()
       reads.mockRestore()
     }
     // One expect for all cases, so that a failure shows each case that fails.
