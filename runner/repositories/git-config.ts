@@ -389,6 +389,7 @@ function addCommand(
     bang &&
     drops &&
     wordsOf(body).join("\0") === wordsOf(body, true).join("\0") &&
+    !/[<>]/.test(body) &&
     all.every((parts) => parts[0]?.word === "git")
   for (const parts of all) {
     const free = gitOnly ? gitArgs(parts) : new Set<number>()
