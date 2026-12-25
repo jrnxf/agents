@@ -68,12 +68,15 @@ import {
   processStart,
   removeRunFile,
   writeRunFile,
+  writeServed,
 } from "./remote/start"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
+/** The version of `package.json`, set by the build. A runner from source has none. */
+declare const RUNNER_VERSION: string | undefined
 /** The SHA-256 (hex) and the size of the embedded CLI, set by the build. */
 declare const RUNNER_CLI_SHA256: string | undefined
 declare const RUNNER_CLI_SIZE: number | undefined
@@ -393,6 +396,7 @@ async function main() {
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
+  const version = typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Out of the env before any driver starts an agent, which would pass it on.
   const plain = process.env[PLAIN_ENV] === "1"
@@ -464,6 +468,17 @@ async function main() {
   }
   stopOn({ path: server.path, stop }, tools, core, log, folder)
   console.log(`The runner serves ${server.path}.`)
+  // Each runner with a version, a service runner too: each one migrates the
+  // store. `start` of an older version reads it and starts nothing.
+  if (version !== null) {
+    try {
+      writeServed(folder, version)
+    } catch (error) {
+      console.log(
+        `The served version could not be written: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
   if (plain) {
     // Once it serves: `start` waits for this file, then reads the socket.
     // The start time is the one of `ps`, which `stop` checks the pid with.
@@ -473,6 +488,7 @@ async function main() {
         pid: process.pid,
         startedAt,
         build,
+        version,
         binary: process.execPath,
         socket: server.path,
       })
@@ -499,6 +515,7 @@ if (process.argv[2] === "mcp-bridge") {
     await runRemote(process.argv[2], process.argv.slice(3), {
       command,
       folder: dataFolder(),
+      version: typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null,
     }),
   )
 } else {

@@ -109,6 +109,16 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
     status: "up",
     id: "r1",
   })
+  // The refusal of a runner older than the store parses, with its version.
+  const newer = {
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "newer",
+    version: "0.1.0-pre.100",
+    error: "A newer runner (0.1.0-pre.100) already updated the store.",
+  } as const
+  expect(parseScript(JSON.stringify(newer)).start).toEqual(newer)
   expect(statSync(binary).mode & 0o777).toBe(0o700)
   // A file that passes the check is not downloaded again.
   const before = statSync(binary).mtimeMs
