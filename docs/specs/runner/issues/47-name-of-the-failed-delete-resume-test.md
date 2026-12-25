@@ -1,6 +1,6 @@
 # The name of a failed-delete test does not say what it checks
 
-Status: open. Found in the review of PR 843. Not built.
+Status: done in PR 872. Found in the review of PR 843.
 
 Spec: [the runner](../spec.md), section 5.5, the restart rule.
 
