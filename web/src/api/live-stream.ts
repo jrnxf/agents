@@ -1,7 +1,8 @@
 // The read loop of the live runs stream (`/api/events`): a `fetch` and its
 // SSE body, as the thread list reads its streams. A body that ends or fails
 // is read again after a wait that doubles from 1s up to 15s. The wait starts
-// at 1s again once a request is open. The stream sends no cursor: each new
+// at 1s again once a request gives a message, so after a body that ends at
+// once the wait still doubles. The stream sends no cursor: each new
 // request starts with a snapshot.
 import {
   sseMessages,
@@ -49,10 +50,10 @@ export function followLive(options: {
           signal,
         })
         if (response.ok && response.body !== null) {
-          delay = firstRetryMs
           onConnection("open")
           for await (const message of sseMessages(response.body)) {
             if (signal.aborted) return
+            delay = firstRetryMs
             if (onFrame(message.event, { data: message.data }) === "stop") {
               controller.abort()
               onConnection("closed")
