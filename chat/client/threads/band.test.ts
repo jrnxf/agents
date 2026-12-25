@@ -225,8 +225,18 @@ test("a limit that stopped the turn holds until its reset time", () => {
       marks: { seen: {}, snoozes: {} },
       now,
     })
-    return [band.status?.text, band.owner.text, needsYou.has(limited.id)]
+    return [
+      band.status?.text,
+      band.label.text,
+      band.owner.text,
+      needsYou.has(limited.id),
+    ]
   }
-  expect(at(resetsAt - 1)).toEqual(["6h", "5h limit · resets 18:00", true])
-  expect(at(resetsAt)).toEqual(["Failed", "The run failed", false])
+  expect(at(resetsAt - 1)).toEqual([
+    "6h",
+    "Done 6h",
+    "5h limit · resets 18:00",
+    true,
+  ])
+  expect(at(resetsAt)).toEqual(["Failed", "Failed 7h", "The run failed", false])
 })

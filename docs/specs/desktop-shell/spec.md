@@ -309,7 +309,7 @@ A click opens the thread in the main area. The selected row has the `--sidebar-a
 | `idle` | The age of the last entry: "3h" | "Done 3h" |
 | `ended` | The row leaves the list | "Ended 2d", where the thread shows: in the palette, and from a link |
 
-The runner sets `failed` for a failed turn, and no `ended` (section 2). A stopped turn and a cut turn that waits show as `idle`: "3h" and "Done 3h". A cut turn that waits did not fail, so it never shows the row `failed`. The row `ended` does no harm: no runner thread reaches it today, so no row leaves the list for it.
+The runner sets `failed` for a failed turn, and no `ended` (section 2). A stopped turn and a cut turn that waits show as `idle`: "3h" and "Done 3h". A cut turn that waits did not fail, so it never shows the row `failed`. The row `ended` does no harm: no runner thread reaches it today, so no row leaves the list for it. An `idle` thread whose last turn reads as failed (a limit that reset, thread screens spec 5.8) shows as `failed`: "Failed" and "Failed 9h".
 
 "Done" for an idle thread is the label of the owner's mocks. The mocks label a failed turn "Stopped". This spec uses "Failed", the label of the owner label table (thread screens spec, section 5.8), because "Stopped" there means a denied card. The mocks also have the labels "Fixing 2m", "Ready 1d", "Merged 3h" and "Denied", and the status "Question 4m". They need pull request data, the last answer of the owner, or a question from the agent. The summary gives none of them. They are gaps, hidden in the first build (section 5.24).
 

@@ -7,6 +7,7 @@ import {
   formatDuration,
   limitResetsOf,
   repositoryLabel,
+  shownState,
   summaryStatus,
   threadStartOf,
   threadStatus,
@@ -167,7 +168,15 @@ function useRunnerNow(
       else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
     }
     arm()
-    return () => clearTimeout(timer)
+    // A timer can also fire late: its delay may not count the time that the
+    // computer sleeps. A check each second sets the time once the wake passed.
+    const check = setInterval(() => {
+      if (Date.now() + offsetMs >= wake) setNow(Date.now())
+    }, 1000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(check)
+    }
   }, [wake, offsetMs])
   return now + offsetMs
 }
@@ -568,8 +577,10 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     label: repositoryLabel(summary.place),
     place: placeOf(summary.runner, info),
     status:
-      summaryStatus(summary.state, snapshot.openCards.get(threadId) ?? null) ??
-      "unknown",
+      summaryStatus(
+        shownState(summary, snapshot.now),
+        snapshot.openCards.get(threadId) ?? null,
+      ) ?? "unknown",
   }
 }
 

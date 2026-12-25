@@ -932,15 +932,18 @@ describe("threadTurns", () => {
       },
     ])
     const at = (now: number) => {
-      const [turn] = threadTurns({ log, now, clock })
-      return [turn?.lines, turn?.cut?.action, turn?.lineEnds]
+      const turns = threadTurns({ log, now, clock })
+      const [turn] = turns
+      const pill = threadStatus(log, turns).kind
+      return [turn?.lines, turn?.cut?.action, turn?.lineEnds, pill]
     }
     expect(at(resetsAt * 1000 - 1)).toEqual([
       [{ kind: "limit", text: "You hit the 5h limit. It resets at 16:00." }],
       "retry",
       true,
+      "done",
     ])
-    expect(at(resetsAt * 1000)).toEqual([[], "retry", false])
+    expect(at(resetsAt * 1000)).toEqual([[], "retry", false, "failed"])
   })
 
   // Issue 07: the table of spec 5.9. The name is the one of the issue. A

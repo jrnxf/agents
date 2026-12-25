@@ -384,9 +384,10 @@ function needsYou(
 /**
  * Whether the last turn failed, by the rules of spec 5.8 at `now`: the state
  * `failed`, or, while no turn runs, a failed last `result` with no cut turn
- * that waits and no limit that holds. A source that sets no `failed` (an
- * older runner, a hub copy, or a limit that reset) leaves it to the last
- * result, by the rule that the runner uses to set it.
+ * that waits and no limit that holds. The runner sets `failed` by the same
+ * rule, with two gaps that the last result fills: a turn that a limit
+ * stopped stays `idle` after the reset, and a result outside a turn never
+ * sets `failed`.
  */
 export function lastTurnFailed(input: OwnerInput): boolean {
   const { state } = input
