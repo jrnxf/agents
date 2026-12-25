@@ -28,10 +28,17 @@ import {
 } from "@jrnxf/agents/chat/protocol"
 import { constants, watch, type FSWatcher } from "node:fs"
 import { access, lstat, open } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
-import { HOOK_LIST, hooksOff, NO_TRACE, SAFE_CONFIG } from "../github/git"
+import {
+  HOOK_LIST,
+  hookNames,
+  TOO_MANY_HOOKS,
+  hooksOff,
+  NO_TRACE,
+  SAFE_CONFIG,
+} from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
 
 /**
@@ -157,32 +164,55 @@ async function git(
     ...NO_TRACE,
     ...config,
   }
-  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env)
+  // The output goes to `names` as it comes, so the runner never holds it.
+  const names = hookNames()
+  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env, names)
   // 1: no hook key.
   if (listed.code !== 0 && listed.code !== 1) {
     throw new Error(`git config ended with code ${listed.code}.`)
   }
-  const off = hooksOff(listed.out, env)
+  const off = hooksOff(names.end(), env)
   return gitOnce(cwd, args, signal, input, { ...env, ...off })
 }
 
-/** One git call, with `SAFE_CONFIG` and the environment `env`. */
+/**
+ * One git call, with `SAFE_CONFIG` and the environment `env`. With `names`,
+ * the stdout goes there and the stderr nowhere.
+ */
 async function gitOnce(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
   input: string | ReadableStream<Uint8Array> | undefined,
   env: Record<string, string | undefined>,
+  names?: { push: (chunk: Uint8Array) => void },
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
-  const child = Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
-    cwd,
-    signal,
-    stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
-    stdout: "pipe",
-    stderr: "pipe",
-    env,
-  })
+  const start = () =>
+    Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+      cwd,
+      signal,
+      stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
+      stdout: "pipe",
+      stderr: names === undefined ? "pipe" : "ignore",
+      env,
+    })
+  let child: ReturnType<typeof start>
+  try {
+    child = start()
+  } catch (error) {
+    // The keys of `hooksOff` passed the room that an exec gives.
+    if (error instanceof Error && "code" in error && error.code === "E2BIG") {
+      throw new Error(TOO_MANY_HOOKS, { cause: error })
+    }
+    throw error
+  }
+  if (names !== undefined) {
+    for await (const chunk of child.stdout) names.push(chunk)
+    const code = await child.exited
+    if (signal.aborted) throw new ChangesTimeout()
+    return { code, out: "", err: "" }
+  }
   if (typeof input === "string" && child.stdin !== undefined) {
     // Git can exit before it reads all of its input. The EPIPE is no crash.
     void Promise.resolve(child.stdin.write(input)).catch(() => {})
@@ -881,6 +911,159 @@ function finish(row: Row, counts: Map<string, Count>): PlaceFile {
   return { ...file, ...count }
 }
 
+/** The args of each diff of a view, before `--numstat` and the commit. */
+const DIFF_ARGS = [
+  "-c",
+  "diff.autoRefreshIndex=false",
+  "diff",
+  "--raw",
+  "--no-abbrev",
+  "-z",
+  "--no-renames",
+  "--no-ext-diff",
+  "--no-textconv",
+  // A dirty submodule takes a `git status` in it, with the config of the
+  // submodule, which runs its filters.
+  "--ignore-submodules=dirty",
+]
+
+/**
+ * The diff of the work tree against `rev`. `--numstat` reads each changed
+ * file, and git stops the whole diff when it cannot read one (`fatal:
+ * cannot hash`), as for a file at mode 000, while `git status` warns and
+ * goes on (git 2.54.0). So when the diff fails, a `--raw` diff, which reads
+ * no file, names the files that git had to read, and each one that the
+ * runner cannot open is left out of a second `--numstat` diff. Each such
+ * file keeps its row, with no counts (`uncounted`). When no file is
+ * unreadable, or the second diff fails too, it throws.
+ *
+ * A deleted row in a folder that the runner cannot search (mode 000 or
+ * 644) stays, with no counts and no `deleted` mark: git lists it as
+ * deleted, but cannot tell. A commit can change the file, so the row never
+ * drops.
+ *
+ * With `head`, a second diff of the commits `rev` and `head`, which reads
+ * no work tree, adds each committed path that the work tree diff lacks,
+ * with no counts. Git lists no row for a file that is new in a commit in a
+ * folder that it cannot search, yet a push sends the file.
+ */
+async function readDiff(
+  top: string,
+  rev: string,
+  signal: AbortSignal,
+  config: Record<string, string>,
+  head?: string,
+): Promise<Map<string, DiffFile>> {
+  const run = (more: readonly string[]) =>
+    git(top, [...DIFF_ARGS, ...more], signal, undefined, config)
+  const counted = await run(["--numstat", rev])
+  let files: Map<string, DiffFile>
+  if (counted.code === 0) files = parseDiff(counted.out)
+  else {
+    const blocked = await unreadable(top, ok(await run([rev]), "diff"))
+    if (signal.aborted) throw new ChangesTimeout()
+    if (blocked.length === 0) {
+      throw new Error(`git diff ended with code ${counted.code}.`)
+    }
+    const rest = await run([
+      "--numstat",
+      rev,
+      "--",
+      ...blocked.map((file) => `:(exclude,literal,top)${file.path}`),
+    ])
+    files = parseDiff(ok(rest, "diff"))
+    for (const file of blocked) files.set(file.path, file)
+  }
+  await uncountUnsearchable(top, files)
+  if (head !== undefined) {
+    const parts = ok(await run([rev, head]), "diff").split("\0")
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const path = parts[i + 1] ?? ""
+      if (path === "" || files.has(path)) continue
+      files.set(path, { path, added: 0, removed: 0, uncounted: true })
+    }
+  }
+  if (signal.aborted) throw new ChangesTimeout()
+  return files
+}
+
+/**
+ * The rows of a `--raw -z` diff whose work tree file git has to read, as
+ * its new id is all zeros, and that the runner cannot open: each with no
+ * counts. A deleted file, a link and a submodule need no read. A path that
+ * is not a regular file or a link in the work tree (a FIFO, for example)
+ * counts as one that the runner cannot open: git cannot hash it.
+ */
+async function unreadable(top: string, out: string): Promise<DiffFile[]> {
+  const parts = out.split("\0")
+  const read: DiffFile[] = []
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const fields = (parts[i] ?? "").split(" ")
+    const path = parts[i + 1] ?? ""
+    const status = fields.at(-1) ?? ""
+    if (status === "D" || !/^0+$/.test(fields[3] ?? "")) continue
+    if (!(fields[1] ?? "").startsWith("10")) continue
+    read.push({
+      path,
+      added: 0,
+      removed: 0,
+      uncounted: true,
+      ...(status === "A" ? { new: true as const } : {}),
+    })
+  }
+  const open = await Promise.all(
+    read.map(async (file) => {
+      const path = join(top, file.path)
+      try {
+        const stat = await lstat(path)
+        if (stat.isSymbolicLink()) return true
+        if (!stat.isFile()) return false
+        await access(path, constants.R_OK)
+        return true
+      } catch {
+        return false
+      }
+    }),
+  )
+  return read.filter((_, i) => open[i] === false)
+}
+
+/**
+ * Marks each deleted row in a folder that the runner cannot search as
+ * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
+ * there, or what it holds. The row stays, as a commit can change the file
+ * (a hidden row would hide that change from the owner before a push). A
+ * folder that is gone stays a deletion. One check for each folder.
+ */
+async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
+  const folders = new Map<string, Promise<boolean>>()
+  const blocked = (folder: string) => {
+    let known = folders.get(folder)
+    if (known === undefined) {
+      known = access(join(top, folder), constants.X_OK).then(
+        () => false,
+        (error: unknown) =>
+          error instanceof Error && "code" in error && error.code === "EACCES",
+      )
+      folders.set(folder, known)
+    }
+    return known
+  }
+  const deleted = [...files.values()].filter((file) => file.deleted === true)
+  const hidden = await Promise.all(
+    deleted.map((file) => blocked(dirname(file.path))),
+  )
+  for (const [i, file] of deleted.entries()) {
+    if (hidden[i] !== true) continue
+    files.set(file.path, {
+      path: file.path,
+      added: 0,
+      removed: 0,
+      uncounted: true,
+    })
+  }
+}
+
 /**
  * Reads the changes of a place: null when the folder is in no git work
  * tree. It throws when git fails, and `ChangesTimeout` when the read takes
@@ -925,32 +1108,12 @@ export async function readChanges(
   }
   const own = head.code === 0 && ownBranch(base, current)
   const { config, drivers } = await noFilters(top, signal)
-  const diff = (rev: string) =>
-    git(
-      top,
-      [
-        "-c",
-        "diff.autoRefreshIndex=false",
-        "diff",
-        "--raw",
-        "--no-abbrev",
-        "--numstat",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        // A dirty submodule takes a `git status` in it, with the config of
-        // the submodule, which runs its filters.
-        "--ignore-submodules=dirty",
-        rev,
-      ],
-      signal,
-      undefined,
-      config,
-    )
-  const [againstHead, againstBase, others, ahead] = await Promise.all([
+  const diff = (rev: string, head?: string) =>
+    readDiff(top, rev, signal, config, head)
+  const [headDiff, baseDiff, others, ahead] = await Promise.all([
     diff(from),
-    mergeBase === null ? null : diff(mergeBase),
+    // The branch view adds the committed paths: a push sends them.
+    mergeBase === null ? null : diff(mergeBase, from),
     git(top, ["ls-files", "--others", "--exclude-standard", "-z"], signal),
     own
       ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
@@ -962,9 +1125,6 @@ export async function readChanges(
   const untracked = ok(others, "ls-files")
     .split("\0")
     .filter((path) => path !== "" && !path.endsWith("/"))
-  const headDiff = parseDiff(ok(againstHead, "diff"))
-  const baseDiff =
-    againstBase === null ? null : parseDiff(ok(againstBase, "diff"))
   await dropSameBinaries(top, [headDiff, baseDiff], signal, config)
   const uncommitted = rowsOf(headDiff, untracked)
   const branch = baseDiff === null ? null : rowsOf(baseDiff, untracked)
