@@ -843,8 +843,9 @@ function legacyRemotes(
       let text: string
       try {
         const stat = statSync(file)
-        // Git reads nothing from a folder.
-        if (!stat.isFile()) continue
+        // Git reads nothing from a folder. A FIFO, a socket or a device goes
+        // to `readPointer`, which refuses it with no wait.
+        if (stat.isDirectory()) continue
         const read = readPointer(file)
         if (read === false) return null
         text = read

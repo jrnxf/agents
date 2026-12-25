@@ -2438,6 +2438,23 @@ describe("a git folder that another thread can write", () => {
     ])
     rmSync(join(many, ".git", "branches", "b64"))
     expect(repositories.trusted(many).kind).toBe("trusted")
+    // Bug: the rule skipped a FIFO that the owner keeps there, but git
+    // waits on it and reads what a writer sends. The check runs in a child
+    // process, so that a wait fails the test in 3s and does not stop the
+    // test file. The repository `many` shows that the child can trust one.
+    const piped = repository(tempFolder("runner-trust-repo-"))
+    mkdirSync(join(piped, ".git", "remotes"))
+    const fifo = join(piped, ".git", "remotes", "leg")
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0)
+    const own = (folder: string) =>
+      `ownPath(${JSON.stringify(folder)}, ${JSON.stringify(folder)}).own`
+    const rule = JSON.stringify(join(import.meta.dir, "path.ts"))
+    const script = `import { ownPath } from ${rule}
+console.log(${own(many)}, ${own(piped)})`
+    const child = spawnSync(process.execPath, ["-e", script], {
+      timeout: 3000,
+    })
+    expect([child.status, child.stdout.toString()]).toEqual([0, "true false\n"])
   })
 
   // Bug: the refusal named an old remote file of a git folder that no work
