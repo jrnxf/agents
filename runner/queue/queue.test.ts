@@ -548,7 +548,7 @@ describe("the reference block of a thread link", () => {
   const linked = "6f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
   const gone = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a"
   const link = (id: string, label = "Fix the login") =>
-    `[${label}](agents://threads/${id})`
+    `[${label}](tiller://threads/${id})`
 
   function setup(title = "Fix the login") {
     const fake = fakeDriver()

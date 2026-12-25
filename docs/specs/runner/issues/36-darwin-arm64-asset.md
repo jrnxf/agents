@@ -6,9 +6,9 @@ A Mac on Apple silicon that the Mac app adds over SSH needs a runner binary in t
 
 ## What it does
 
-1. The Release workflow builds `agents-runner-darwin-arm64` (target `arm64` of `scripts/build-runner.ts`) with the two Linux binaries, and `SHA256SUMS` has three lines.
+1. The Release workflow builds `tiller-runner-darwin-arm64` (target `arm64` of `scripts/build-runner.ts`) with the two Linux binaries, and `SHA256SUMS` has three lines.
 2. The `runner-linux` job of CI builds the three targets and checks that `SHA256SUMS` has three lines. It runs only the Linux x64 binary.
-3. There is no `agents-runner-darwin-x64`. An Intel Mac gets "unsupported" at the check step.
+3. There is no `tiller-runner-darwin-x64`. An Intel Mac gets "unsupported" at the check step.
 
 ## The measure
 

@@ -109,7 +109,7 @@ function stepDetail(input: {
     case "download":
       return state === "done"
         ? `runner ${version} · SHA256 matches SHA256SUMS · ~/.tiller/runner/versions/${version}/`
-        : `runner ${version}${probe === null ? "" : ` for ${probe.asset.replace("agents-runner-", "")}`}`
+        : `runner ${version}${probe === null ? "" : ` for ${probe.asset.replace("tiller-runner-", "")}`}`
     case "start":
       return state === "done"
         ? "Runner up in the background"

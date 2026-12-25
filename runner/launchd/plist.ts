@@ -5,24 +5,21 @@
 // Electron (see the door, index.ts).
 import { join } from "node:path"
 
-/**
- * The label of the agent (issue 07, pick 1). "agents" stays until the final
- * name (decision 0014, decision 7).
- */
-export const LABEL = "com.github.jrnxf.agents.runner"
+/** The label of the agent (issue 07, pick 1, and the tiller identifiers spec). */
+export const LABEL = "co.jrnxf.tiller.runner"
 
 /**
  * The labels of earlier names. `install` boots out each one, so a rename is
  * one more entry here.
  */
-export const OLD_LABELS: readonly string[] = []
+export const OLD_LABELS: readonly string[] = ["com.github.jrnxf.agents.runner"]
 
 /**
  * The bundle id of the desktop app, for `AssociatedBundleIdentifiers`: the
  * Login Items of System Settings then show the app's name. The desktop
  * shell spec owns the final id.
  */
-export const APP_BUNDLE_ID = "com.github.jrnxf.agents"
+export const APP_BUNDLE_ID = "co.jrnxf.tiller"
 
 /**
  * The seconds between `SIGTERM` and `SIGKILL`. A stop waits for each driver

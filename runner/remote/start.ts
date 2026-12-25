@@ -1,4 +1,4 @@
-// `agents-runner start --json` and `stop --json` (runner spec 5.19). The Mac
+// `tiller-runner start --json` and `stop --json` (runner spec 5.19). The Mac
 // app runs them over SSH on a machine that it adds, as a plain process with
 // no service: `start` at each connect, `stop` before a remove or an update.
 // Each prints exactly one JSON line.
@@ -466,7 +466,7 @@ export async function stopRunner(options: Options): Promise<StopLine> {
         action: "stop",
         managed: "other",
         error:
-          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `agents-runner service remove`.",
+          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `tiller-runner service remove`.",
       }
     }
     return { ok: true, action: "stop", status: "down", stopped: false }
@@ -508,7 +508,7 @@ export async function runRemote(
 ): Promise<number> {
   const line =
     args.length !== 1 || args[0] !== "--json"
-      ? { ok: false, action, error: `Usage: agents-runner ${action} --json` }
+      ? { ok: false, action, error: `Usage: tiller-runner ${action} --json` }
       : await (action === "start" ? startRunner : stopRunner)({
           folder: options.folder ?? defaultDataFolder(),
           command: options.command,

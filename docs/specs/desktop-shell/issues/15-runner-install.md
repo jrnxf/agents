@@ -16,7 +16,7 @@ The runner build owns the code of the install, the start, the stop, the remove, 
 4. `stopRunner()` calls `stop()`. The reason is `stopping` until it ends, then `not-running`.
 5. `removeRunner()` calls `uninstall()`. The reason is then `removed`.
 6. At each start, the main process calls the update of runner issue 07, item 5. `getRunnerUpdate()` and `onRunnerUpdate(callback)` give its state: none, waiting for turns, or updating. `updateRunnerNow()` passes the ask of the owner on. The reason is `updating` while the update holds the state `updating` of runner issue 07.
-7. `showRunnerLog()` shows `runner.log` in `Library/Logs/agents` of the home folder (runner issue 07, item 6) with `shell.showItemInFolder`. The main process builds the path from the home folder.
+7. `showRunnerLog()` shows `runner.log` in `Library/Logs/tiller` of the home folder (runner issue 07, item 6) with `shell.showItemInFolder`. The main process builds the path from the home folder.
 8. Record in the pull request whether macOS asked the owner to allow the agent (Background Task Management), and whether the install works from the unsigned package of issue 14. If macOS can hold the agent back, add a reason and a banner from what the build saw (spec section 5.5).
 
 Settings (issue 10) draws the buttons of the runner. The banners of issue 03 draw the reasons.
@@ -59,7 +59,7 @@ Built on 2026-12-21. The main process is in `desktop/main/runner.ts`: `runnerCon
 
 ### The check on a Mac
 
-macOS 26.6.2, arm64, the unsigned package of issue 14 (`bun run desktop:package`, 85s). It used a test label (`com.github.jrnxf.agents.runner.check-<random>`) and a temporary folder for the plist, the data, the logs and the binary, through a patch that was not committed. The real label was never loaded. The check drove the hidden app with Playwright and the preload calls.
+macOS 26.6.2, arm64, the unsigned package of issue 14 (`bun run desktop:package`, 85s). It used a test label (`co.jrnxf.tiller.runner.check-<random>`) and a temporary folder for the plist, the data, the logs and the binary, through a patch that was not committed. The real label was never loaded. The check drove the hidden app with Playwright and the preload calls.
 
 - The first start installed the runner: `GET /v1/info` answered through the bridge 3.1s after the start of the app (5.5s in a first run). The plist and the binary were in place, and no path of the plist pointed inside the `.app`.
 - `stopRunner()` took 0.27s. The window showed "Stopping the runner…", then "The runner is not running.". `print` then gave 113, and no runner process was left.
