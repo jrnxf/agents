@@ -10,7 +10,7 @@ On the phone, the new thread page shows a row "Trust it on the Mac first" under 
 
 So at 195px, on a page whose repository is not trusted, the content moves at the swap from the skeleton. The review of PR 866 saw it.
 
-The chip row of the skeleton is 114px high, and the loaded row is 74px. Both start at 78px, so nothing below the row moves. UI build 2 measured this with `bun run shape` at 195x700.
+The chip row is a second mismatch. At 195px the chip row of the skeleton is 114px high, and the loaded row is 74px. Both rows start at 78px. The composer sits in its own column at the foot of the page, so it does not move. But the chip row changes height at the swap, so `bun run shape` reports it. UI build 2 measured this with `bun run shape` at 195x700. The measure does not say whether the trust row showed.
 
 ## Why
 
