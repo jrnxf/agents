@@ -88,10 +88,17 @@ function MoreFace({ more }: { more: number }) {
 /**
  * One chip of the skeleton row: the real chip with its text hidden, under a
  * skeleton, so it has the width of the real one. It is inert: no focus, and
- * no screen reader reads it. The more chip shrinks too here: the row of the
- * last visit fit its width, so no bar shrinks.
+ * no screen reader reads it. A chip bar shrinks as a real chip does. The
+ * more bar keeps its width, as the real more chip keeps the shrink-0 of
+ * Button.
  */
-function ChipBar({ children }: { children: React.ReactNode }) {
+function ChipBar({
+  more = false,
+  children,
+}: {
+  more?: boolean
+  children: React.ReactNode
+}) {
   return (
     <Button
       variant="ghost"
@@ -100,7 +107,7 @@ function ChipBar({ children }: { children: React.ReactNode }) {
       nativeButton={false}
       tabIndex={-1}
       inert
-      className="invisible relative max-w-full min-w-0 shrink"
+      className={cn("invisible relative", !more && "max-w-full min-w-0 shrink")}
     >
       {children}
       <span className="visible absolute -inset-px overflow-hidden rounded-full">
@@ -151,7 +158,7 @@ export function RunNowSkeleton() {
             </ChipBar>
           ))}
           {saved.more > 0 && (
-            <ChipBar>
+            <ChipBar more>
               <MoreFace more={saved.more} />
             </ChipBar>
           )}
@@ -281,7 +288,11 @@ export function RunNow({
         size="chip"
         data-slot="run-now-chip"
         className="max-w-full min-w-0 shrink"
-        aria-label={`Run ${agent.id} now`}
+        aria-label={
+          at === undefined
+            ? `Run ${agent.id} now`
+            : `Run ${agent.id} now, next run ${whenLabel(at, now)}`
+        }
         title={cut.has(agent.id) ? agent.id : undefined}
         disabled={pending !== null}
         onClick={() => onRun(agent)}

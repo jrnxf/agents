@@ -1965,6 +1965,48 @@ describe("the runner core", () => {
     expect(list.seen).toEqual(["running", "failed, needs you"])
   })
 
+  // Bug: while the failed host stops, the app keeps Stop, and a press gets
+  // host_stopped. Codex hides its interrupt hint while it reconnects.
+  test("a thread that opens again after a failed step offers no Stop", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await breakReceipts(h)
+    let stopped = (): void => undefined
+    const hang = new Promise<void>((resolve) => (stopped = resolve))
+    // The cancel of each resume, read inside the restart rule of its host.
+    const cancels: (boolean | undefined)[] = []
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () =>
+        cancels.push(h.runner.state(h.thread)?.can.cancel),
+      ),
+      async stop(turn) {
+        await hang
+        await fake.stop(turn)
+      },
+    })
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    cancels.length = 0
+    try {
+      await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
+      const state = runner.state(h.thread)
+      expect(
+        state === null
+          ? null
+          : { state: state.state, cancel: state.can.cancel },
+      ).toEqual({ state: "running", cancel: false })
+    } finally {
+      stopped()
+    }
+    await waitFor(
+      () => runner.state(h.thread)?.can.cancel === true,
+      "Stop shows again for the resumed turn",
+    )
+    // The new host recovers: still no Stop.
+    expect(cancels).toEqual([false])
+  })
+
   // Bug: the hold hides a failure of the resumed turn, so the owner gets
   // no "Failed" push for a turn that is lost.
   test("a failed step whose resume fails shows failed", async () => {

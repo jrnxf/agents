@@ -23,7 +23,8 @@ import type { Expect, Proof } from "./schema"
  * - sent: the hub sent it down the line. No receipt came yet.
  * - accepted: the runner took it. It leaves the mailbox.
  * - refused: the runner refused it. It stays, with its reason, until its
- *   sender removes it.
+ *   sender removes it. A store of a new command for its runner deletes the
+ *   refused commands of that runner past the newest 1,000 (hub copy spec 5.8).
  * - taken_back: its sender took it back before the send. It leaves the
  *   mailbox.
  */
