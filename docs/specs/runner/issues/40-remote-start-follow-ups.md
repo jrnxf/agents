@@ -62,6 +62,7 @@ Runner issue 37 changes `stopRunner`, which calls `readInfo` (`runner/remote/sta
 
 <!--
 Sources of each fact:
+- stopRunner calls readInfo: read, runner/remote/start.ts:435 and :463 on origin/main 16bfeec55.
 - The three texts name a file under /etc/systemd/logind.conf.d/ with no .conf rule (the sheet says "a file under", both specs say "a drop-in file under"): read, web/src/components/machines/ssh-machine-sheet.tsx:395, docs/specs/desktop-shell/spec.md:690 and docs/specs/runner/spec.md:737 on origin/main 16bfeec55.
 - logind reads only *.conf files in logind.conf.d: read, logind.conf(5) on man7.org (the SYNOPSIS lists /etc/systemd/logind.conf.d/*.conf).
 - The notice is in desktop shell section 5.26: read, docs/specs/desktop-shell/spec.md:690 sits under the 5.26 heading (:682) on origin/main 16bfeec55.

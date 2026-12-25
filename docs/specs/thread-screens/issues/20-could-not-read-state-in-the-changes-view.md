@@ -30,7 +30,7 @@ The changes view is how the owner sees what a push will send. A list that goes s
 
 - A read that throws after a successful read shows the "could not read" line, and the old rows stay.
 - The next successful read removes the line.
-- A failed first read keeps `"reading"`, as the spec says today, unless step 5 decides otherwise. A yes in step 5 is built in this pull request or gets a new issue.
+- A failed first read keeps `"reading"`, as the spec says today, unless step 5 decides otherwise. A yes in step 5 is built in this pull request or gets a new issue. If it is built here, a failed first read names its cause in place of "Retrying".
 - The pull request records the decision of step 5.
 
 ## Tests

@@ -33,7 +33,7 @@ One test in `runner/remote/start.test.ts`, bug name "a stale run file whose pid 
 
 ## Dependencies
 
-None. PR 816 (merged) added the start and stop commands in `runner/remote/start.ts`. Runner issue 37 changes the same `stopRunner`. The one that lands second rebases on the other.
+PR 816 (merged) added the start and stop commands in `runner/remote/start.ts`. Runner issue 37 changes the same `stopRunner`. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:
