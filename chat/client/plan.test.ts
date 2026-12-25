@@ -135,6 +135,8 @@ function turn(
     answers: [],
     cut: null,
     failed: null,
+    stepEnds: new Map(),
+    answerStep: null,
   }
 }
 
