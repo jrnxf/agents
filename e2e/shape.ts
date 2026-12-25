@@ -15,8 +15,9 @@
 //                 [--no-build]
 //
 // It exits 1 when a part has another top or height after load, so an agent
-// can loop on it.
-import { chromium, type Page } from "@playwright/test"
+// can loop on it. It exits 2 when it cannot measure: a width of 768px or
+// more, a failed build, a timeout or a missing part.
+import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -29,8 +30,13 @@ const root = join(import.meta.dir, "..")
 // Out of web/dist: the package check fails on a build with the fake source.
 const devDist = join(root, "build/web-dev")
 
+// From 768px (48rem, PHONE_QUERY) up, the page draws the desktop layout,
+// which has other parts.
+const PHONE_MAX = 767
+
 // The parts of the page, in the frame that the skeleton and the page share:
-// the header, the place label and the chips of the column, and the composer.
+// the header, the repository label and the chips of the column, and the
+// composer.
 const PARTS = {
   header: `s.children[0]`,
   label: `s.children[1]?.children[0]`,
@@ -70,6 +76,16 @@ const watchParts = `(() => {
 
 function log(line: string): void {
   console.log(`[shape ${new Date().toISOString().slice(11, 19)}] ${line}`)
+}
+
+/** The parts that are not in the skeleton frame or the loaded frame. */
+function missing(skeleton?: Frame, loaded?: Frame): string[] {
+  return (Object.keys(PARTS) as Part[]).flatMap((part) => [
+    ...(skeleton?.[part] === undefined ? [`${part}: not in the skeleton`] : []),
+    ...(loaded?.[part] === undefined
+      ? [`${part}: not on the loaded page`]
+      : []),
+  ])
 }
 
 /** The parts of a loaded frame whose top or height differ in the skeleton. */
@@ -116,6 +132,11 @@ async function main(): Promise<number> {
     width: Number(values.width),
     height: Number(values.height),
   }
+  if (!(viewport.width > 0 && viewport.width <= PHONE_MAX)) {
+    throw new Error(
+      `--width ${values.width}: give a phone width of ${PHONE_MAX}px or less`,
+    )
+  }
   const out = resolve(
     values.out ??
       join(
@@ -138,8 +159,9 @@ async function main(): Promise<number> {
     delayMs: 0,
     staticDir: devDist,
   })
-  const browser = await chromium.launch()
+  let browser: Browser | undefined
   try {
+    browser = await chromium.launch()
     const context = await browser.newContext({
       viewport,
       deviceScaleFactor: 2,
@@ -162,6 +184,7 @@ async function main(): Promise<number> {
 
     const lines = [`# Shape at ${viewport.width}x${viewport.height}`, ""]
     let findings = 0
+    let gaps = 0
     for (const { name, skeleton, loaded } of visits) {
       lines.push(
         `## ${name}`,
@@ -176,20 +199,28 @@ async function main(): Promise<number> {
           `| ${part} | ${cell(skeleton?.[part])} | ${cell(loaded?.[part])} |`,
         )
       }
+      const lost = missing(skeleton, loaded)
       const parts =
         skeleton === undefined || loaded === undefined
           ? []
           : moved(skeleton, loaded)
+      gaps += lost.length
       findings += parts.length
-      lines.push("", ...parts.map((part) => `- ${part}`), "")
+      lines.push("", ...[...lost, ...parts].map((part) => `- ${part}`), "")
     }
     await writeFile(join(out, "report.md"), lines.join("\n"))
+    if (gaps > 0) throw new Error(`${gaps} missing parts: ${out}`)
     log(`${findings} moved parts: ${out}`)
     return findings > 0 ? 1 : 0
   } finally {
-    await browser.close()
+    await browser?.close()
     await service.stop()
   }
 }
 
-process.exit(await main())
+process.exit(
+  await main().catch((error: unknown) => {
+    console.error(error)
+    return 2
+  }),
+)

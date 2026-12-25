@@ -76,11 +76,13 @@ bun run shape --width 390
 
 It writes to `replays/shape-<width>-<time>/`:
 
-- `report.md`: the height and the top of each part (the header, the place label, the chips, the composer) in the skeleton and after load, for each visit.
+- `report.md`: the top and the height of each part, in the skeleton and after load, for each visit. The parts are the header, the repository label, the chips and the composer.
 - `first-skeleton.png`, `first-loaded.png`, `repeat-skeleton.png`, `repeat-loaded.png`.
 - `shape.json`: each frame where a part moved.
 
-The command exits 1 when a part has another height or top after load. `--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--no-build` uses the build that is there.
+The command exits 1 when a part has another height or top after load. It exits 2 when it cannot measure. That is a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part.
+
+`--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--out <dir>` the output folder. `--no-build` uses the build that is there.
 
 ## What a replay does not do
 
