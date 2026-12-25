@@ -27,6 +27,7 @@ import { RunSkeleton } from "@/app/skeletons"
 import { SendArrival } from "@/components/new-thread/send-motion"
 import { PageHeader } from "@/components/page"
 import { runComposerFace } from "@/components/run/composer"
+import { forgetDrawnFaces, threadFaceKey } from "@/components/run/kept-face"
 import { RunView as RunScreen } from "@/components/run/run-view"
 import { useWatchRun } from "@/hooks/use-watch-run"
 
@@ -124,7 +125,9 @@ export function RunStage({
             aria-hidden={behind || undefined}
             className={behind ? "invisible absolute inset-0" : "h-full min-h-0"}
           >
-            <React.Suspense fallback={behind ? null : <RunSkeleton />}>
+            <React.Suspense
+              fallback={behind ? null : <RunSkeleton faceKey={runId} />}
+            >
               <RunPage
                 runId={runId}
                 session={session}
@@ -324,6 +327,9 @@ function RunPageBody({
   React.useEffect(() => {
     if (!loading) onReady?.()
   }, [loading, onReady])
+  React.useEffect(() => {
+    if (!loading) forgetDrawnFaces([runId, threadFaceKey(chain)])
+  }, [loading, runId, chain])
 
   if (gone || failed) {
     return (
@@ -339,7 +345,12 @@ function RunPageBody({
   }
   if (loading) {
     const state = runStateOf(run.data.run, view)
-    return <RunSkeleton composer={runComposerFace(run.data.run, state)} />
+    return (
+      <RunSkeleton
+        faceKey={runId}
+        composer={runComposerFace(run.data.run, state)}
+      />
+    )
   }
   const row = run.data.run
   const agent = agents.data.find((entry) => entry.id === row.agentId)

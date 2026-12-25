@@ -11,7 +11,7 @@ import { ExternalLinkIcon, PencilIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 
 import { SandboxChip, sandboxOf } from "./chat-parts"
-import { Composer } from "./composer"
+import { Composer, runComposerFace } from "./composer"
 import {
   RunControlsProvider,
   useRunControls,
@@ -20,6 +20,7 @@ import {
 import { liveThinking, useRowHold } from "./end-hold"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
+import { threadFaceKey, useKeptFace } from "./kept-face"
 import {
   overlayHeight,
   PinnedBar,
@@ -145,6 +146,7 @@ function RunHeader({
   followUp,
   docked,
   pullRequest,
+  rowRef,
 }: {
   run: ApiRun
   /** The title of the thread: the same in every state and every run. */
@@ -158,6 +160,8 @@ function RunHeader({
   docked: boolean
   /** The pull request of the chat, for the pill beside the title. */
   pullRequest: { url: string; number: number } | null
+  /** The top row, which the run skeleton takes the height of. */
+  rowRef?: React.Ref<HTMLDivElement>
 }) {
   const context = contextTokens(view.steps)
   const head = headLine({ run, view, model, now })
@@ -185,7 +189,10 @@ function RunHeader({
       className="@container/header shrink-0 border-b px-4 md:px-5"
     >
       <Collapsible>
-        <div className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2">
+        <div
+          ref={rowRef}
+          className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2"
+        >
           <div className="-my-0.5 -ml-1.5 md:hidden">
             <SidebarButton />
           </div>
@@ -360,7 +367,7 @@ function RunViewInner({
   // A sent follow-up shows at once below the run, as the new run will show
   // it: the divider, then the message. A failed one has no divider, as no
   // run follows.
-  const { outgoing: sending, followingUp } = useRunControls()
+  const { outgoing: sending, followingUp, draft } = useRunControls()
   const items =
     sending === null || sending.error !== null
       ? chatItems
@@ -534,6 +541,20 @@ function RunViewInner({
   // the transcript, and the browser clamped its scroll to the top.
   const ending = goesOn && !view.ended
   const composer = live || goesOn || queued
+  const face = runComposerFace(run, state)
+  const { headerRow, composerBox } = useKeptFace({
+    // The approval screen has no chat, and is not the run page.
+    keys:
+      chat === undefined
+        ? null
+        : tip
+          ? [run.id, threadFaceKey(run.chain)]
+          : [run.id],
+    composer,
+    placeholder: face.placeholder,
+    skills: face.skills,
+    rest: draft === "",
+  })
   // The bar lies over the end of the transcript, with or without a composer.
   // It holds a room there only while useLeftAtEnd is true (useBarRoom). When
   // it shows at the end, it stays in the page hidden while its buttons are in
@@ -652,6 +673,7 @@ function RunViewInner({
           followUp={followUp}
           docked={docked}
           pullRequest={pullRequestOf(items)}
+          rowRef={headerRow}
         />
         <CallSheetProvider turns={turns}>
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -696,7 +718,7 @@ function RunViewInner({
             className="@container/composer relative shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
           >
             {bar}
-            <div className="mx-auto w-full max-w-3xl">
+            <div ref={composerBox} className="mx-auto w-full max-w-3xl">
               {/* A queued run takes no steer yet, and an ending run no
                   follow-up. The composer holds its place, so it does not
                   pop in or out when the state changes. */}
