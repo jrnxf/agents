@@ -101,10 +101,9 @@ const MAX_DEPTH = 8
 type Part = { word: string; after: string }
 
 /**
- * The words of a command as the shell splits them (`Part`): at a space, a
- * line end and at each of ``;&|()<>` ``, with the quotes and the
- * backslashes removed. A leading `!` (a shell command of git) is not part
- * of a word.
+ * The words of a command as the shell splits them (`Part`), with the
+ * quotes and the backslashes removed. A leading `!` (a shell command of
+ * git) is not part of a word.
  */
 function partsOf(command: string): Part[] {
   const text = command.trim().replace(/^!/, "")
@@ -125,7 +124,14 @@ function partsOf(command: string): Part[] {
     } else if (char === "\\" && at + 1 < text.length) {
       at += 1
       word += text[at] ?? ""
-    } else if (/[\s;&|()<>`]/.test(char)) {
+    } else if (/[ \t\n;&|()<>`]/.test(char)) {
+      // The token breaks of the shell: the blanks (a space, a tab and a
+      // line end) and the operator characters. `;`, `&` and `|` end a
+      // command, `(` and `)` open and close a subshell, and a backtick
+      // opens and closes a command substitution, so the word after each
+      // one starts a new command. `<` and `>` start a redirect, whose word
+      // is a file. Each other character is part of a word, a no-break
+      // space too.
       if (word !== "") {
         parts.push({ word, after })
         after = ""
@@ -169,62 +175,43 @@ const GIT_GLOBAL = new Set(["--no-pager", "-P", "-p", "--paginate"])
 
 /**
  * The git subcommands whose words git takes as revisions, branches, paths
- * of the index or formats, and never runs as a program, but for the
- * options in `long` and the letters in `short`, which name a program
- * (`rebase --exec`, `fetch --upload-pack`, `merge --strategy`). A
- * subcommand with `remote` takes a remote as its first word, and a remote
- * that is a folder runs its hooks (`git push sub/x`). An alias cannot hide
- * one of them (git-config(1)), and a subcommand with a `/` runs as a path
- * (`git x/y` runs `git-x/y`), so only these names count.
+ * of the index or formats. An option keeps its check, and so does the word
+ * after an option with no `=`, as the rule does not know what git does with
+ * either (`log --output=x/y`, `log --output x/y`, `rebase -x x/y`, `push
+ * --repo=x/y`). The exceptions are the options in `options`, whose value is
+ * a format (`log --date=format:%Y/%m/%d`), and the options in `after`, after
+ * which a word is a revision (`rebase --onto origin/main`). A subcommand
+ * with `remote` takes a remote as its first word, and a remote that is a
+ * folder runs its hooks (`git push sub/x`). An alias cannot hide one of
+ * them (git-config(1)), and a subcommand with a `/` runs as a path (`git
+ * x/y` runs `git-x/y`), so only these names count.
  */
 const GIT_ARGS: Record<
   string,
-  { long: string[]; short: string; remote?: true }
+  { options: string[]; after: string[]; remote?: true }
 > = {
-  log: { long: [], short: "" },
-  show: { long: [], short: "" },
-  diff: { long: [], short: "" },
-  status: { long: [], short: "" },
-  checkout: { long: [], short: "" },
-  switch: { long: [], short: "" },
-  branch: { long: [], short: "" },
-  reset: { long: [], short: "" },
-  rebase: { long: ["exec", "strategy"], short: "xs" },
-  merge: { long: ["strategy"], short: "s" },
-  fetch: { long: ["upload-pack"], short: "", remote: true },
-  pull: { long: ["upload-pack", "strategy"], short: "s", remote: true },
-  push: { long: ["receive-pack", "exec"], short: "", remote: true },
-}
-
-/**
- * True when the word `word` can be an option that names a program: git
- * takes a long option by any start of its name (`--exe`), and short
- * options in one word (`-ix`).
- */
-function namesProgram(
-  word: string,
-  rule: { long: string[]; short: string },
-): boolean {
-  if (word.startsWith("--")) {
-    const name = word.slice(2).split("=")[0] ?? ""
-    return name !== "" && rule.long.some((long) => long.startsWith(name))
-  }
-  if (/^-[^-]/.test(word)) {
-    return rule.short.split("").some((letter) => word.includes(letter, 1))
-  }
-  return false
+  log: { options: ["--date", "--pretty", "--format"], after: [] },
+  show: { options: ["--date", "--pretty", "--format"], after: [] },
+  diff: { options: [], after: [] },
+  status: { options: [], after: [] },
+  checkout: { options: [], after: [] },
+  switch: { options: [], after: [] },
+  branch: { options: [], after: [] },
+  reset: { options: [], after: [] },
+  rebase: { options: [], after: ["-i", "--onto"] },
+  merge: { options: [], after: [] },
+  fetch: { options: [], after: [], remote: true },
+  pull: { options: [], after: [], remote: true },
+  push: { options: [], after: [], remote: true },
 }
 
 /**
  * The places in the simple command `parts` of the words that git takes as
- * a revision, a branch, a path of the index or a format, and never runs
- * (`GIT_ARGS`): `origin/main` in `git rebase origin/main`, or
+ * a revision, a branch, a path of the index or a format, and never runs or
+ * writes (`GIT_ARGS`): `origin/main` in `git rebase origin/main`, or
  * `--date=format:%Y/%m/%d` in `git log`. None when the command is not git
- * with one of those subcommands, or a word can be an option that names a
- * program. A word that starts with `.`, `/` or `~`, holds a space or
- * follows a `<` or a `>` keeps its check, and so does each word that can
- * be the remote: up to the first word that follows no option with no `=`,
- * as the rule does not know which options take a value (`push -o x sub/x`).
+ * with one of those subcommands. A word that starts with `.`, `/` or `~`,
+ * holds a space or follows a `<` or a `>` keeps its check.
  */
 function gitArgs(parts: Part[]): Set<number> {
   const free = new Set<number>()
@@ -234,18 +221,28 @@ function gitArgs(parts: Part[]): Set<number> {
   const name = parts[at]?.word ?? ""
   const rule = Object.hasOwn(GIT_ARGS, name) ? GIT_ARGS[name] : undefined
   if (rule === undefined) return free
-  const rest = parts.slice(at + 1)
-  if (rest.some((part) => namesProgram(part.word, rule))) return free
+  // The remote of fetch, pull or push keeps its check: each word up to the
+  // first word that follows no option with no `=` (`push -o x sub/x`). The
+  // rule refuses on doubt.
   let remote = rule.remote === true
-  let bare = false
-  for (const [index, { word, after }] of rest.entries()) {
+  let held = false
+  for (const [index, { word, after }] of parts.slice(at + 1).entries()) {
     const option = word.startsWith("-") && word !== "-"
     const plain =
       !/[<>]/.test(after) && !/^[./~]/.test(word) && !/\s/.test(word)
-    if (!option && remote) {
-      if (!bare) remote = false
-    } else if (plain) free.add(at + 1 + index)
-    bare = option && word !== "--" && !word.includes("=")
+    if (option) {
+      const key = word.split("=")[0] ?? ""
+      if (plain && word.includes("=") && rule.options.includes(key)) {
+        free.add(at + 1 + index)
+      }
+    } else if (remote) {
+      if (!held) remote = false
+    } else if (plain && !held) free.add(at + 1 + index)
+    held =
+      option &&
+      word !== "--" &&
+      !word.includes("=") &&
+      !rule.after.includes(word)
   }
   return free
 }
@@ -285,7 +282,7 @@ function addPrograms(
     // A word with a space is split again, and its own words get the check
     // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
     // is a path with a space that no shell expands.
-    const split = /\s/.test(word)
+    const split = /[ \t\n]/.test(word)
     if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
