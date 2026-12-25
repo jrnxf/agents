@@ -34,11 +34,7 @@ import {
   ChevronDownIcon,
   GitForkIcon,
   InboxIcon,
-  Maximize2Icon,
-  Minimize2Icon,
-  SearchIcon,
   Settings2Icon,
-  SquarePenIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -55,19 +51,14 @@ import {
   useRowCommands,
   type FullList,
 } from "@/components/full-list"
-import {
-  newThreadPage,
-  newThreadTo,
-  type WorkspacePath,
-} from "@/components/nav"
+import { type WorkspacePath } from "@/components/nav"
 import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
-import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { SidebarTop } from "@/components/window-bar"
-import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
+import { SearchRow, SidebarTop } from "@/components/window-bar"
+import { reducedMotion } from "@/hooks/use-media-query"
 import { useClock } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
@@ -598,8 +589,6 @@ export function ThinSidebar({
   fullList?: FullList
   className?: string
 }) {
-  // The phone opens the new thread above its home list (issue 09).
-  const phone = useIsPhone()
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds(FOLDS_KEY)
   const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
@@ -612,8 +601,6 @@ export function ThinSidebar({
     [needsOnly, snapshot.groups, snapshot.needsYou],
   )
   const needsCount = snapshot.needsYou.size
-  const palette = keyRow("palette").chord
-  const fullKey = keyRow("full-list").chord
   const navigate = useNavigate()
   const banded = fullList?.mounted ?? false
   const full = fullList?.full ?? false
@@ -791,57 +778,9 @@ export function ThinSidebar({
       )}
     >
       <SidebarTop>{banded && <CountLine snapshot={snapshot} />}</SidebarTop>
-      <div className="flex h-8 shrink-0 items-center gap-1 px-2">
-        <button
-          type="button"
-          data-slot="search-row"
-          aria-keyshortcuts={keyAria(palette)}
-          onClick={onSearch}
-          className="flex h-8 w-36 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          <SearchIcon aria-hidden className="size-3.5 shrink-0" />
-          Search
-          <Kbd size="sm" className="ml-auto">
-            {keyLabel(palette)}
-          </Kbd>
-        </button>
-        <Link
-          to={newThreadTo(phone)}
-          search={agent === undefined ? {} : { agent }}
-          state={{ startFocus: true }}
-          onClick={onNavigate}
-          data-slot="new-thread-row"
-          aria-label={newThreadPage.label}
-          aria-keyshortcuts={keyAria(keyRow("new-thread").chord)}
-          title={`${newThreadPage.label} (${keyLabel(keyRow("new-thread").chord)})`}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
-        >
-          <SquarePenIcon aria-hidden />
-        </Link>
-        {fullList !== undefined && (
-          <button
-            type="button"
-            data-slot="full-list-toggle"
-            onClick={fullList.toggle}
-            aria-label={full ? "Back to the sidebar" : "Show the full list"}
-            aria-expanded={full}
-            aria-keyshortcuts={keyAria(fullKey)}
-            title={
-              full
-                ? "Back to the sidebar (Esc)"
-                : `Show the full list (${keyLabel(fullKey)})`
-            }
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
-          >
-            {full ? (
-              <Minimize2Icon aria-hidden />
-            ) : (
-              <Maximize2Icon aria-hidden />
-            )}
-          </button>
-        )}
+      <SearchRow agent={agent} onSearch={onSearch} onNavigate={onNavigate}>
         {banded && <KeyHint />}
-      </div>
+      </SearchRow>
       {slots.banner}
       <nav
         ref={navRef}

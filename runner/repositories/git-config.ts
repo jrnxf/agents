@@ -116,6 +116,10 @@ const ALIAS_KEY = /^alias\..+$/s
  */
 const BANG_KEY = /^submodule\..+\.update$/s
 
+/** The keys whose value git runs as one path, with no shell (git 2.54). */
+const PATH_KEY =
+  /^(core\.(askpass|gitproxy)|gpg(\..+)?\.program|(difftool|mergetool|browser|man)\..+\.path|sendemail\.(.+\.)?smtpserver|svn\.authorsprog)$/s
+
 /**
  * The keys whose value is a remote address: an `ext::` address is a command
  * that git runs (git-remote-ext(1)).
@@ -291,6 +295,38 @@ function extWordsOf(command: string): string[] | null {
 }
 
 /**
+ * The words that git runs from the value of the key `key` with no shell, as
+ * git splits them: the value as one path for a `PATH_KEY` key (a proxy up
+ * to the host part), and the words of a key that git splits itself. None
+ * for a key that git runs with a shell.
+ */
+function plainWordsOf(key: string, value: string): string[] {
+  if (key === "core.gitproxy") return [value.split(" for ")[0] ?? ""]
+  if (PATH_KEY.test(key)) return [value]
+  if (key === "instaweb.httpd") return value.split(/[ \t\n]+/)
+  if (key !== "gpg.ssh.defaultkeycommand") return []
+  const words: string[] = []
+  let word = ""
+  let quote: string | null = null
+  for (let at = 0; at < value.length; at += 1) {
+    const char = value[at] ?? ""
+    if (quote === null && /[ \t\n\r]/.test(char)) {
+      words.push(word)
+      word = ""
+    } else if (quote === null && (char === '"' || char === "'")) {
+      quote = char
+    } else if (char === quote) {
+      quote = null
+    } else {
+      if (char === "\\" && quote !== "'") at += 1
+      word += value[at] ?? ""
+    }
+  }
+  words.push(word)
+  return words
+}
+
+/**
  * Adds the paths that the words of a command name to `programs`: each word
  * that holds a `/` (or starts with `~/`), as the program or as a script that
  * a program runs (`sh /srv/x.sh`, `env /srv/x`, `true;/srv/x`), and the part
@@ -329,11 +365,17 @@ function addPrograms(
     ) {
       return false
     }
-    for (const path of pathsOf(word)) {
+    const paths = pathsOf(word)
+    if (paths === null) return false
+    for (const path of paths) {
       if (!split && (/[$`]/.test(path) || /(^|:)~[^/]/.test(path))) {
         return false
       }
       programs.add(expandHome(path, home))
+      // A shell does not expand a quoted `~`, and the rule reads the word
+      // with its quotes removed, so the path also counts from the folder
+      // where the command runs.
+      if (path.startsWith("~/")) programs.add(path)
     }
   }
   return true
@@ -341,13 +383,24 @@ function addPrograms(
 
 /**
  * The paths that one word can name: the word, the part after each `=`
- * (`-oProxyCommand=/srv/x`), and in a word that starts with `-`, the part
- * after each letter before the first `/` (`-S/srv/x`, `-vF/srv/x`), when
- * no `=` comes first. Only a part with a `/` names a path.
+ * (`-oProxyCommand=/srv/x`) and each item of a list there, and in a word
+ * that starts with `-`, the part after each letter before the first `/`
+ * (`-S/srv/x`, `-vF/srv/x`), when no `=` comes first. Only a part with a
+ * `/` names a path. Null when the word sets the search path with a folder
+ * that is not absolute, as that folder depends on where the command runs.
  */
-function pathsOf(word: string): string[] {
+function pathsOf(word: string): string[] | null {
+  const path = /^PATH\+?=(.*)$/s.exec(word)?.[1]
+  if (path?.split(":").some((folder) => !/^~?\//.test(folder))) return null
   const parts = word.split("=")
   const paths = new Set(parts.map((_, at) => parts.slice(at).join("=")))
+  for (const tail of [...paths].slice(1)) {
+    for (const item of tail.split(":")) paths.add(item)
+  }
+  // A git in the command drops the leading mark of its own alias.
+  for (const part of paths) {
+    if (part.startsWith("!")) paths.add(part.slice(1))
+  }
   const stop = word.search(/[/=]/)
   if (word.startsWith("-") && word[stop] === "/") {
     for (let at = 1; at <= stop; at += 1) paths.add(word.slice(at))
@@ -628,6 +681,25 @@ export function configPaths(
           const settings = tools.get(path) ?? []
           tools.set(path, [...settings, { key: named, file, value }])
         }
+      }
+      // Git expands `~/` in some of these keys only, so each path counts
+      // with and without it.
+      for (const word of plainWordsOf(key, value)) {
+        const paths = pathsOf(word)
+        if (paths === null) unsafe = true
+        for (const path of paths ?? []) {
+          mine.add(path).add(expandHome(path, home))
+        }
+      }
+      // Git runs a helper with no mark that is not an absolute path as a
+      // command of its own, which reads a name with a folder in it from the
+      // folder where git runs.
+      if (
+        /^credential(\..+)?\.helper$/s.test(key) &&
+        !/^[!/]/.test(value) &&
+        !addCommand(`git-credential-${value}`, home, mine)
+      ) {
+        unsafe = true
       }
       for (const path of mine) programs.add(path)
       keyOf(mine, named, file)

@@ -233,7 +233,8 @@ if (import.meta.main) {
       sums: { type: "boolean", default: false },
     },
   })
-  const names = values.target ?? ["arm64", "x64"]
+  // A target named twice builds once: two builds would write one file.
+  const names = [...new Set(values.target ?? ["arm64", "x64"])]
   const chosen = names.map((name) => {
     const target = targets[name]
     if (target === undefined) {
@@ -245,12 +246,13 @@ if (import.meta.main) {
   })
   const build = values.build ?? (await commit())
   const out = resolve(values.out)
-  const files: string[] = []
-  for (const { os, cpu } of chosen) {
-    const file = await buildRunner({ out, os, cpu, build })
-    files.push(file)
-    console.log(file)
-  }
+  // The targets build at the same time: each compress and each
+  // `bun build --compile` keeps one core busy, and each target has its own
+  // CLI, cache folder and scratch folder. The paths print in target order.
+  const files = await Promise.all(
+    chosen.map(({ os, cpu }) => buildRunner({ out, os, cpu, build })),
+  )
+  for (const file of files) console.log(file)
   if (values.sums) {
     // One file at a time: each binary is about 200 MiB.
     let sums = ""

@@ -1,11 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
-import {
-  initialLiveRuns,
-  parseLiveFrame,
-  reduceLiveRuns,
-  snapshotWatch,
-} from "./sse"
+import { initialLiveRuns, parseLiveFrame, reduceLiveRuns } from "./live-frames"
+import { snapshotWatch } from "./sse"
 
 import type { ApiLiveFrame, ApiLiveRun } from "@platform/http/api-types"
 
