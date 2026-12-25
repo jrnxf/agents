@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -86,6 +87,31 @@ test("a path with a $, a quote, a backslash or a line separator fails with a cle
     expect(existsSync(unit.unitPath)).toBe(false)
     expect(calls).toEqual([])
   }
+})
+
+test("a refused install with a linked data path leaves no new folder", async () => {
+  // Bug: the install made the data folder before it checked the real path,
+  // so a link to a folder that a unit cannot hold left an empty folder.
+  const home = tempHome("linked")
+  const target = join(home, 'a"b')
+  mkdirSync(target)
+  symlinkSync(target, join(home, "link"))
+  const { unit, calls } = setup(home, {
+    AGENTS_RUNNER_DATA: join(home, "link", "data"),
+  })
+
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(target)).toEqual([])
+  expect(calls).toEqual([])
+})
+
+test("a bad logs path tells the owner to set AGENTS_RUNNER_LOGS", async () => {
+  // Bug: the refusal always said "Set AGENTS_RUNNER_DATA", also for the
+  // logs path, so the owner set the wrong variable and failed again.
+  const home = tempHome("logs")
+  const { unit } = setup(home, { AGENTS_RUNNER_LOGS: join(home, 'l"x') })
+
+  await expect(unit.install()).rejects.toThrow(/Set AGENTS_RUNNER_LOGS to/)
 })
 
 test("status and a second install from a shell with another XDG_DATA_HOME use the folders of the unit", async () => {

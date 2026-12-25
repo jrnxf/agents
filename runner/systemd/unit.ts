@@ -109,12 +109,16 @@ const systemRead: ReadCommand = ([name = "", ...args]) =>
  * Refuses a path that a unit cannot hold. systemd refuses `"`, `'`, `\` and
  * a control character in the program path, and it does not expand `$`
  * there, so an escape of `$` breaks the path. U+2028 and U+2029 end the
- * line that `pinned` reads back, so the folders of the unit get lost.
+ * line that `pinned` reads back, so the folders of the unit get lost. The
+ * text names the variable that sets this path at an install.
  */
-export function unitSafe(path: string): string {
+export function unitSafe(
+  path: string,
+  variable = "AGENTS_RUNNER_DATA",
+): string {
   if (!isAbsolute(path) || /["'\\$\u2028\u2029]|\p{Cc}/u.test(path)) {
     throw new UnitError(
-      `The runner path ${JSON.stringify(path)} holds a $, a quote, a backslash, a control character or a line separator, and a systemd unit cannot hold it. Set AGENTS_RUNNER_DATA to a folder without them.`,
+      `The runner path ${JSON.stringify(path)} holds a $, a quote, a backslash, a control character or a line separator, and a systemd unit cannot hold it. Set ${variable} to a folder without them.`,
     )
   }
   return path
@@ -162,7 +166,7 @@ export function makeUnit(program: string, data: string, logs: string): string {
     "[Service]",
     `ExecStart=${execWord(program)}`,
     `Environment=${quoted(`AGENTS_RUNNER_DATA=${unitSafe(data)}`)}`,
-    `Environment=${quoted(`AGENTS_RUNNER_LOGS=${unitSafe(logs)}`)}`,
+    `Environment=${quoted(`AGENTS_RUNNER_LOGS=${unitSafe(logs, "AGENTS_RUNNER_LOGS")}`)}`,
     "Restart=on-failure",
     `RestartSec=${THROTTLE_S}`,
     "KillMode=mixed",
@@ -257,11 +261,18 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
     const { data, logs } = await folders(true)
     // A path that a unit cannot hold fails here, before any write.
     unitSafe(data)
-    unitSafe(logs)
-    await mkdir(data, { recursive: true, mode: 0o700 })
+    unitSafe(logs, "AGENTS_RUNNER_LOGS")
+    const made = await mkdir(data, { recursive: true, mode: 0o700 })
     // The unit names the real path, so a link on the way to the data
     // folder that changes later cannot point systemd at another binary.
-    const real = unitSafe(await realpath(data))
+    // A refusal removes the folders that this mkdir made.
+    let real: string
+    try {
+      real = unitSafe(await realpath(data))
+    } catch (error) {
+      if (made !== undefined) await rm(made, { recursive: true, force: true })
+      throw error
+    }
     const binFolder = join(real, "bin")
     const binPath = join(binFolder, BINARY_FILE)
     await mkdir(binFolder, { recursive: true, mode: 0o700 })

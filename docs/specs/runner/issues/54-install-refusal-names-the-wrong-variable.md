@@ -1,6 +1,6 @@
 # The install refusal always says "Set AGENTS_RUNNER_DATA"
 
-Status: open. Found in the review of PR 780. Not built.
+Status: done in PR 879. Found in the review of PR 780. The logs path now names `AGENTS_RUNNER_LOGS`. A bad path from `XDG_STATE_HOME` gets that text too, not `XDG_STATE_HOME`: a set `AGENTS_RUNNER_LOGS` wins over the default at an install (`runner/systemd/unit.ts:227-229`), so it fixes that case too.
 
 Spec: [the runner](../spec.md), section 5.18, the service command.
 
