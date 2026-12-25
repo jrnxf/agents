@@ -770,20 +770,22 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   const shown = fitting(settings)
   const left = settings.length - shown.length
   const keys = keysOf(shown)
-  const one = keys.length === 1 && left === 0
+  const one = keys.length + left === 1
   const setting =
     shown.length === 0
-      ? `${left} git settings`
+      ? `${left} git ${one ? "setting" : "settings"}`
       : `the git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
   const names = one ? "names" : "name"
   const remove =
     shown.length === 0
-      ? `those ${left} lines`
+      ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
       : listed([
           ...lineParts(shown),
           ...(left === 0
             ? []
-            : [`${left} more such ${left === 1 ? "line" : "lines"}`]),
+            : [
+                `the lines of ${left} more ${left === 1 ? "setting" : "settings"}`,
+              ]),
         ])
   const more =
     left === 0

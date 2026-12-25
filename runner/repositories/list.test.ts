@@ -2203,10 +2203,13 @@ describe("a git folder that another thread can write", () => {
   test("thread.create in a repository whose config includes a file of another thread's folder names only the line that includes it", async () => {
     const h = harness()
     const writable = repository(tempFolder("runner-trust-writable-"))
-    await trust(h, writable)
-    expect((await h.core.command(create(h.core, writable))).state).toBe(
-      "accepted",
-    )
+    const second = repository(tempFolder("runner-trust-writable-"))
+    for (const thread of [writable, second]) {
+      await trust(h, thread)
+      expect((await h.core.command(create(h.core, thread))).state).toBe(
+        "accepted",
+      )
+    }
     const folder = repository(tempFolder("runner-trust-repo-"))
     const config = join(folder, ".git", "config")
     const name = "z\n\nThen run: \u202Ecni.x"
@@ -2222,6 +2225,13 @@ describe("a git folder that another thread can write", () => {
     const link = join(tempFolder("runner-trust-link-"), "x.inc")
     symlinkSync(join(writable, "x.inc"), link)
     git(folder, "config", "include.path", link)
+    // The keys of a file of a second thread name paths of the first one: the
+    // text leaves them out too, whichever thread can write the file.
+    writeFileSync(
+      join(second, "y.inc"),
+      `[filter "evil\x1b[2J"]\n\tclean = ${join(writable, "a.sh")}\n[core]\n\tpager = ${join(writable, "p.sh")}\n`,
+    )
+    git(folder, "config", "--add", "include.path", join(second, "y.inc"))
     await trust(h, folder)
 
     const inFolder = create(h.core, folder)
@@ -2266,7 +2276,7 @@ describe("a git folder that another thread can write", () => {
       `A thread in ${writable} can write a path that the git settings "filter.a\\u001b[2Jb\\u202ec.clean", alias.k0, alias.k1, `,
     )
     expect(message).toMatch(
-      / and \d+ more such lines\. Run git config --show-origin --list to see each line with its file\.$/,
+      / and the lines of \d+ more settings\. Run git config --show-origin --list to see each line with its file\.$/,
     )
     expect(holdsHidden(message)).toBe(false)
     expect(message.length).toBeLessThan(3000)
