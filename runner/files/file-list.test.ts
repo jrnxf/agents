@@ -266,15 +266,15 @@ describe("the file list", () => {
   })
 
   test("stops at 25,000 paths and says so", async () => {
-    const folder = tempFolder()
+    // Not in `folders`: this test alone removes its 25,001 files, in its own
+    // time. An afterEach hook gets only 5s, and a busy disk takes longer.
+    const folder = mkdtempSync(join(tmpdir(), "runner-file-list-"))
     git(folder, "init", "--quiet")
     mkdirSync(join(folder, "f"))
     for (let i = 0; i <= 25_000; i += 1) {
       writeFileSync(join(folder, "f", `${i}.txt`), "")
     }
 
-    // The test removes its 25,001 files itself, in its own 30s. An afterEach
-    // hook gets only 5s, and a busy disk can take longer than that.
     try {
       const answer = await find(folder)
 
