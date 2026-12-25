@@ -7,7 +7,7 @@ import {
   type Command,
   type Entry,
   type ResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import {
@@ -59,7 +59,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   registry = await loadRegistry(join(import.meta.dir, "fixtures/agents"))
   executor = createExecutor({

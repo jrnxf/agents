@@ -3,7 +3,7 @@
 // never sees it. The runner keeps bytes from the hub that do not have the
 // hash of their id.
 
-import { type Entry, REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { type Entry, REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"

@@ -44,7 +44,7 @@ import type {
   StepEndEvent,
   StepKind,
   StoredEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 

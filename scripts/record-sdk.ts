@@ -25,8 +25,8 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
-import { threadLinkPrefix } from "@jrnxf/agents/chat/protocol"
-import { type UserContent } from "@jrnxf/agents/chat/server"
+import { threadLinkPrefix } from "@jrnxf/tiller/chat/protocol"
+import { type UserContent } from "@jrnxf/tiller/chat/server"
 import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
@@ -61,7 +61,7 @@ import {
   type PathRule,
 } from "./scrub"
 
-import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import type { ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 
 const model = "claude-haiku-5-5"
 const fixtureDir = join(import.meta.dir, "..", "tests", "fixtures", "sdk")

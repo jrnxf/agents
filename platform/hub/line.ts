@@ -28,7 +28,7 @@ import {
   type RunnerFrame,
   runnerFrameSchema,
   type VersionRange,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { connections as openConnections } from "../access/connections"
 import { refreshCredentialUse } from "../access/credential"

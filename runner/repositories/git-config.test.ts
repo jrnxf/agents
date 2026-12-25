@@ -1,7 +1,11 @@
 // The parse of the paths that a git config names (runner spec 5.11), on the
 // fixed text of `git config --includes --show-origin --null --list`.
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import * as tools from "../system/tools"
 import { configPaths } from "./git-config"
 
 // Bug: the rule read no path of the config, so an included file or a hooks
@@ -115,7 +119,8 @@ test("each config file, included file, hooks folder and program of a config coun
     "core.fsmonitor\nfalse",
     "",
   ].join("\0")
-  expect(configPaths(text, "/home/user")).toEqual({
+  const paths = configPaths(text, "/home/user")
+  expect(paths).toEqual({
     files: [
       ".git/config",
       ".git/../../inc/a.cfg",
@@ -134,6 +139,7 @@ test("each config file, included file, hooks folder and program of a config coun
       "!./pager",
       "./pager",
       "/home/user/bin/edit",
+      "~/bin/edit",
       "/srv/w/fsmon.sh",
       "/srv/w/after.sh",
       "!/srv/w/helper.sh",
@@ -165,6 +171,8 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/remote.sh",
       "/srv/w/Rewrite.sh",
     ],
+    asks: expect.any(Array),
+    tools: new Map(),
     unsafe: false,
     commands: true,
     keys: expect.any(Map),
@@ -178,10 +186,42 @@ test("each config file, included file, hooks folder and program of a config coun
     ],
     legacy: new Map(),
   })
+  // Each command but the one of git-lfs is a shell setting.
+  expect(paths.asks.map(({ key }) => key)).toEqual([
+    "core.fsmonitor",
+    "core.sshcommand",
+    "diff.pdf.textconv",
+    "credential.helper",
+    "core.pager",
+    "core.editor",
+    "core.fsmonitor",
+    "core.fsmonitor",
+    "credential.helper",
+    "filter.x.clean",
+    "core.sshcommand",
+    "core.pager",
+    "remote.origin.uploadpack",
+    "remote.origin.receivepack",
+    "core.gitproxy",
+    "gpg.ssh.defaultkeycommand",
+    "trailer.sign.command",
+    "trailer.see.cmd",
+    "alias.st",
+    "alias.lg",
+    "core.fsmonitor",
+    "core.sshcommand",
+    "core.alternaterefscommand",
+    "imap.tunnel",
+    "instaweb.httpd",
+    "sendemail.work.sendmailcmd",
+    "svn.authorsprog",
+  ])
   expect(configPaths("", "/home/user")).toEqual({
     files: [],
     hooks: [],
     programs: [],
+    asks: [],
+    tools: new Map(),
     unsafe: false,
     commands: false,
     keys: new Map(),
@@ -190,53 +230,17 @@ test("each config file, included file, hooks folder and program of a config coun
   })
 })
 
-// Bug: a command could name a path that the rule did not read as one: the
-// shell expands a `$`, a backtick, a `~name` and `$IFS`, and joins two lines
-// at a backslash, so git ran a script that another user could write. Git
-// also expands `~name/` and `%(prefix)/` in an include path and in
+// Bug: git expands `~name/` and `%(prefix)/` in an include path and in
 // `core.hooksPath`, and strips a leading `:(optional)`, where the rule
-// checked a relative path that is not there. It runs `%(prefix)/bin/x` of a
-// monitor or a key program from its own folder.
-test("a command with a path that the shell makes is unsafe", () => {
+// checked a relative path that is not there.
+test("a config path that the rule cannot read is unsafe", () => {
   const unsafe = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
       .unsafe
   const cases = [
-    ["core.fsmonitor", "$HOME/bin/monitor.sh"],
-    ["core.fsmonitor", "sh -c 'exec ${TOOLS}/monitor.sh'"],
-    ["core.pager", 'sh -c "`printf /srv/w/pager.sh`"'],
-    ["core.editor", "~bob/bin/edit"],
-    ["core.editor", "python3 ~bob"],
-    ["core.fsmonitor", "PATH=/a:~bob/bin x"],
-    ["core.fsmonitor", "sh${IFS}monitor.sh"],
-    ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
-    ["alias.st", "!$PWD/../st.sh"],
     ["remote.origin.url", "ext::/srv/w/my% remote.sh"],
     ["remote.origin.url", "file://[::1]/srv/b.git"],
     ["remote.origin.url", "file:///srv/a%00b.git"],
-    // The output of a command, with no `/` in sight.
-    ["core.editor", "$(printf x)"],
-    ["core.pager", "sh -c 'exec `printf x`'"],
-    // A path that bash makes from $'...' (\x2f is /).
-    ["alias.x", "!$'x\\x2fy'"],
-    // A `/` that a parameter expansion makes, under dash too.
-    ["alias.x", "!x${PWD%${PWD#?}}y"],
-    ["alias.x", "!x${PWD:0:1}y"],
-    ["alias.x", "!printf -v p 'x\\57y'; $p"],
-    // A named variable in a word with no `/`.
-    ["core.pager", "less $LESSOPTS"],
-    // A positional parameter that holds a path: one that the command sets
-    // from `~`, and the work-tree file that git gives a diff program.
-    ["alias.x", "!set -- ~; x$1"],
-    ["alias.x", '!set -- ~; "x$@"'],
-    ["core.editor", "set -- ~; x$1"],
-    ["diff.external", "set -- ~; x$1"],
-    ["diff.external", "$1"],
-    ["diff.external", "$5"],
-    ["diff.d.command", "$1"],
-    // Any positional parameter, also one that only reads an argument.
-    ["credential.helper", '!f() { test "$1" = get; }; f'],
-    ["alias.st", "!git status $1"],
     // A file that git includes only when a condition holds.
     ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
     ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
@@ -249,17 +253,6 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.hooksPath", ":(optional)hooks"],
     ["core.hooksPath", ":(optional)~root/hooks"],
     ["include.path", ":(optional)more.cfg"],
-    ["core.fsmonitor", "%(prefix)/bin/monitor"],
-    ["core.fsmonitor", ":(optional)%(prefix)/bin/monitor"],
-    ["gpg.program", "%(prefix)/bin/gpg"],
-    // A glob or a brace that the shell expands to a path, and a word that
-    // starts with `.` and can make `..`.
-    ["core.fsmonitor", "sh /tm?/w/monitor.sh"],
-    ["core.fsmonitor", "sh /tm[p]/w/monitor.sh"],
-    ["core.fsmonitor", "sh /tm*/w/monitor.sh"],
-    ["core.fsmonitor", "sh .{.,}/.{.,}/w/monitor.sh"],
-    ["core.fsmonitor", "cd .?; sh w/monitor.sh"],
-    ["core.fsmonitor", "cd .$E.; sh w/monitor.sh"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
@@ -272,8 +265,8 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
   expect(unsafe("include.path", "~/more.cfg")).toBe(false)
   expect(unsafe("core.hooksPath", "~/hooks")).toBe(false)
-  // A config holds a command when a key that git runs has a value: an alias
-  // runs only with a `!`.
+  // A config holds a command when a key that git runs has a value. Each
+  // alias counts, and a switch value of `core.fsmonitor` does not.
   const commands = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
       .commands
@@ -281,7 +274,8 @@ test("a command with a path that the shell makes is unsafe", () => {
     true,
   )
   expect(commands("alias.st", "!sh x")).toBe(true)
-  expect(commands("alias.st", "status")).toBe(false)
+  expect(commands("alias.st", "status")).toBe(true)
+  expect(commands("core.fsmonitor", "true")).toBe(false)
   expect(commands("remote.origin.url", "ext::sh x")).toBe(true)
   expect(commands("url.ext::sh x.insteadOf", "lib")).toBe(true)
   // A base that is the start of `ext::` makes an address from two parts.
@@ -306,8 +300,6 @@ test("a command with a path that the shell makes is unsafe", () => {
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)
 // or the hook of `git gc`, nor the path after an option letter
 // (`env -S/srv/x`), so git ran a script that another user could write.
-// Then it refused a common alias, `!sh -c './bin/x "$@"' --`. Now the `$@`
-// in it is refused, as a positional parameter can hold a path.
 test("a hook of the config, a path after an option letter, and a quoted script count", () => {
   const programs = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
@@ -326,7 +318,6 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(programs("core.editor", "env -S~/bin/edit").programs).toContain(
     "/h/bin/edit",
   )
-  expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
   // Git and the shell end a word only at a space, a tab or a newline.
   expect(programs("core.fsmonitor", "/srv/w/a\u00a0b/m.sh").programs).toEqual([
     "/srv/w/a\u00a0b/m.sh",
@@ -343,16 +334,11 @@ test("a hook of the config, a path after an option letter, and a quoted script c
     programs("core.editor", `sh -c "'/srv/w/a'" '"/srv/w/b"' '\\/srv/w/c'`)
       .programs,
   ).toEqual(expect.arrayContaining(["/srv/w/a", "/srv/w/b", "/srv/w/c"]))
-  // A shell does not expand a tilde with a quoted character after it.
-  expect(programs("core.editor", `sh -c "~'/x'"`).unsafe).toBe(true)
   // In double quotes, a shell keeps most backslashes.
   expect(programs("core.editor", `"\\l"/x`).programs).toContain("\\l/x")
   // A nested command keeps the thread path.
   const joined = "sh -c '/srv/w/a\\'\"\n\"'b/x'"
   expect(programs("core.editor", joined).programs).toContain("/srv/w/ab/x")
-  // A nested home path in quotes is unsafe.
-  const deep = String.raw`sh -c "sh -c \"sh -c \\\"~'/x'\\\"\""`
-  expect(programs("core.editor", deep).unsafe).toBe(true)
   // A nested command in quotes keeps the thread path.
   const quoted = "sh -c '\"/srv/w/a\\'\"\n\"'b/x\"'"
   expect(programs("core.editor", quoted).programs).toContain("/srv/w/ab/x")
@@ -366,7 +352,342 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   const fresh = "sh -c 'true \"\" #\\'\"\n\"'/srv/w/x'"
   expect(programs("core.editor", fresh).programs).toContain("/srv/w/x")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
-  expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
-  expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)
+})
+
+// Bug: a repository that uses git-lfs or git-crypt could not start a
+// thread, as its config holds the commands that these tools write.
+test("each known tool value passes", () => {
+  const read = (key: string, value: string) =>
+    configPaths(
+      ["file:/r/.git/config", `${key}\n${value}`, ""].join("\0"),
+      "/h",
+    )
+  const crypt = "/usr/local/bin/git-crypt"
+  const known: [string, string, string[]][] = [
+    ["filter.lfs.clean", "git-lfs clean -- %f", []],
+    ["filter.lfs.smudge", "git-lfs smudge -- %f", []],
+    ["filter.lfs.smudge", "git-lfs smudge --skip -- %f", []],
+    ["filter.lfs.process", "git-lfs filter-process", []],
+    ["filter.lfs.process", "git-lfs filter-process --skip", []],
+    ["filter.LFS.clean", "git-lfs clean -- %f", []],
+    ["filter.git-crypt.smudge", `"${crypt}" smudge`, [crypt]],
+    ["filter.git-crypt.clean", `"${crypt}" clean`, [crypt]],
+    ["diff.git-crypt.textconv", `"${crypt}" diff`, [crypt]],
+    [
+      "filter.git-crypt-a_1.smudge",
+      `"${crypt}" smudge --key-name=a_1`,
+      [crypt],
+    ],
+    ["filter.git-crypt-a.clean", `"${crypt}" clean --key-name=a`, [crypt]],
+    ["diff.git-crypt-a.textconv", `"${crypt}" diff --key-name=a`, [crypt]],
+    // The path is one word, as the shell reads it.
+    [
+      "filter.git-crypt.clean",
+      `"/opt/my tools/git-crypt" clean`,
+      ["/opt/my tools/git-crypt"],
+    ],
+    [
+      "filter.git-crypt.clean",
+      String.raw`"/opt/a\"b/git-crypt" clean`,
+      ['/opt/a"b/git-crypt'],
+    ],
+    [
+      "filter.git-crypt.clean",
+      String.raw`/opt/my\ tools/git-crypt clean`,
+      ["/opt/my tools/git-crypt"],
+    ],
+  ]
+  trusting(() => {
+    for (const [key, value, programs] of known) {
+      const { asks, unsafe, commands, ...paths } = read(key, value)
+      expect({
+        key,
+        value,
+        programs: paths.programs,
+        asks,
+        unsafe,
+        commands,
+      }).toEqual({
+        key,
+        value,
+        programs,
+        asks: [],
+        unsafe: false,
+        commands: true,
+      })
+    }
+    // The path of git-crypt is absolute.
+    for (const value of ["~/bin/git-crypt clean", `"~/bin/git-crypt" clean`]) {
+      const key = "filter.git-crypt.clean"
+      expect(read(key, value).asks).toEqual([
+        { key, file: "/r/.git/config", value },
+      ])
+    }
+  })
+  // Git reads a boolean or a whole number of `core.fsmonitor` as a switch.
+  for (const value of ["true", "false", "YES", "off", "0", "1"]) {
+    const { asks, commands, programs } = read("core.fsmonitor", value)
+    expect({ value, asks, commands, programs }).toEqual({
+      value,
+      asks: [],
+      commands: false,
+      programs: [],
+    })
+  }
+})
+
+// Bug: a repository config command that is not one of the known tool shapes
+// let a thread start.
+test("each other command is a shell setting", () => {
+  const read = (key: string, value: string) =>
+    configPaths(
+      ["file:/r/.git/config", `${key}\n${value}`, ""].join("\0"),
+      "/h",
+    )
+  const crypt = '"/usr/local/bin/git-crypt"'
+  const cases = [
+    ["core.fsmonitor", "$HOME/bin/monitor.sh"],
+    ["core.fsmonitor", "sh -c 'exec ${TOOLS}/monitor.sh'"],
+    ["core.pager", 'sh -c "`printf /srv/w/pager.sh`"'],
+    ["core.editor", "~bob/bin/edit"],
+    ["core.editor", "python3 ~bob"],
+    ["core.fsmonitor", "PATH=/a:~bob/bin x"],
+    ["core.fsmonitor", "sh${IFS}monitor.sh"],
+    ["core.fsmonitor", "/srv/w/mon\\\nitor.sh"],
+    ["alias.st", "!$PWD/../st.sh"],
+    ["core.editor", "$(printf x)"],
+    ["core.pager", "sh -c 'exec `printf x`'"],
+    ["alias.x", "!$'x\\x2fy'"],
+    ["alias.x", "!x${PWD%${PWD#?}}y"],
+    ["alias.x", "!x${PWD:0:1}y"],
+    ["alias.x", "!printf -v p 'x\\57y'; $p"],
+    ["core.pager", "less $LESSOPTS"],
+    ["alias.x", "!set -- ~; x$1"],
+    ["alias.x", '!set -- ~; "x$@"'],
+    ["core.editor", "set -- ~; x$1"],
+    ["diff.external", "set -- ~; x$1"],
+    ["diff.external", "$1"],
+    ["diff.d.command", "$1"],
+    ["credential.helper", '!f() { test "$1" = get; }; f'],
+    ["alias.st", "!git status $1"],
+    ["core.fsmonitor", "%(prefix)/bin/monitor"],
+    ["core.fsmonitor", ":(optional)%(prefix)/bin/monitor"],
+    ["gpg.program", "%(prefix)/bin/gpg"],
+    ["core.fsmonitor", "sh /tm?/w/monitor.sh"],
+    ["core.fsmonitor", "sh .{.,}/.{.,}/w/monitor.sh"],
+    ["core.fsmonitor", "cd .?; sh w/monitor.sh"],
+    // Plain words: each shell character, quote and tilde of the rule.
+    ["filter.lfs.clean", "git-lfs clean -- %f; true"],
+    ["filter.lfs.clean", "git-lfs clean -- %f&"],
+    ["filter.lfs.clean", "git-lfs clean -- %f | cat"],
+    ["filter.lfs.clean", "(git-lfs clean -- %f)"],
+    ["filter.lfs.clean", "git-lfs clean -- %f <x"],
+    ["filter.lfs.clean", "git-lfs clean -- %f >x"],
+    ["filter.lfs.clean", "git-lfs clean -- *"],
+    ["filter.lfs.clean", "git-lfs clean -- [a]"],
+    ["filter.lfs.clean", "git-lfs clean -- {a,b}"],
+    ["filter.lfs.clean", "git-lfs clean -- %f #x"],
+    ["filter.lfs.clean", "git-lfs clean -- ~x"],
+    ["filter.lfs.clean", "git-lfs clean -- x~/y"],
+    ["filter.lfs.clean", "git-lfs clean -- %f \\"],
+    ["filter.lfs.clean", "git-lfs clean -- %f\r"],
+    ["filter.git-crypt.clean", '"/usr/local/bin/git-crypt clean'],
+    ["filter.git-crypt.clean", "'/usr/local/bin/git-crypt clean"],
+    // The program of a tool, under a key that the tool writes.
+    ["filter.x.clean", "sh"],
+    ["filter.x.smudge", "sh %f"],
+    ["filter.x.process", "cat"],
+    ["diff.x.textconv", "sh"],
+    ["diff.x.textconv", "git-lfs clean -- %f"],
+    ["merge.x.driver", "git-lfs clean -- %f"],
+    ["core.fsmonitor", "git-lfs clean -- %f"],
+    ["filter.x.process", `${crypt} smudge`],
+    ["filter.lfs.clean", "/usr/local/bin/git-lfs clean -- %f"],
+    ["filter.lfs.clean", "git-lfs2 clean -- %f"],
+    ["filter.git-crypt.clean", "git-crypt clean"],
+    ["filter.git-crypt.clean", '"/usr/local/bin/git-crypt2" clean'],
+    ["filter.git-crypt.clean", '"/opt/%f/git-crypt" clean'],
+    ["filter.git-crypt.clean", "%(prefix)/bin/git-crypt clean"],
+    ["filter.lfs.clean", ":(optional)git-lfs clean -- %f"],
+    ["filter.lfs.clean", "!git-lfs clean -- %f"],
+    ["filter.lfs.clean", "git-lfs"],
+    // The word after the program, and each word after it.
+    ["filter.lfs.clean", "git-lfs smudge -- %f"],
+    ["filter.lfs.process", "git-lfs clean -- %f"],
+    ["filter.lfs.clean", "git-lfs pull"],
+    ["filter.lfs.clean", 'git-lfs "clean" -- %f'],
+    ["filter.lfs.clean", "git-lfs clean -- %f x"],
+    ["filter.lfs.clean", 'git-lfs clean -- "%f"'],
+    ["filter.lfs.clean", "git-lfs clean -- %F"],
+    ["filter.git-crypt.smudge", `${crypt} clean`],
+    ["diff.git-crypt.textconv", `${crypt} smudge`],
+    ["filter.git-crypt.clean", `${crypt} clean %f`],
+    ["filter.git-crypt.clean", `${crypt} clean --key-name a`],
+    ["filter.git-crypt.clean", `${crypt} clean --key-name=a/b`],
+    ["filter.git-crypt.clean", `${crypt} clean --key-name=`],
+    ["filter.git-crypt.clean", `${crypt} clean --key-name=a --key-name=a.b`],
+    // Each alias, a command of a submodule update, and each helper.
+    ["alias.st", "status"],
+    ["alias.lg", "log -- src/main.ts"],
+    ["submodule.lib.update", "!git-lfs clean -- %f"],
+    ["credential.helper", "osxkeychain"],
+    ["credential.helper", "cache"],
+    ["core.sshcommand", "ssh -oProxyCommand=helper"],
+  ]
+  trusting(() => {
+    for (const [key = "", value = ""] of cases) {
+      const { asks, unsafe, commands } = read(key, value)
+      expect({ key, value, asks, unsafe, commands }).toEqual({
+        key,
+        value,
+        asks: [{ key, file: "/r/.git/config", value }],
+        unsafe: false,
+        commands: true,
+      })
+    }
+  })
+  // A submodule update with no `!` runs no command.
+  expect(read("submodule.lib.update", "rebase").asks).toEqual([])
+})
+
+/** The config of `/r` with the one setting `key` = `value`. */
+function readOne(key: string, value: string) {
+  return configPaths(
+    ["file:/r/.git/config", `${key}\n${value}`, ""].join("\0"),
+    "/h",
+  )
+}
+
+// Bug: the check did not count these keys as commands.
+test("the lfs keys count as shell settings", () => {
+  for (const key of [
+    "lfs.extension.x.clean",
+    "lfs.extension.x.smudge",
+    "lfs.customtransfer.x.path",
+  ]) {
+    const value = "/usr/local/bin/tool %f"
+    const { asks, commands } = readOne(key, value)
+    expect({ key, asks, commands }).toEqual({
+      key,
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
+  }
+})
+
+// Bug: the check read this value of `core.fsmonitor` as a switch.
+test("a large fsmonitor number is a command", () => {
+  for (const value of ["2147483648", "08", "-08"]) {
+    const { asks, commands } = readOne("core.fsmonitor", value)
+    expect({ value, asks, commands }).toEqual({
+      value,
+      asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
+      commands: true,
+    })
+  }
+  const { asks, commands } = readOne("core.fsmonitor", "-0")
+  expect({ asks, commands }).toEqual({ asks: [], commands: false })
+})
+
+/** The module of the trusted tools, as the config check imports it. */
+const TOOLS_PATH = join(import.meta.dir, "..", "system", "tools.ts")
+const realTools = { ...tools }
+
+/**
+ * Runs `check` with each absolute path as a trusted file (`trustedFile`):
+ * a fixed text names programs that are not on the disk.
+ */
+function trusting(check: () => void) {
+  void mock.module(TOOLS_PATH, () => ({
+    ...realTools,
+    trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+  }))
+  try {
+    check()
+  } finally {
+    void mock.module(TOOLS_PATH, () => realTools)
+  }
+}
+
+// Bug: the check took a git-crypt program in any folder.
+test("a git-crypt program inside a git folder is refused", () => {
+  const folder = mkdtempSync(join(tmpdir(), "git-config-"))
+  try {
+    const program = join(folder, ".git", "git-crypt")
+    mkdirSync(join(folder, ".git"))
+    writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 })
+    const key = "filter.git-crypt.clean"
+    const value = `"${program}" clean`
+    const { asks, commands } = readOne(key, value)
+    expect({ asks, commands }).toEqual({
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// Bug: the check took a first word that is not a path as the git-crypt
+// program.
+test("an assignment word as the program is a shell setting", () => {
+  trusting(() => {
+    const key = "filter.git-crypt.clean"
+    const value = "NAME=/usr/local/bin/git-crypt clean"
+    const { asks, commands } = readOne(key, value)
+    expect({ asks, commands }).toEqual({
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
+  })
+})
+
+// Bug: the rule read a search path list as one path, so it missed a folder
+// in the list.
+test("each folder of a search path counts", () => {
+  const paths = (value: string) =>
+    configPaths(
+      ["file:.git/config", `core.editor\n${value}`, ""].join("\0"),
+      "/h",
+    )
+  expect(paths("PATH=/usr/bin:/srv/w edit").programs).toContain("/srv/w")
+  expect(paths("PATH=/usr/bin:bin edit").asks).toHaveLength(1)
+})
+
+// Bug: the rule split each command value as a shell does, but git runs some
+// keys with no shell, so git ran a path that the rule did not read.
+test("a value that git runs with no shell counts as git splits it", () => {
+  const cases = [
+    ["gpg.program", "/srv/a b/gpg", "/srv/a b/gpg"],
+    ["core.gitproxy", "/srv/a;b/proxy for example.com", "/srv/a;b/proxy"],
+    ["gpg.ssh.defaultKeyCommand", '"/srv/a b"/c;d/key -L', "/srv/a b/c;d/key"],
+  ]
+  for (const [key, value, path] of cases) {
+    const text = ["file:.git/config", `${key}\n${value}`, ""].join("\0")
+    expect(configPaths(text, "/h").programs).toContain(path ?? "")
+  }
+})
+
+// Bug: the rule read the alias of a git in the command with its mark, so it
+// missed the path that the inner git ran.
+test("a git in the command drops the mark of its own alias", () => {
+  const value = "git -c alias.y=!/srv/w/a y"
+  const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("/srv/w/a")
+})
+
+// Bug: the rule read each path that starts with a `~` as a path of the home
+// folder, but a shell does not expand a quoted `~`.
+test("a home path that a shell keeps as it is counts from the work tree", () => {
+  const value = "~'/a'"
+  const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("~/a")
+})
+
+// Bug: the rule read a credential helper with no mark as the path it names,
+// but git runs it as a command of its own, from another path.
+test("a credential helper counts as the command that git runs", () => {
+  const text = ["file:.git/config", "credential.helper\nlnk/a", ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("git-credential-lnk/a")
 })

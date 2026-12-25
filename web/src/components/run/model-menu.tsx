@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 // The model and effort menu of the composer (interactive session spec 5.6).
 // It lists the models and efforts that the agent allows and returns a pick.
 // The parent keeps the pick and sends it with the start, the follow-up or the

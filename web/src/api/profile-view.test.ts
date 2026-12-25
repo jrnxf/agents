@@ -79,7 +79,7 @@ test("a removed profile shows the approved files as removed", () => {
   const views = fileViews(profile)
 
   expect(views.map((view) => [view.path, view.state])).toEqual([
-    [".agents/profile.jsonc", "removed"],
+    [".tiller/profile.jsonc", "removed"],
   ])
   expect(views[0]?.diff?.removed).toBe(1)
 })

@@ -11,7 +11,7 @@
 //
 // No part of the path but a checked 64-hex id reaches the file store.
 
-import { isFileId } from "@jrnxf/agents/chat/protocol"
+import { isFileId } from "@jrnxf/tiller/chat/protocol"
 
 import { commandFiles, runnerNamesFile } from "../../db/hub-files"
 import { HubFileRefused, type HubFileStore } from "../../hub/files"

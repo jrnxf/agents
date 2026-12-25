@@ -1,4 +1,4 @@
-import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
+import { SessionGoneError } from "@jrnxf/tiller/chat/protocol"
 import {
   QueryClient,
   infiniteQueryOptions,

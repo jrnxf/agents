@@ -10,8 +10,8 @@
 //   bun run tape scrub <in> <out>
 //       Writes a copy whose texts are filler, for a fixture in git.
 //
-// AGENTS_URL names the service. Each request carries the runs token, as for
-// `agents runs` (docs/host.md): the one in the file of AGENTS_RUNS_TOKEN_FILE,
+// TILLER_URL names the service. Each request carries the runs token, as for
+// `tiller runs` (docs/host.md): the one in the file of TILLER_RUNS_TOKEN_FILE,
 // else RUNS_API_TOKEN, from the env file of the service. A tape holds the real
 // text of the run: commands, files and answers. Keep it out of git. The
 // default folder, tapes/, is in .gitignore. Only a scrubbed tape goes in.
@@ -49,13 +49,13 @@ async function service(): Promise<Service> {
   if ("error" in address) throw new Error(address.error)
   // Since the sign-in, the service proves each request, from loopback too
   // (sign-in spec 5.13).
-  const tokenFile = process.env.AGENTS_RUNS_TOKEN_FILE ?? ""
+  const tokenFile = process.env.TILLER_RUNS_TOKEN_FILE ?? ""
   let token = hostToken(process.env, "RUNS_API_TOKEN")
   if (tokenFile !== "") {
     token = (await readFile(tokenFile, "utf8")).trim()
     if (token === "") {
       throw new Error(
-        `AGENTS_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`,
+        `TILLER_RUNS_TOKEN_FILE names an empty file: ${tokenFile}`,
       )
     }
   }

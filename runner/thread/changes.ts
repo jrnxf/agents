@@ -25,7 +25,7 @@ import {
   PLACE_FILES_CAP,
   type PlaceChanges,
   type PlaceFile,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { constants, watch, type FSWatcher } from "node:fs"
 import { access, lstat, open } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"

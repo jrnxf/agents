@@ -1,4 +1,4 @@
-import { formatCount, modelName } from "@jrnxf/agents/chat/client"
+import { formatCount, modelName } from "@jrnxf/tiller/chat/client"
 import { useThrottledValue } from "@tanstack/react-pacer"
 import { Link } from "@tanstack/react-router"
 import {

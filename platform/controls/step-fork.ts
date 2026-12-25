@@ -9,7 +9,7 @@
 import { readEventsAfter, type RunFork, type StepRecord } from "../db/runs"
 import { savedMapperState } from "../runs/approvals"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { RunRecord, StepWrite } from "../db/runs"

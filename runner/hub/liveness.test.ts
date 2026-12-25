@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/tiller/chat/protocol"
 // The numbers of hub copy spec 5.3, each with a fake clock: the line client
 // of `line.ts` with a fake socket, a fake hub pairing and a core with no
 // thread. A fake sleep moves the wall clock and fires no timer, as macOS

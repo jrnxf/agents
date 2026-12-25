@@ -2,7 +2,7 @@
 // General, This Mac, Providers, Notifications, Approvals and Shortcut. The shell shows
 // each group. The browser app hides This Mac and Shortcut, and keeps the
 // new thread defaults and the repository marks of the host.
-import { runsOnChoices } from "@jrnxf/agents/chat/client"
+import { runsOnChoices } from "@jrnxf/tiller/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 

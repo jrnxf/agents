@@ -109,7 +109,7 @@ export async function latestWindowSamples(
   // for each name reads its newest sample. The cost follows the number of
   // windows (a handful), not the number of samples ever stored.
   // Drizzle has no recursive CTE for the loose scan.
-  // oxlint-disable-next-line agents/no-raw-sql -- no Drizzle form
+  // oxlint-disable-next-line tiller/no-raw-sql -- no Drizzle form
   const rows = await db.query<SampleRow>(latestWindowSamplesSql, [
     filter.pool ?? null,
   ])

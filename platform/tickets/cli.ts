@@ -4,13 +4,13 @@
 // import no npm package: a machine that is not the service host runs them
 // from a copy of the source with no node_modules.
 //
-//   agents tickets propose <owner/repo> <spec issue> <issue>...
-//   agents tickets list [--state pending|approved|denied|closed]
+//   tiller tickets propose <owner/repo> <spec issue> <issue>...
+//   tiller tickets list [--state pending|approved|denied|closed]
 //
 // Since the sign-in, the service proves each request, from loopback too
 // (sign-in spec 5.13). `list` reads a route that takes only the ticket token,
 // so it sends TICKETS_API_TOKEN. `propose` sends the runs token, as
-// `agents runs` does. Each comes from the env file of the service on the host.
+// `tiller runs` does. Each comes from the env file of the service on the host.
 // platform/cli.ts runs them.
 
 import { parseArgs } from "node:util"
@@ -30,11 +30,11 @@ import type {
 } from "../http/api-types"
 
 export const ticketsUsage = `Usage:
-  agents tickets propose <owner/repo> <spec issue> <issue>...
-  agents tickets list [--state pending|approved|denied|closed]
+  tiller tickets propose <owner/repo> <spec issue> <issue>...
+  tiller tickets list [--state pending|approved|denied|closed]
 
 Each command takes:
-  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT
+  --url <origin>  The service to call. The default is TILLER_URL, else the service of LISTEN_HOST and LISTEN_PORT
 
 list sends TICKETS_API_TOKEN, and propose sends RUNS_API_TOKEN. On the host,
 run the command with the env file of the service.`

@@ -3,7 +3,7 @@
 // sends that state to each view and to the hub with each change. The hub
 // closes a line frame over 4 MB, so an agent that gives a huge list (a
 // command file with a 5 MB description) must not reach it.
-import type { SlashCommand } from "@jrnxf/agents/chat/protocol"
+import type { SlashCommand } from "@jrnxf/tiller/chat/protocol"
 
 /**
  * The longest name, in code points. A longer name is left out, not cut: a

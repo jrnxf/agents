@@ -201,7 +201,7 @@ export function controlRoutes(deps: {
     {
       method: "POST",
       path: "/api/runs/:id/cancel",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ params }) => {
         const id = runId(params)
@@ -244,7 +244,7 @@ export function controlRoutes(deps: {
     {
       method: "POST",
       path: "/api/runs/:id/retry",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ params, request }) => {
         const id = runId(params)
@@ -279,7 +279,7 @@ export function controlRoutes(deps: {
     {
       method: "POST",
       path: "/api/runs/:id/follow-up",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ params, request }) => {
         const id = runId(params)
@@ -323,7 +323,7 @@ export function controlRoutes(deps: {
     {
       method: "POST",
       path: "/api/runs/:id/steer",
-      // `agents runs` from a machine that is not trusted (guards.ts).
+      // `tiller runs` from a machine that is not trusted (guards.ts).
       acceptsRunsToken: true,
       handler: async ({ params, request }) => {
         const id = runId(params)

@@ -13,7 +13,7 @@ import {
   type Refusal,
   type RunCancelCause,
   sendHow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { agentText, promptTitle, referenceBlock } from "../tools/references"
 import { QUEUE_REFUSAL, StartRefused } from "./types"

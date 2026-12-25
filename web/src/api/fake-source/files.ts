@@ -7,7 +7,7 @@ import {
   FILE_ROWS_MAX,
   fileQuerySchema,
   type FileRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { problem, type FakeModule } from "./http"
 

@@ -42,8 +42,8 @@ test.beforeAll(async () => {
   runner = await startFakeRunner()
   hidden = await startHiddenApp({
     env: {
-      AGENTS_DESKTOP_RUNNER_SOCKET: runner.path,
-      AGENTS_DESKTOP_HUB_CA: hub.ca,
+      TILLER_DESKTOP_RUNNER_SOCKET: runner.path,
+      TILLER_DESKTOP_HUB_CA: hub.ca,
     },
   })
   page = hidden.page

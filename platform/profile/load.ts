@@ -12,7 +12,7 @@ import { containerfileProblems } from "./containerfile"
 import { profileProblems, type RunProfile } from "./schema"
 
 /** The folder of the profile files in a repository. */
-export const PROFILE_DIR = ".agents"
+export const PROFILE_DIR = ".tiller"
 
 export const PROFILE_FILE_NAMES = ["profile.jsonc", "profile.json"] as const
 export type ProfileFileName = (typeof PROFILE_FILE_NAMES)[number]

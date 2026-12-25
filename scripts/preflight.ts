@@ -1,23 +1,125 @@
 // Runs every gate in parallel and prints only the output of the ones that fail.
 // A check in `serial` runs after the parallel ones, one at a time: the package
 // check and the browser tests each build the app and start their own servers.
+//
+//   bun preflight [--group checks|tests|browser]
+//
+// With no --group it runs every check. CI runs each group in its own job, at
+// the same time (.github/workflows/ci.yml), so every check has a group.
 import process from "node:process"
+import { parseArgs } from "node:util"
 
-type Check = { label: string; cmd: string[] }
+const groups = ["checks", "tests", "browser"] as const
+type Group = (typeof groups)[number]
+type Check = { label: string; cmd: string[]; group: Group }
 
-const parallel: Check[] = [
-  { label: "lint", cmd: ["bun", "run", "lint"] },
-  { label: "format", cmd: ["bun", "run", "format:check"] },
-  { label: "typecheck", cmd: ["bun", "run", "typecheck"] },
-  { label: "tests", cmd: ["bun", "run", "test"] },
-  { label: "registry", cmd: ["bun", "run", "registry:build"] },
-  { label: "old names", cmd: ["bun", "run", "scripts/old-names.ts"] },
+const allParallel: Check[] = [
+  { label: "lint", cmd: ["bun", "run", "lint"], group: "checks" },
+  { label: "format", cmd: ["bun", "run", "format:check"], group: "checks" },
+  { label: "typecheck", cmd: ["bun", "run", "typecheck"], group: "checks" },
+  { label: "tests", cmd: ["bun", "run", "test"], group: "tests" },
+  {
+    label: "registry",
+    cmd: ["bun", "run", "registry:build"],
+    group: "checks",
+  },
+  {
+    label: "old names",
+    cmd: ["bun", "run", "scripts/old-names.ts"],
+    group: "checks",
+  },
 ]
 
-const serial: Check[] = [
-  { label: "pack", cmd: ["bun", "run", "pack:check"] },
-  { label: "browser tests", cmd: ["bun", "run", "test:e2e"] },
+const allSerial: Check[] = [
+  { label: "pack", cmd: ["bun", "run", "pack:check"], group: "checks" },
+  {
+    label: "browser tests",
+    cmd: ["bun", "run", "test:e2e"],
+    group: "browser",
+  },
 ]
+
+const { values } = parseArgs({ options: { group: { type: "string" } } })
+const group = values.group
+if (group !== undefined && !groups.some((one) => one === group)) {
+  console.error(`--group is one of ${groups.join(", ")}, not ${group}.`)
+  process.exit(2)
+}
+const chosen = (check: Check) => group === undefined || check.group === group
+const parallel = allParallel.filter(chosen)
+const serial = allSerial.filter(chosen)
+
+// A gate that runs this long hangs. In 60 days of agent sessions, the slowest
+// passing runs took 894s (the unit tests, still one file at a time then) and
+// 786s (the browser tests), both at loads far above the core count. A hung
+// gate had no end: it kept its heavy slot, its browsers and its servers until
+// a person or a time limit outside stopped preflight.
+const GATE_LIMIT_MS = 30 * 60_000
+// The time that the processes of a stopped gate get between SIGTERM and SIGKILL.
+const GRACE_MS = 10_000
+
+// The gates that run now, by pid, so that a SIGTERM to preflight stops them too.
+const live = new Set<number>()
+
+type Proc = { pid: number; start: string }
+
+// Each process, with its parent pid and its start time. The start time tells a
+// process from a later one that reuses its pid.
+function processes() {
+  const listing = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,lstart="])
+  const all: (Proc & { ppid: number })[] = []
+  for (const line of listing.stdout.toString().split("\n")) {
+    const [pid, ppid, ...start] = line.trim().split(/\s+/)
+    if (pid === undefined || ppid === undefined) continue
+    all.push({ pid: Number(pid), ppid: Number(ppid), start: start.join(" ") })
+  }
+  return all
+}
+
+// The process `root` and every process under it. A process that its parent
+// left behind on purpose (a Postgres server, the reaper of a test cluster) now
+// has another parent, so it stays and does its own cleanup.
+function tree(root: number): Proc[] {
+  const all = processes()
+  const found = all.filter((p) => p.pid === root)
+  // The loop also visits the processes that it adds, so it walks every level.
+  for (const parent of found) {
+    found.push(...all.filter((p) => p.ppid === parent.pid))
+  }
+  return found
+}
+
+function signal(procs: Proc[], name: NodeJS.Signals) {
+  for (const { pid } of procs) {
+    try {
+      process.kill(pid, name)
+    } catch {
+      // The process ended already.
+    }
+  }
+}
+
+// Sends SIGTERM to a gate and everything under it, then SIGKILL to each of
+// those processes that still runs after the grace time.
+async function stop(root: number) {
+  const procs = tree(root)
+  signal(procs, "SIGTERM")
+  await Bun.sleep(GRACE_MS)
+  const now = new Set(processes().map((p) => `${p.pid} ${p.start}`))
+  signal(
+    procs.filter((p) => now.has(`${p.pid} ${p.start}`)),
+    "SIGKILL",
+  )
+}
+
+let stopping = false
+for (const name of ["SIGTERM", "SIGHUP"] as const) {
+  process.on(name, () => {
+    if (stopping) return
+    stopping = true
+    void Promise.all([...live].map(stop)).then(() => process.exit(1))
+  })
+}
 
 // A test gate prints its counts on its result line. Each counter reads only
 // the summary block at the end of the stream that its tool writes it to. When
@@ -78,20 +180,36 @@ function playwrightCounts(stdout: string) {
 
 async function run({ label, cmd }: Check) {
   const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" })
+  live.add(proc.pid)
+  let hung = false
+  const timer = setTimeout(() => {
+    hung = true
+    void stop(proc.pid)
+  }, GATE_LIMIT_MS)
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ])
   const code = await proc.exited
+  clearTimeout(timer)
+  live.delete(proc.pid)
   // A test that calls process.exit(0) ends bun test with exit 0 and no summary.
   const silent = label === "tests" && code === 0 && !bunCounts(stderr).ran
-  const pass = code === 0 && !silent
+  const pass = code === 0 && !silent && !hung
   const count = counts[label]
-  const note = count ? ` (${count(stdout, stderr)})` : ""
+  const note = hung
+    ? ` (stopped after ${GATE_LIMIT_MS / 60_000}m: it hung)`
+    : count
+      ? ` (${count(stdout, stderr)})`
+      : ""
   console.log(`  ${pass ? "✅" : "🚨"} ${label}${note}`)
   const output = `${stdout}${stderr}`.trim()
-  const why = "bun test printed no summary: a test may have called process.exit"
-  return { label, pass, output: silent ? `${output}\n${why}`.trim() : output }
+  const why = hung
+    ? `preflight stopped this gate after ${GATE_LIMIT_MS / 60_000}m, because no passing run takes that long`
+    : silent
+      ? "bun test printed no summary: a test may have called process.exit"
+      : ""
+  return { label, pass, output: `${output}\n${why}`.trim() }
 }
 
 console.log("running preflight checks...")

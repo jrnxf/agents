@@ -43,7 +43,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "@/platform/registry"
 

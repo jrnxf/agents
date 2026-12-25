@@ -11,7 +11,7 @@ import {
   type Entry,
   PROTOCOL_VERSION,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
@@ -56,7 +56,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   const config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   const registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),
@@ -433,6 +433,54 @@ test("the push texts of a runner thread", () => {
         title: "Fix the login",
         body: "Failed",
       },
+    ],
+    [
+      // The entry of a failed restart check is the fact, also after a
+      // rename: a later failed start writes no new one, so no new push.
+      "a failed restart check, then a rename",
+      base(
+        [
+          result("success"),
+          { type: "restart.failed" },
+          { type: "thread.update", title: "Fix the login" },
+        ],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - HOUR,
+          },
+        },
+        { stopSeq: 3 },
+      ),
+      { key: "entry:log-1:3", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // A start fault fails the restart check of each thread. One that was
+      // idle for days gets the entry, and no push.
+      "a failed restart check on a thread idle for 10 days",
+      base(
+        [result("success"), { type: "restart.failed" }],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - 10 * 24 * HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - 10 * 24 * HOUR,
+          },
+        },
+        { stopSeq: 3 },
+      ),
+      null,
     ],
     [
       // The first stop pushed its key. A new stop with only a rename since

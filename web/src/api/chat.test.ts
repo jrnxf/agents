@@ -2,7 +2,7 @@ import {
   initialRunView,
   type RunView,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { expect, test } from "bun:test"
 
 import {

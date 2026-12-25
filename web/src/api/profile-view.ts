@@ -2,7 +2,7 @@
 // the limits against the approved ones, and each file against its approved
 // text. Pure, so the page only draws.
 
-import { parseHunks, type DiffLine } from "@jrnxf/agents/chat/client"
+import { parseHunks, type DiffLine } from "@jrnxf/tiller/chat/client"
 import { createTwoFilesPatch } from "diff"
 
 import type {
@@ -93,7 +93,7 @@ export function limitRows(
 }
 
 export type FileView = {
-  /** `.agents/profile.jsonc`. */
+  /** `.tiller/profile.jsonc`. */
   path: string
   /**
    * `new`: no approved text to compare. `same`: the approved text. `changed`:
@@ -160,8 +160,8 @@ export function fileViews(profile: RepositoryProfileResponse): FileView[] {
   const approved = profile.approved?.files ?? null
   if (profile.status === "removed" && approved !== null) {
     const views = [
-      fileView(`.agents/${approved.fileName}`, null, approved.profile),
-      fileView(".agents/Containerfile", null, approved.containerfile),
+      fileView(`.tiller/${approved.fileName}`, null, approved.profile),
+      fileView(".tiller/Containerfile", null, approved.containerfile),
     ]
     return views.filter((view): view is FileView => view !== null)
   }
@@ -172,14 +172,14 @@ export function fileViews(profile: RepositoryProfileResponse): FileView[] {
     head === null
       ? null
       : fileView(
-          `.agents/${head.fileName}`,
+          `.tiller/${head.fileName}`,
           head.profile,
           before(approved?.profile),
         ),
     head === null
       ? null
       : fileView(
-          ".agents/Containerfile",
+          ".tiller/Containerfile",
           head.containerfile,
           before(approved?.containerfile ?? null),
         ),

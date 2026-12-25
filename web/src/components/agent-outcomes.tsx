@@ -1,4 +1,4 @@
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 

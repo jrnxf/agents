@@ -27,7 +27,7 @@ import { cn } from "@/lib/utils"
 
 /** The guide to an agent file, in the repository of the app. */
 const agentsGuideUrl =
-  "https://github.com/jrnxf/agents/blob/main/docs/agents.md"
+  "https://github.com/jrnxf/tiller/blob/main/docs/agents.md"
 
 /** The columns of a row: the mark, the name and its line, the trigger, the state. */
 export const agentRowGrid =

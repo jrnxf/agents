@@ -16,7 +16,7 @@ import { join } from "node:path"
 import { makeCommandList, slashCommands } from "./commands"
 
 import type { SlashCommand as SdkCommand } from "@anthropic-ai/claude-agent-sdk"
-import type { SlashCommand } from "@jrnxf/agents/chat/protocol"
+import type { SlashCommand } from "@jrnxf/tiller/chat/protocol"
 
 const folders: string[] = []
 afterEach(() => {

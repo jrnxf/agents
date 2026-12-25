@@ -49,7 +49,7 @@ import { resetDb } from "@/platform/testing/reset-db"
 import { hookedDb } from "@/tests/support/faulty-db"
 import { listRunSamples } from "@/tests/support/samples"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 import type {

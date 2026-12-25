@@ -28,7 +28,7 @@ import { startToolServer, type ToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
 import { threadTools } from "./index"
 
-import type { Command } from "@jrnxf/agents/chat/protocol"
+import type { Command } from "@jrnxf/tiller/chat/protocol"
 
 const REPOSITORY = "acme/widgets"
 const REMOTE_URL = `https://github.com/${REPOSITORY}.git`
@@ -400,6 +400,7 @@ test("a tab in a config subsection hides a key from the check", async () => {
 
 test("pr.open runs the SSH command of the folder", async () => {
   const s = setup()
+  const id = await thread(s)
   feature(s)
   const mark = join(s.root, "ssh-ran")
   git(
@@ -409,7 +410,7 @@ test("pr.open runs the SSH command of the folder", async () => {
     `touch ${JSON.stringify(mark)}; exit 1`,
   )
 
-  await call(s, await thread(s), "open", { title: "Fix the widgets" })
+  await call(s, id, "open", { title: "Fix the widgets" })
 
   expect(existsSync(mark)).toBe(false)
   expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))

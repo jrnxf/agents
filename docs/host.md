@@ -2,7 +2,7 @@
 
 This page lists what a Linux server must provide to run agents all the time. The page calls that server the host. It also covers the install, the start, the update, the backups, the logs and the setup for [GitHub events](#github-events).
 
-The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/agents`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `agents` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
+The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/tiller`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `tiller` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
 Contents:
 
@@ -46,22 +46,24 @@ The service reads no file as a secret store. All secrets come from the environme
 
 Deploy tooling can write the env file from an encrypted vault. On such a host, never edit the file by hand, because the next deploy removes the edit. To set a value, ask the owner to add the key to the deploy vault and to deploy again. Never put a secret value in a chat, a commit, a pull request or a log.
 
+The release that renamed the app reads only the `TILLER_*` names, the `tiller` command and the `.tiller/` folder of a repository. It reads no old name. So in the deploy of that release, rename each old variable key in the deploy vault to its `TILLER_*` name, set the `ExecStart` of the service unit to `tiller`, and move the `.tiller/` folder of each repository with a profile in the same hour ([the tiller identifiers spec](specs/tiller-identifiers/spec.md), section 7, steps 6 and 9).
+
 ## Access to the console
 
 The console has a sign-in. Each browser, phone and Mac app pairs with the service once, then sends its own credential with each request. The service checks the credential of each request, from loopback too, so a process on the host needs a credential as well.
 
-The first pairing comes from the command line of the host. Run `agents pair` as the account, with the env file of the service, as in step 7 of the install. Open the link that it prints on the device:
+The first pairing comes from the command line of the host. Run `tiller pair` as the account, with the env file of the service, as in step 7 of the install. Open the link that it prints on the device:
 
 ```
 cd /srv/agents/app
-sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents pair
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/tiller pair
 ```
 
-After that, a signed-in device pairs the next one: in Settings, under Devices, choose "Pair a device". The host command still works for each device. If you removed or lost each device, run `agents pair` on the host again.
+After that, a signed-in device pairs the next one: in Settings, under Devices, choose "Pair a device". The host command still works for each device. If you removed or lost each device, run `tiller pair` on the host again.
 
-The link uses `PUBLIC_ORIGIN`. It must start with `https://`, or be `http://` on a loopback host (`127.0.0.1`, `[::1]` or `localhost`). The service refuses to start with an `http://` origin on any other host. The session cookie is `Secure` and has the `__Host-` prefix, so no browser keeps it from a plain `http://` page on another host. On a loopback host, Chromium and the desktop app keep it, and Safari does not. A code works one time. It ends after 10 minutes. If it ends first, run `agents pair` again.
+The link uses `PUBLIC_ORIGIN`. It must start with `https://`, or be `http://` on a loopback host (`127.0.0.1`, `[::1]` or `localhost`). The service refuses to start with an `http://` origin on any other host. The session cookie is `Secure` and has the `__Host-` prefix, so no browser keeps it from a plain `http://` page on another host. On a loopback host, Chromium and the desktop app keep it, and Safari does not. A code works one time. It ends after 10 minutes. If it ends first, run `tiller pair` again.
 
-The command line of the host (`agents runs`, `agents reminders` and `agents tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
+The command line of the host (`tiller runs`, `tiller reminders` and `tiller tickets`) does not pair. It sends the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers).
 
 The sign-in is a second wall inside the network gate, not a reason to open the service to the internet. So keep the network gate too:
 
@@ -87,7 +89,7 @@ An agent with no workspace gets the credential in the env of its child process. 
 - At the spend cap of the run, `limits.maxUsd` of the agent (default 5 USD), the proxy refuses each new request with status 402. The run then fails with the cap. The proxy also refuses a fifth request at one time.
 - The proxy writes one record for each request in the `model_requests` table. These records give the cost of the run.
 
-The router of an agent with `modelPick` runs on the host, not in a sandbox ([model pick spec](specs/model-pick.md), section 5). It makes one `claude` call with the credential of the agent's pool, with no tools and no settings, in the folder `DATA_DIR/.model-pick`. It needs no new variable. Each pick writes one row in the `model_picks` table, and its cost counts in the budget of the agent. `agents model-picks [--days 30]` prints the picks per model.
+The router of an agent with `modelPick` runs on the host, not in a sandbox ([model pick spec](specs/model-pick.md), section 5). It makes one `claude` call with the credential of the agent's pool, with no tools and no settings, in the folder `DATA_DIR/.model-pick`. It needs no new variable. Each pick writes one row in the `model_picks` table, and its cost counts in the budget of the agent. `tiller model-picks [--days 30]` prints the picks per model.
 - The socket opens with the container of the run and closes with it.
 
 An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. The service clones the repository and opens the pull request with them. No key or token of the App enters the sandbox.
@@ -129,14 +131,14 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
 
    ```
    cd /srv/agents/app
-   sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents migrate
+   sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/tiller migrate
    ```
 
 8. Create `/etc/systemd/system/agents.service`.
 
    ```
    [Unit]
-   Description=Agents platform
+   Description=tiller platform
    After=network-online.target postgresql.service user@<uid>.service
    Wants=network-online.target user@<uid>.service
 
@@ -144,7 +146,7 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    User=agents
    WorkingDirectory=/srv/agents/app
    EnvironmentFile=/srv/agents/agents.env
-   ExecStart=/usr/local/bin/bun ./node_modules/.bin/agents start
+   ExecStart=/usr/local/bin/bun ./node_modules/.bin/tiller start
    Restart=on-failure
    KillMode=mixed
    TimeoutStopSec=90
@@ -154,7 +156,7 @@ An agent with a workspace also needs the [GitHub App keys](#the-keys), `GITHUB_A
    WantedBy=multi-user.target
    ```
 
-   Set `ExecStart` to the real path of `bun` on the host. It runs the `agents` command of the package that your project installed. Do not use `bun x agents start`: if the install is missing, it fetches the npm package `agents`, which is not this app, and runs it with the secrets of the service. Put the id of the account (`id -u agents`) in place of `<uid>`.
+   Set `ExecStart` to the real path of `bun` on the host. It runs the `tiller` command of the package that your project installed. Do not use `bun x tiller start`: if the install is missing, it fetches the npm package `tiller`, a MongoDB library that is not this app, and runs it with the secrets of the service. Put the id of the account (`id -u agents`) in place of `<uid>`.
 
    Keep `OOMScoreAdjust=0`. Each `podman exec` gets the OOM score of the service, so each `claude` gets it too. The service sets each command in a sandbox to 1000, the maximum. `claude` must score under 1000, or the kernel can kill `claude` in place of the command when a sandbox runs out of memory. 0 is the default of a system unit, and the line keeps it there.
 
@@ -217,26 +219,26 @@ An agent with a workspace runs its commands in a rootless Podman container, as t
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-     sh -c 'cd /srv/agents/app && ./node_modules/.bin/agents sandbox ensure'
+     sh -c 'cd /srv/agents/app && ./node_modules/.bin/tiller sandbox ensure'
    ```
 
-   The command builds the sandbox image `agents-sandbox:2` when it is absent or does not fit the installed package, and pulls the image of the egress proxy (`ENVOY_IMAGE` of the package) when it is absent. It uses the same check as the service at the start of a run. When both images fit, it does no work, prints one line and exits 0. It also checks the custom `workspace.image` of each agent in the agents folder. A custom image keeps the labels of the sandbox image that it is built from, so it goes stale with that image. The command cannot build a custom image. When one does not fit, it prints a warning that names the image and still exits 0: build that image again from `agents-sandbox:2`. Until then, each run of an agent with it fails at its start. The command pulls the proxy image before it builds, so a failed pull leaves the old sandbox image in place. It builds to a tag of its own (`localhost/agents-sandbox-ensure:<process>-<random>`, where the process part is its id and its start time) and checks the new image. Only an image that fits gets the tag `agents-sandbox:2`, so a failed build or check leaves the old image in place. A run that is killed can leave its own tag, as `podman build` goes on after the kill. Each run first removes the tags of runs that no longer run, and keeps the tag of a run that still goes on. A failure exits non-zero and names the failed step. When the build, the check or the tag of the new image fails, fix the cause and run the command again: a plain `agents sandbox build` moves the tag with no check. Two runs at one time are safe, and so is a run while the service runs sandboxes on the old image.
+   The command builds the sandbox image `agents-sandbox:2` when it is absent or does not fit the installed package, and pulls the image of the egress proxy (`ENVOY_IMAGE` of the package) when it is absent. It uses the same check as the service at the start of a run. When both images fit, it does no work, prints one line and exits 0. It also checks the custom `workspace.image` of each agent in the agents folder. A custom image keeps the labels of the sandbox image that it is built from, so it goes stale with that image. The command cannot build a custom image. When one does not fit, it prints a warning that names the image and still exits 0: build that image again from `agents-sandbox:2`. Until then, each run of an agent with it fails at its start. The command pulls the proxy image before it builds, so a failed pull leaves the old sandbox image in place. It builds to a tag of its own (`localhost/agents-sandbox-ensure:<process>-<random>`, where the process part is its id and its start time) and checks the new image. Only an image that fits gets the tag `agents-sandbox:2`, so a failed build or check leaves the old image in place. A run that is killed can leave its own tag, as `podman build` goes on after the kill. Each run first removes the tags of runs that no longer run, and keeps the tag of a run that still goes on. A failure exits non-zero and names the failed step. When the build, the check or the tag of the new image fails, fix the cause and run the command again: a plain `tiller sandbox build` moves the tag with no check. Two runs at one time are safe, and so is a run while the service runs sandboxes on the old image.
 
-6. If `agents sandbox ensure` fails, fix the cause that it names, then run it again. Do not build the image by hand with `agents sandbox build`: it moves the tag `agents-sandbox:2` with no check, and a service that runs then refuses each run with a workspace when the new image does not fit. A failed check names the label of the new image that does not fit. The command below reads the labels of the image that the service uses now. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package. The label `agents.build` holds a hash of the files of `sandbox/` in the package that built the image. `agents sandbox ensure` and the service compare it with the hash of the installed package.
+6. If `tiller sandbox ensure` fails, fix the cause that it names, then run it again. Do not build the image by hand with `tiller sandbox build`: it moves the tag `agents-sandbox:2` with no check, and a service that runs then refuses each run with a workspace when the new image does not fit. A failed check names the label of the new image that does not fit. The command below reads the labels of the image that the service uses now. The label `agents.tools` lists each installed tool and its version. The label `agents.claude` holds the version of the `claude` binary, which must equal the `claude` version that the Agent SDK of the service ships (its `manifest.json`), not the version of the SDK package. The label `agents.build` holds a hash of the files of `sandbox/` in the package that built the image. `tiller sandbox ensure` and the service compare it with the hash of the installed package.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman image inspect --format "{{json .Labels}}" agents-sandbox:2'
    ```
 
-7. If the pull failed, pull the image of the egress proxy by hand as the account. The service runs Envoy from it for each run at the network level `limited` or `full`. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/agents/platform/sandbox/egress.ts` of your project.
+7. If the pull failed, pull the image of the egress proxy by hand as the account. The service runs Envoy from it for each run at the network level `limited` or `full`. The digest must match `ENVOY_IMAGE` in `node_modules/@jrnxf/tiller/platform/sandbox/egress.ts` of your project.
 
    ```
    sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
      sh -c 'cd /tmp && podman pull docker.io/envoyproxy/envoy@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb'
    ```
 
-The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `python3`, `uv` (with `uvx`, for Python tools that need no virtual environment), `procps`, `curl`, `build-essential`, `socat`, a headless Chromium (`chromium-headless-shell` with the font `fonts-dejavu-core`), `agent-browser` and `claude`, each at a pinned version. The env of the image points `agent-browser` at the Debian browser and gives it the flags that the container needs, so a run needs no flag of its own, and the build fails when the browser cannot take a screenshot. The browser adds about 300 MB to the image (not measured). The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: bring it up to date with `agents sandbox ensure`. The label `agents.build` holds a hash of each file in `sandbox/`, except hidden files and links. The service also refuses an image whose hash differs from its own build files, so a change of a build file that changes no other label still needs a new build. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It downloads `uv` and `agent-browser` from their GitHub releases. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
+The image comes from `sandbox/Containerfile` of the package: Debian 13 with git, ripgrep, Bun, Node, `python3`, `uv` (with `uvx`, for Python tools that need no virtual environment), `procps`, `curl`, `build-essential`, `socat`, a headless Chromium (`chromium-headless-shell` with the font `fonts-dejavu-core`), `agent-browser` and `claude`, each at a pinned version. The env of the image points `agent-browser` at the Debian browser and gives it the flags that the container needs, so a run needs no flag of its own, and the build fails when the browser cannot take a screenshot. The browser adds about 300 MB to the image (not measured). The build copies `claude` from the installed Agent SDK and checks it against the checksum of the SDK manifest, so it downloads nothing for it. The binary adds about 384 MB to the image. The image also holds `live-output`, the command prefix of the Bash tool of `claude`: it puts a link to the output file of a running command in the volume, so the run page shows the output as it comes. The label `agents.live-output` marks an image that has it, and the service refuses an image without the label: bring it up to date with `tiller sandbox ensure`. The label `agents.build` holds a hash of each file in `sandbox/`, except hidden files and links. The service also refuses an image whose hash differs from its own build files, so a change of a build file that changes no other label still needs a new build. The build needs HTTPS to Docker Hub, to the release downloads of GitHub and to `nodejs.org`. It downloads `uv` and `agent-browser` from their GitHub releases. It needs HTTP to `snapshot.debian.org`. It uses the network of the host. A sandbox has no network. So the machine needs no `/dev/net/tun`.
 
 The egress proxy uses the network of the host too. It listens only on a Unix socket in a folder for each run, which the sandbox mounts. Keep these folders on a disk, not on a tmpfs, so the folder of a run outlives a reboot. The data folder fits. The skills of the agent project go the same way: the service writes them into `DATA_DIR/skills/<run id>/`, and the sandbox mounts that folder read-only. The service removes the folder with the volume of the run, so a volume that you remove by hand leaves its skill folder behind. The proxy reaches only port 443. At the level `limited` it reaches the platform list and the egress list of the agent. At `full` it reaches any public host name, but no IP address and not the model API host. It never reaches a private, loopback or link-local address. The sandbox tests of this repository need HTTPS to `registry.npmjs.org`.
 
@@ -260,17 +262,17 @@ In `memory.events.local`, `oom` counts the times the pool reached its limit. A k
 
 `/tmp` of a sandbox is a second Podman volume of its run, `agents-scratch-<run id>`, on the disk of the container storage, not in memory. So a large file in `/tmp` uses disk, not the memory limit of the run, and the disk limit of the run counts it with the workspace volume. Plan the free disk of the container storage for it. The service removes the scratch volume with the container of the run, also when it keeps the workspace volume. Do not mount a tmpfs over the volume folder of Podman: the files in `/tmp` would count as memory of the host again.
 
-The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/agents`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended. A container from before the scratch volume has a tmpfs at `/tmp`. A run with `claude` in the sandbox that waits in such a container gets a new container on the same volume when it goes on. Another run keeps the tmpfs until it ends.
+The service removes what runs left in Podman at its start and then each hour. It removes each sandbox and egress proxy with its own `agents.instance` label that its database does not know. It leaves an object with another label or with no label. So two services with their own databases can share one Podman account. They must run the same version of `@jrnxf/tiller`: both use the one tag `agents-sandbox:2`, and each version refuses an image built from other build files. A sandbox from before the label has none, and the sweeper does not remove it. Remove it by hand with `podman rm` and `podman volume rm` when its run has ended. A container from before the scratch volume has a tmpfs at `/tmp`. A run with `claude` in the sandbox that waits in such a container gets a new container on the same volume when it goes on. Another run keeps the tmpfs until it ends.
 
-After each install of a new version of `@jrnxf/agents`, and before the restart of the service, run `agents sandbox ensure` as the account (step 5). A deploy tool must stop when it fails, so the old version keeps running. A build with no change in `sandbox/` reuses its cache. A version that adds the browser to `sandbox/Containerfile` needs this new build before its restart: the hash of the build files changed, so the service refuses the old image. Between the build and the restart, a new run of the old version fails at its start if the new image does not fit the old version. The service reads the hash of its build files and the `claude` version of its SDK at its start. If the deploy updates the files in place and the restart does not come, the error of such a run says to restart the service. If the service cannot read one of them at its start, it logs why one time, and each run with a sandbox fails. An install alone does not fix it: install the dependencies again, then restart the service. A live run keeps the image of its container. While the proxy image is absent, a run at the level `limited` or `full` does not start, and the error gives the command to pull it. While the image is absent or does not fit, no sandbox starts, and the error gives the command to bring it up to date.
+After each install of a new version of `@jrnxf/tiller`, and before the restart of the service, run `tiller sandbox ensure` as the account (step 5). A deploy tool must stop when it fails, so the old version keeps running. A build with no change in `sandbox/` reuses its cache. A version that adds the browser to `sandbox/Containerfile` needs this new build before its restart: the hash of the build files changed, so the service refuses the old image. Between the build and the restart, a new run of the old version fails at its start if the new image does not fit the old version. The service reads the hash of its build files and the `claude` version of its SDK at its start. If the deploy updates the files in place and the restart does not come, the error of such a run says to restart the service. If the service cannot read one of them at its start, it logs why one time, and each run with a sandbox fails. An install alone does not fix it: install the dependencies again, then restart the service. A live run keeps the image of its container. While the proxy image is absent, a run at the level `limited` or `full` does not start, and the error gives the command to pull it. While the image is absent or does not fit, no sandbox starts, and the error gives the command to bring it up to date.
 
-A new base image changes the build key of each approved run profile with an image file ([run profile spec](specs/run-profile/spec.md) 3.6), so the next run of each such repository builds its profile image first. `agents sandbox ensure --profiles` builds them in the deploy instead. It reads the approved profiles from the database, so it needs the env of the service (`DATABASE_URL`). A profile image is `localhost/agents-profile:<16 hex characters>`. The service builds it with the default network of Podman and an empty build context. The sweeper removes a profile image that no current approved profile needs. Podman keeps an image that a container uses.
+A new base image changes the build key of each approved run profile with an image file ([run profile spec](specs/run-profile/spec.md) 3.6), so the next run of each such repository builds its profile image first. `tiller sandbox ensure --profiles` builds them in the deploy instead. It reads the approved profiles from the database, so it needs the env of the service (`DATABASE_URL`). A profile image is `localhost/agents-profile:<16 hex characters>`. The service builds it with the default network of Podman and an empty build context. The sweeper removes a profile image that no current approved profile needs. Podman keeps an image that a container uses.
 
 On 2026-12-02, `bun run test:sandbox` ran on the host from a system unit, as the account, with no `XDG_RUNTIME_DIR`, as the service runs. 33 of its 34 tests passed. The sweeper test failed because the host has no Postgres programs (`initdb`): its database is on another machine. That test now skips when `initdb` is not on `PATH`.
 
 The suite is in this repository, not in the package. To run it on a host in that context:
 
-1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/agents` version that your project installs, so that the suite tests the code and the images that the service runs.
+1. Clone this repository to a folder that the account owns. Check out the commit of the `@jrnxf/tiller` version that your project installs, so that the suite tests the code and the images that the service runs.
 2. Run `bun install` in that folder as the account.
 3. Check that the sandbox image and the proxy image are in place, as in setup steps 5 to 7. The suite refuses a sandbox image that does not fit the files and the Agent SDK of the checkout. At the commit of step 1, the image of the service fits.
 4. Run the suite from a system unit:
@@ -321,13 +323,13 @@ SIGTERM stops the queue, then stops the live runs. A live run stays in `running`
 
 ## Update
 
-An update is a new commit of your project: a change of an agent, or a new version of `@jrnxf/agents` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
+An update is a new commit of your project: a change of an agent, or a new version of `@jrnxf/tiller` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
 
 A safe shape for the deploy:
 
-1. CI of your project runs its type check, its tests and `agents check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
+1. CI of your project runs its type check, its tests and `tiller check` on the merged commit. [examples/starter](../examples/starter) has such a workflow.
 2. The host gets the commit, for example on a timer with a read-only deploy key. It installs the commit only if it descends from the commit that runs now, so a force push cannot install an older commit.
-3. The host installs the commit in a new folder with `bun install --frozen-lockfile`, then runs `agents sandbox ensure` there as the account of the service (see [The sandbox](#the-sandbox), step 5). A failed install or a failed `agents sandbox ensure` leaves the running version up.
+3. The host installs the commit in a new folder with `bun install --frozen-lockfile`, then runs `tiller sandbox ensure` there as the account of the service (see [The sandbox](#the-sandbox), step 5). A failed install or a failed `tiller sandbox ensure` leaves the running version up.
 4. The host switches to the new folder and restarts the service. The service applies new migrations at start.
 5. The host checks that `GET /v1/info` answers. If it does not, the host goes back to the previous folder, or it logs the command that goes back. That route needs no credential, so the check needs none. Each step writes its result to the journal of the host.
 
@@ -338,10 +340,10 @@ A host with no automation can update by hand. Take a [backup](#backups) before e
 In your project, on your own machine, move to the new version and check it. Name the version, because the starter pins an exact one.
 
 ```
-bun add @jrnxf/agents@<new version>
+bun add @jrnxf/tiller@<new version>
 bun run typecheck
 bun test
-./node_modules/.bin/agents check
+./node_modules/.bin/tiller check
 ```
 
 Commit `package.json` and `bun.lock`, and merge the change. Then on the host:
@@ -351,23 +353,23 @@ cd /srv/agents/app
 before=$(sudo -u agents git rev-parse HEAD)
 sudo -u agents -H git pull --ff-only
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
-sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/agents check
+sudo -u agents -H /usr/local/bin/bun ./node_modules/.bin/tiller check
 sudo -u agents -H env XDG_RUNTIME_DIR=/run/user/$(id -u agents) \
-  /usr/local/bin/bun ./node_modules/.bin/agents sandbox ensure
+  /usr/local/bin/bun ./node_modules/.bin/tiller sandbox ensure
 sudo systemctl restart agents
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/v1/info
 ```
 
 The service stays up until the restart. At its start, the new version applies its migrations, then serves. The last command must print the id, name and protocol versions of the hub. It reads `GET /v1/info`, because that route needs no credential. Every `/api/` route needs one since the sign-in. Use the `LISTEN_HOST` and `LISTEN_PORT` of your env file. Then open the console, and check that live runs resumed.
 
-If `bun install`, `agents check` or `agents sandbox ensure` fails, go back to the commit that runs. The service did not change.
+If `bun install`, `tiller check` or `tiller sandbox ensure` fails, go back to the commit that runs. The service did not change.
 
 ```
 sudo -u agents -H git reset --hard "$before"
 sudo -u agents -H /usr/local/bin/bun install --frozen-lockfile
 ```
 
-The `agents sandbox ensure` line keeps the sandbox image and the proxy image up to date. On a host with no sandboxes, leave it out.
+The `tiller sandbox ensure` line keeps the sandbox image and the proxy image up to date. On a host with no sandboxes, leave it out.
 
 ## Reset the database
 
@@ -375,12 +377,12 @@ Use this during development, for example after test runs that you do not want to
 
 ```
 cd /srv/agents/app
-sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents reset
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/tiller reset
 ```
 
-- `./node_modules/.bin/agents reset` shows how many rows a reset deletes. It changes nothing.
-- `./node_modules/.bin/agents reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
-- `./node_modules/.bin/agents reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
+- `./node_modules/.bin/tiller reset` shows how many rows a reset deletes. It changes nothing.
+- `./node_modules/.bin/tiller reset --yes` deletes the run history: the runs with their steps, events, approvals and tool calls, the transcripts, the run numbers, the missed slots and the machine samples. The next run of each agent is #1. The cost totals start again at zero, because they come from the runs. The agent store, the phone subscriptions and the schedule controls stay. A schedule slot that already ran does not run again.
+- `./node_modules/.bin/tiller reset --all --yes` deletes every table and the job queue, then applies the migrations again. Stop the service first. The command refuses while the service runs.
 
 Both forms refuse while a run is queued, running or waiting.
 
@@ -466,9 +468,9 @@ A GitHub App has one webhook URL. When a second agent needs the events of the sa
 | `GITHUB_OWNER_NAME` | The owner's name, as the author of each commit of `pr.open`. GitHub then shows the owner, not the App, as the author, and the commit is unsigned. Set it with `GITHUB_OWNER_EMAIL`. It needs the GitHub App keys |
 | `GITHUB_OWNER_EMAIL` | The owner's commit email, with `GITHUB_OWNER_NAME`. Use an email that is verified on the owner's GitHub account, or GitHub links the commit to no one |
 | `CLOUDFLARE_BUILDS_READ_TOKEN` | A Cloudflare user token that can only read Workers Builds |
-| `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app, and of `agents tickets list` on the host. See [Ticket API token](#ticket-api-token) |
+| `TICKETS_API_TOKEN` | Optional. The bearer token of an external status app, and of `tiller tickets list` on the host. See [Ticket API token](#ticket-api-token) |
 | `TRUSTED_PEERS` | Optional. The addresses that may call every route, each with its proof, split by commas. Any other address reaches only the run routes, with the runs token. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
-| `RUNS_API_TOKEN` | Required for the command line, on the host too. The bearer token of `agents runs`, `agents reminders` and `agents tickets propose`. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
+| `RUNS_API_TOKEN` | Required for the command line, on the host too. The bearer token of `tiller runs`, `tiller reminders` and `tiller tickets propose`. See [The runs token and trusted peers](#the-runs-token-and-trusted-peers) |
 
 Four sets of keys are groups. Set all keys of a group or none. A group that is only partly set stops the start of the service. The relay group and the build log group share `CLOUDFLARE_ACCOUNT_ID`. That key alone turns on neither group.
 
@@ -495,7 +497,7 @@ An external status app on another host can read ticket lists and blocker cards, 
 - `POST /api/ticket-lists/:id/answer`
 - `POST /api/ticket-cards/:id/answer`
 
-Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token. `agents tickets list` on the host sends it, because its route takes only this token. Without it, the command prints "Set TICKETS_API_TOKEN in the env file of the host. The hub needs it since the sign-in." and exits with 1.
+Every other route refuses the token. With no token set, these four routes answer a request with a bearer token with 404. The console does not use the token. `tiller tickets list` on the host sends it, because its route takes only this token. Without it, the command prints "Set TICKETS_API_TOKEN in the env file of the host. The hub needs it since the sign-in." and exits with 1.
 
 The token is not a network limit. To limit the external host to these four routes, put a proxy between that host and the service.
 
@@ -503,16 +505,16 @@ An approval or a release makes the dispatcher start runs, so keep the token secr
 
 ### The runs token and trusted peers
 
-The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin. The sign-in stops it unless it holds a credential, and `TRUSTED_PEERS` stops a stolen device credential that comes from another address. To let such a machine run `agents runs` and `agents reminders`, but not answer an approval, set two keys:
+The Host and Origin checks stop a browser page. They do not stop a machine that reaches the port of the service: it can send the listen address of the service as its Host and its Origin. The sign-in stops it unless it holds a credential, and `TRUSTED_PEERS` stops a stolen device credential that comes from another address. To let such a machine run `tiller runs` and `tiller reminders`, but not answer an approval, set two keys:
 
 - `TRUSTED_PEERS`: the IP addresses that may call every route, each with its proof (a device credential or a token), split by commas. Any other address reaches only the run routes, and only with the runs token: the service does not check a device credential from there, so it gets 401, as a wrong one does. Name the reverse proxy here. Loopback and `LISTEN_HOST` are always trusted. With no value, every address is trusted, as before.
 - `RUNS_API_TOKEN`: the bearer token of the command line. Make it with `openssl rand -hex 32`. It must have at least 32 characters.
 
-The runs token is required for the command line, on the host too. Since the sign-in, loopback no longer proves the owner. So `agents runs`, `agents reminders` and `agents tickets propose` send `RUNS_API_TOKEN` with each request from any machine. The command reads the token from its environment. On the host, run it as the account with the env file of the service, as in step 7 of the install. Then the command and the service read the same value:
+The runs token is required for the command line, on the host too. Since the sign-in, loopback no longer proves the owner. So `tiller runs`, `tiller reminders` and `tiller tickets propose` send `RUNS_API_TOKEN` with each request from any machine. The command reads the token from its environment. On the host, run it as the account with the env file of the service, as in step 7 of the install. Then the command and the service read the same value:
 
 ```
 cd /srv/agents/app
-sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/agents runs list
+sudo -u agents /usr/local/bin/bun --env-file=/srv/agents/agents.env ./node_modules/.bin/tiller runs list
 ```
 
 With no token, the command calls nothing. It prints "Set RUNS_API_TOKEN in the env file of the host. The hub needs it since the sign-in." and exits with 1. `bun run tape` reads the token in the same way.
@@ -527,7 +529,7 @@ The service reads the peer address from the connection, never from a header. A p
 
 Every other route refuses that peer, and every other route refuses the token from any peer. The owner controls stay with the console: an approval answer, a budget override, a ticket answer, a claim retry or release, and the network level of a repository. A trusted peer behind the proxy, such as the external status app, keeps its own token.
 
-On the other machine, put the token in a file that only its account can read, and name the file in `AGENTS_RUNS_TOKEN_FILE`. Name the service in `AGENTS_URL`, at its listen address and port. The command sends the token with each request. The value is never on a command line. The file comes before `RUNS_API_TOKEN` of the environment.
+On the other machine, put the token in a file that only its account can read, and name the file in `TILLER_RUNS_TOKEN_FILE`. Name the service in `TILLER_URL`, at its listen address and port. The command sends the token with each request. The value is never on a command line. The file comes before `RUNS_API_TOKEN` of the environment.
 
 The token can start runs, which cost money, so keep it secret. The budget of each agent still holds. A change of the token is a change in the service and on the other machine.
 

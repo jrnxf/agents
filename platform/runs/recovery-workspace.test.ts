@@ -51,7 +51,7 @@ import {
 import { resetDb } from "@/platform/testing/reset-db"
 import { fakeMirrors, untilStopped } from "@/tests/support/mirrors"
 
-import type { JsonObject, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { JsonObject, StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 import type { Mirrors } from "../repo/mirror"

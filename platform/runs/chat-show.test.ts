@@ -3,7 +3,7 @@
 // the tool reads a file of the sandbox, and the attachment route serves it.
 // The recording is echo-read, with its call made a call of chat.show.
 
-import { toSdkName } from "@jrnxf/agents/chat/protocol"
+import { toSdkName } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -34,11 +34,11 @@ import {
 import { fakeMirrors } from "@/tests/support/mirrors"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { AttachmentRef, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { AttachmentRef, StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: origin,

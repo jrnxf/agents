@@ -276,7 +276,7 @@ type ApiCredentialPause = {
 }
 ```
 
-The CLI gets the same facts: `agents runs list` prints one line above the runs while a pool is paused.
+The CLI gets the same facts: `tiller runs list` prints one line above the runs while a pool is paused.
 
 ## 5. Out of scope
 

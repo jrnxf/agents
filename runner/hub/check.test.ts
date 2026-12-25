@@ -8,7 +8,7 @@
 //
 // The hub is a small fake on loopback, as in `pairing.test.ts`. The tests
 // read the state through `GET /v1/hub` on the real socket of a runner.
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import * as fs from "node:fs/promises"

@@ -20,7 +20,7 @@ import {
   type ResultEvent,
   type ThreadSummary,
   turnFailed,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { readCopyRow, readPushEntries, readStopSeq } from "../db/copy-reads"
 import { claimThreadPush, pruneThreadPushClaims } from "../db/push"
@@ -190,18 +190,28 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     // start marks each recent thread failed at once. The lists show the
     // failed state, and the phone gets no push (spec 5.11).
     if (summary.reason !== undefined) return null
-    // A host stop writes no entry.
-    // The fact is the failed state after the newest entry that is not a
-    // `thread.update`: a rename or a model change on a stopped host writes
-    // one, and is no new fact. Its age is from the time that the state took
-    // its name, when the source sends that time. A runner start marks each
-    // thread failed when its restart check fails, so a stop pushes only for
-    // a thread with an entry in the last 24h. The key holds that time too,
-    // so a new stop after only a `thread.update` is a new fact.
+    // A host stop pushes only for a thread with an entry in the last 24h:
+    // a runner start marks each thread failed when its restart check fails.
+    // Its age is from the time that the state took its name, when the
+    // source sends that time.
     const { stateSince, lastAt } = summary
-    return lastAt === null ||
+    const old =
+      lastAt === null ||
       now - lastAt > PUSH_MAX_AGE_MS ||
       (stateSince !== undefined && now - stateSince > PUSH_MAX_AGE_MS)
+    // A failed restart check writes one `restart.failed` entry. When it is
+    // the newest entry that is not a `thread.update`, the entry is the fact.
+    // The age rule of a stop above holds for it too.
+    const stop = entries.findLast((entry) => entry.seq === input.stopSeq)
+    if (stop?.event.type === "restart.failed") {
+      return old ? null : push(stop, PUSH_TEXT.failed)
+    }
+    // Any other host stop writes no entry, or its write failed.
+    // The fact is the failed state after the newest entry that is not a
+    // `thread.update`: a rename or a model change on a stopped host writes
+    // one, and is no new fact. The key holds the state time too, so a new
+    // stop after only a `thread.update` is a new fact.
+    return old
       ? null
       : {
           key: `stop:${input.logId}:${input.stopSeq}${stateSince === undefined ? "" : `:${stateSince}`}`,

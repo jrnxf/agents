@@ -8,7 +8,7 @@
 // recorded lines up to the repeat call, sends the call through the real
 // hook, and then plays the recorded tool result and the end of the run.
 
-import { defineAgent, manual as manualTrigger } from "@jrnxf/agents/define"
+import { defineAgent, manual as manualTrigger } from "@jrnxf/tiller/define"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -58,7 +58,7 @@ import askAgent, {
 } from "@/tests/fixtures/agents/ask-agent/agent"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { FileChange, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { FileChange, StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type {
   AnswerApprovalResponse,
@@ -70,7 +70,7 @@ import type { ResumeRunInput, Runner, StartRunInput } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 import type { FakeScript, FakeStep } from "@/tests/support/fake-claude"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: origin,

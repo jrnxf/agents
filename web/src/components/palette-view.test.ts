@@ -6,7 +6,7 @@ import {
   type PaletteLogSearch,
 } from "./palette-view"
 
-import type { ListThread } from "@jrnxf/agents/chat/client"
+import type { ListThread } from "@jrnxf/tiller/chat/client"
 
 const DAY = 86_400_000
 

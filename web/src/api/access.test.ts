@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { removalWarning } from "@/api/access"
 
-import type { DeviceRow } from "@jrnxf/agents/chat/protocol"
+import type { DeviceRow } from "@jrnxf/tiller/chat/protocol"
 
 function row(id: string, more: Partial<DeviceRow> = {}): DeviceRow {
   return {

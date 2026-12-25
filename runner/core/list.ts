@@ -12,7 +12,7 @@ import {
   matchesArchived,
   type ArchivedFilter,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 export type ListFrame =
   /** The cursor is from another start: the reader drops its list. */

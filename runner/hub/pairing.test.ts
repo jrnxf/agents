@@ -6,7 +6,7 @@
 //
 // The hub here is a small fake on loopback: the hub side of the redeem has
 // its own tests. The fetch of the runner reaches it at `https://` URLs.
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, expect, test } from "bun:test"
 import {
   chmodSync,

@@ -38,7 +38,7 @@ const token = "0123456789abcdef".repeat(4)
 
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: "https://agents.example.com",
+  PUBLIC_ORIGIN: "https://tiller.example.com",
   TICKETS_API_TOKEN: token,
 })
 

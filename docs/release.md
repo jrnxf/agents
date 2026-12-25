@@ -1,6 +1,6 @@
 # Release check
 
-Run these steps in order before each release of the app. A merge to `main` deploys no part of the app: this repository holds the app and no agents. The one thing that deploys from `main` is the relay Worker in `relay/`. Cloudflare Workers Builds deploys it, once the owner connects it. CI runs `bun run check` on each pull request and on `main` (`.github/workflows/ci.yml`). A host gets a new version when its project updates `@jrnxf/agents`. See "Update" in `docs/host.md`.
+Run these steps in order before each release of the app. A merge to `main` deploys no part of the app: this repository holds the app and no agents. The one thing that deploys from `main` is the relay Worker in `relay/`. Cloudflare Workers Builds deploys it, once the owner connects it. CI runs the checks of `bun run check` on each pull request and on `main`, split in jobs that run at the same time (`.github/workflows/ci.yml`). A host gets a new version when its project updates `@jrnxf/tiller`. See "Update" in `docs/host.md`.
 
 ## Contents
 
@@ -13,11 +13,11 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 
 ## Before the merge
 
-1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `agents check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
+1. Run `bun run check`. It must pass with no warning (criteria 28 and 68). It runs typecheck, lint, format check, `bun test` (with the tests of `relay/`), the pack check (`bun run pack:check`) and the Playwright tests. The pack check packs the app, installs the tarball into a copy of each example project, and runs the type check, the tests and `tiller check` of each copy. It needs the network for `bun install`, or a warm Bun cache, and Postgres 17. It takes about 3 to 4 minutes.
 2. Run `bun run test:sandbox` on a Linux machine with rootless Podman (criterion 49 of the [coding agent spec](specs/m4-coding-agent.md)). `bun run check` does not run it. It needs the proxy image, as steps 5 to 7 of "The sandbox" in `docs/host.md` show, and the sandbox image built from the files of the same checkout (`bun platform/cli.ts sandbox ensure`): the suite refuses an image that does not fit. It also needs HTTPS to `registry.npmjs.org`. It pulls nothing. Its sweeper test starts a Postgres, and skips when `initdb` is not on `PATH`. Each test that runs must pass with no warning.
 3. Run `bun run test:live`. It calls the real model and costs tokens. It needs these credentials in the environment:
    - `CLAUDE_CODE_OAUTH_TOKEN` for the plan-pool tests. With none, those tests use the stored login of the machine.
-   - `AGENTS_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`) and the coding test (`bun run test:live coding`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
+   - `TILLER_LIVE_PLAN_TOKEN_FILE` for the sandbox tests (`bun run test:live sandbox`) and the coding test (`bun run test:live coding`): the path of a file that holds the plan token. The test reads the file itself, so the token is not on the command line. With no such file, these tests use `CLAUDE_CODE_OAUTH_TOKEN`, and with neither they skip.
    - `ANTHROPIC_API_KEY` for the API-pool tests.
 
    Run one file with `bun run test:live <part of the name>`, for example `bun run test:live steer`. Run all files before a release. Also run it before a change of the Agent SDK version.
@@ -25,7 +25,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
    These checks need rootless Podman and the sandbox image, as step 2 does:
    - `bun run test:live agent-skills` runs `claude` in a real sandbox with a skill of the agent project and a skill of the repository of the same name. It uses a fake model API, so it costs nothing. It checks that `claude` loads the plugin from the read-only mount, runs `/shared:<name>`, lists the skills that the init check expects, gives an agent with no skills none, and leaves the work tree clean. It also checks that code of the run cannot write a skill, and that a follow-up loads no skill that the owner removed.
    - `bun run test:live sandbox` runs `claude` in a real sandbox, with a local bare repository in place of GitHub. Its memory check also needs the volume `agents-run-bench-golden-babel`, and skips without it.
-   - `bun run test:live coding` clones a real repository through the GitHub App and opens a real pull request. It needs `AGENTS_LIVE_GITHUB_APP_ID` (the id of the App), `AGENTS_LIVE_GITHUB_APP_KEY_FILE` (the path of the PEM file of its key) and `AGENTS_LIVE_REPOSITORY` (a scratch repository with the App, as `owner/name`). It skips without one of them. At its end it closes the pull request and deletes its branch.
+   - `bun run test:live coding` clones a real repository through the GitHub App and opens a real pull request. It needs `TILLER_LIVE_GITHUB_APP_ID` (the id of the App), `TILLER_LIVE_GITHUB_APP_KEY_FILE` (the path of the PEM file of its key) and `TILLER_LIVE_REPOSITORY` (a scratch repository with the App, as `owner/name`). It skips without one of them. At its end it closes the pull request and deletes its branch.
 4. Do the phone check (criterion 22). Use an iPhone with iOS 16.4 or later, and the UI on its Home Screen.
    1. Open `PUBLIC_ORIGIN` on the phone over the private network. Check that the browser trusts the certificate.
    2. Add the UI to the Home Screen. Open it from there.
@@ -41,7 +41,7 @@ Run these steps in order before each release of the app. A merge to `main` deplo
 ## After the merge
 
 6. Wait for the Check workflow on the merge commit. It must pass. If the release changes `relay/`, check that the Cloudflare build of `agents-relay` passed.
-7. In a project that runs on a host, update `@jrnxf/agents` to the merge commit and deploy it. The deploy must run `agents sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
+7. In a project that runs on a host, update `@jrnxf/tiller` to the merge commit and deploy it. The deploy must run `tiller sandbox ensure` as the account of the service after the install and before the restart (step 5 of "The sandbox" in `docs/host.md`). It builds the sandbox image when the version of the Agent SDK or a file of `sandbox/` changed, and pulls a new proxy image, and does nothing otherwise. A run of an agent with a workspace fails at its start when the image does not fit the service. Open the UI on the host. Check that the Agents list shows and that no run is stuck.
 
 ## A change of the Agent SDK, of Bun or of the browser
 
@@ -54,13 +54,13 @@ The sandbox image holds its own `claude`, its own Bun and its own browser. Do th
 5. After a bump of Bun in `package.json`, also change `BUN_VERSION` and `BUN_SHA256` in `sandbox/Containerfile`. `BUN_VERSION` is in two stages of that file. Take the checksum from the release page of that Bun version. No check finds a Bun version in the image that differs from `package.json`.
 6. To change `agent-browser`, change `AGENT_BROWSER_VERSION` in both stages of `sandbox/Containerfile` and `AGENT_BROWSER_SHA256` to the checksum of `agent-browser-linux-x64` of that GitHub release. To change the browser, change `CHROMIUM_VERSION` to the version of `chromium-headless-shell` at `DEBIAN_SNAPSHOT`. The build opens a page and takes a screenshot, so a browser that does not work fails it.
 7. To change `uv`, change `UV_VERSION` in both stages of `sandbox/Containerfile` and `UV_SHA256` to the checksum of `uv-x86_64-unknown-linux-gnu.tar.gz` in the file `sha256.sum` of that GitHub release.
-8. Each change of a file of `sandbox/` needs a new build of the image on the host before the service restarts: `agents sandbox ensure` (step 5 of "The sandbox" in `docs/host.md`) builds it, with the check that `agents sandbox build` skips. The change that added the browser and `agent-browser` is one.
+8. Each change of a file of `sandbox/` needs a new build of the image on the host before the service restarts: `tiller sandbox ensure` (step 5 of "The sandbox" in `docs/host.md`) builds it, with the check that `tiller sandbox build` skips. The change that added the browser and `agent-browser` is one.
 
 ## The 7-day digest check
 
 Criterion 27: on the host, the digest runs for 7 days in a row with no manual action. A first release waits for this check. The host runs the owner's project, which holds the digest agent of [examples/daily-digest](../examples/daily-digest).
 
-1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project, run `./node_modules/.bin/agents store set daily-digest feeds '["https://example.com/feed.xml"]'` as the account, with the service environment from `--env-file`, as in step 7 of the install in `docs/host.md`. Check it with `./node_modules/.bin/agents store get daily-digest feeds` in the same way.
+1. Set the feed list. In the web UI, open `daily-digest`, then the Store tab, then Add key. Name it `feeds`, add one URL per item and save. The row shows the list and its new time. Or, on the host in the folder of the project, run `./node_modules/.bin/tiller store set daily-digest feeds '["https://example.com/feed.xml"]'` as the account, with the service environment from `--env-file`, as in step 7 of the install in `docs/host.md`. Check it with `./node_modules/.bin/tiller store get daily-digest feeds` in the same way.
 2. Set the mail variables (`SMTP_*`, `MAIL_FROM`, `MAIL_TO`) and `ANTHROPIC_API_KEY`.
 3. Note the start day. The schedule is 07:00 UTC each day.
 4. Each day for 7 days, check the run feed of `daily-digest`. Do not start or retry a run by hand.
@@ -107,7 +107,7 @@ Run the GitHub credential check of the event watcher spec (section 2.1), a one-t
 
 ## Version and tag
 
-A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file with the runner binaries and their `SHA256SUMS`, and the same `.tgz` file on npm as `@jrnxf/agents`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
+A release is a version tag on `main`, a GitHub release that carries the packed app as a `.tgz` file with the runner binaries and their `SHA256SUMS`, and the same `.tgz` file on npm as `@jrnxf/tiller`. Each project installs the app from npm. The Release workflow (`.github/workflows/release.yml`) makes the release and publishes it when a version tag is pushed.
 
 1. Bump `version` in `package.json` and in `examples/*/package.json` in its own pull request. Before 0.1.0, the version is `0.1.0-pre.<n>`, one more than the last release.
 2. Merge it. The tag waits for the owner. Wait for the Check workflow on the merge commit. It must pass.
@@ -128,8 +128,8 @@ A release is a version tag on `main`, a GitHub release that carries the packed a
    The publish uses npm trusted publishing, so no npm token is stored. When the run packed the file, npm adds a provenance statement that links the version to the run. Watch the run with `gh run watch`, or in the Actions tab.
 
 5. Edit the notes of the release to say what changed for a user.
-6. Check npm. `npm view @jrnxf/agents dist-tags` must show the new version for `latest` and `next`.
-7. In each project, run `bun add --exact @jrnxf/agents@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
+6. Check npm. `npm view @jrnxf/tiller dist-tags` must show the new version for `latest` and `next`.
+7. In each project, run `bun add --exact @jrnxf/tiller@0.1.0-pre.7`, run its checks, and commit `package.json` and `bun.lock`.
 
 Never replace the file of a release. npm never takes a version number twice, and a project keeps the hash of the file in `bun.lock`. A fix is a new version.
 
@@ -147,6 +147,6 @@ gh workflow run release.yml -f tag=v0.1.0-pre.7
 The package settings on npmjs.com name this repository, the workflow file `release.yml` and the environment `npm`. They allow `npm publish` and `npm dist-tag`. The `npm` environment of the repository (Settings, then Environments) lets in only a run from `main` or from a `v*` tag, so a workflow changed on another branch cannot publish. Releases are immutable (Settings, then General, then Releases), so GitHub never lets a release file change. A new trusted publisher expires if it does not publish within 2 days, so add it shortly before a release. If the trusted publisher fails, the owner can publish the file of the release with their own npm login:
 
 ```sh
-npm publish https://github.com/jrnxf/agents/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
-npm dist-tag add @jrnxf/agents@0.1.0-pre.7 latest
+npm publish https://github.com/jrnxf/tiller/releases/download/v0.1.0-pre.7/jrnxf-agents-0.1.0-pre.7.tgz --access public --tag next
+npm dist-tag add @jrnxf/tiller@0.1.0-pre.7 latest
 ```

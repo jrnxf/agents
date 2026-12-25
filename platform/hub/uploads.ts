@@ -15,8 +15,8 @@
 // The name is data for the row and the answer, never a path. No part of a
 // request but a checked 64-hex id reaches the file store.
 
-import { isFileId, REFUSAL } from "@jrnxf/agents/chat/protocol"
-import { nameBreaksLine, nameHasSeparator } from "@jrnxf/agents/chat/server"
+import { isFileId, REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import { nameBreaksLine, nameHasSeparator } from "@jrnxf/tiller/chat/server"
 
 import { attachmentLimits } from "../attachments/limits"
 import { entryNamesFile } from "../db/hub-files"

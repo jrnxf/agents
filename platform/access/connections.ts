@@ -90,7 +90,7 @@ export const connections = createConnections()
 
 /**
  * Closes the open connections of each credential that another process
- * removes, such as `agents devices remove` on the host. The removals before
+ * removes, such as `tiller devices remove` on the host. The removals before
  * its first connect, and in the gap of a lost connection, reach no note. So
  * each connect reads which credentials with an open connection still exist,
  * and closes the others. At a cold start no connection is open yet.

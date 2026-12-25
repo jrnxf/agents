@@ -12,7 +12,7 @@ import {
   type DiffView,
   type StreamStep,
   type ThreadEntry,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import type { DiffPlace } from "./diff-anchor"
 

@@ -24,7 +24,7 @@ import {
   NewThreadComposer,
   type ComposerHandle,
 } from "@/components/new-thread/composer"
-import { RunNow } from "@/components/new-thread/run-now"
+import { RunNow, useNoRunNowRow } from "@/components/new-thread/run-now"
 import { PageHeader } from "@/components/page"
 
 /** The heading over the composer. The skeleton draws the same one. */
@@ -48,6 +48,7 @@ export function NewThreadScreen({ agent }: { agent: string | undefined }) {
   const { data: entries } = useSuspenseAgents()
   const agents = React.useMemo(() => textAgents(entries), [entries])
   const chips = React.useMemo(() => chipAgents(entries), [entries])
+  useNoRunNowRow(chips.length === 0)
   const root = React.useRef<HTMLDivElement>(null)
   const composer = React.useRef<ComposerHandle>(null)
   // The "New thread" row and the N key ask for the focus. A first load and

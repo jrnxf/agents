@@ -1,5 +1,5 @@
 // A fake ssh for the hidden check of "Add a machine over SSH" (desktop shell
-// spec 5.26). It stands in for /usr/bin/ssh through AGENTS_DESKTOP_SSH, which
+// spec 5.26). It stands in for /usr/bin/ssh through TILLER_DESKTOP_SSH, which
 // the app reads only when it runs hidden.
 //
 // It runs the real scripts of the app on this machine, in a temp home, so
@@ -39,7 +39,7 @@ const ASSETS = [
 ]
 
 export type FakeSsh = {
-  /** The path for AGENTS_DESKTOP_SSH. */
+  /** The path for TILLER_DESKTOP_SSH. */
   ssh: string
   /** The hosts that the fake stored on a trust. */
   knownHosts(): string[]
@@ -150,8 +150,8 @@ Are you sure you want to continue connecting (yes/no/[fingerprint])? "
   fi
 fi
 exec env -i HOME=${quote(home)} PATH=${quote(`${bin}:/usr/bin:/bin:/usr/sbin:/sbin`)} SHELL=/bin/sh \\
-  AGENTS_RUNNER_DATA=${quote(data)} AGENTS_RUNNER_LOGS=${quote(join(root, "logs"))} \\
-  AGENTS_RUNNER_FAKE_SCRIPT=${quote(script)} "$@"
+  TILLER_RUNNER_DATA=${quote(data)} TILLER_RUNNER_LOGS=${quote(join(root, "logs"))} \\
+  TILLER_RUNNER_FAKE_SCRIPT=${quote(script)} "$@"
 `,
   )
   chmodSync(ssh, 0o755)

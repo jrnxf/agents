@@ -8,7 +8,7 @@
 // Mac has no `setsid` program, so the detach lives here, not in a shell line.
 //
 // The runner writes the run file (`runner.json` in the data folder) once it
-// serves, only when `start` started it (`AGENTS_RUNNER_PLAIN=1`). A runner
+// serves, only when `start` started it (`TILLER_RUNNER_PLAIN=1`). A runner
 // that a service or a terminal started has no run file, so `start` reports
 // it as `managed: "other"`, and `stop` leaves it alone.
 //
@@ -40,7 +40,7 @@ import { STOP_WAIT_MS } from "./limits"
 export const RUN_FILE = "runner.json"
 
 /** Set by `start` for the runner that it starts. */
-export const PLAIN_ENV = "AGENTS_RUNNER_PLAIN"
+export const PLAIN_ENV = "TILLER_RUNNER_PLAIN"
 
 /** How long `start` waits for the socket of a new runner. */
 export const START_WAIT_MS = 15_000
@@ -145,7 +145,7 @@ export type StopLine =
     }
 
 type Options = {
-  /** The data folder: `AGENTS_RUNNER_DATA` or the default one. */
+  /** The data folder: `TILLER_RUNNER_DATA` or the default one. */
   folder: string
   /** The command that runs this runner with no argument. */
   command: string[]

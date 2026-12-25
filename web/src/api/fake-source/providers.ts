@@ -1,4 +1,4 @@
-import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER } from "@jrnxf/tiller/chat/client"
 
 import { fakeAcpProviders } from "./acp-agents"
 

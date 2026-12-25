@@ -1,4 +1,4 @@
-import { taskList, type ReplyTurn } from "@jrnxf/agents/chat/client"
+import { taskList, type ReplyTurn } from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { CheckIcon, MinusIcon, XIcon } from "lucide-react"
@@ -28,7 +28,7 @@ import { Counts, FileIcon, PathText } from "@/components/review/parts"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
-import type { ApprovalCardState } from "@jrnxf/agents/chat/client"
+import type { ApprovalCardState } from "@jrnxf/tiller/chat/client"
 import type { ChangeSummary } from "@platform/http/api-types"
 
 import type { TranscriptItem } from "@/api/transcript"

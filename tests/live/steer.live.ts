@@ -43,7 +43,7 @@ import {
 import { configDirVariable, type Credentials } from "@/platform/runtime/env"
 import { createSdkRunner } from "@/platform/runtime/sdk-runner"
 
-import type { PlatformEvent } from "@jrnxf/agents/chat/protocol"
+import type { PlatformEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { RunOutcome } from "@/platform/runtime/runner"
 

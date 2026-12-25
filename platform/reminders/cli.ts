@@ -1,13 +1,13 @@
 // The reminder commands, for the owner and for a Claude session that wants a
 // push or a wake later (reminders spec 4.8). They call the HTTP API of the
-// service that runs now, as `agents runs` does, and import no npm package
+// service that runs now, as `tiller runs` does, and import no npm package
 // (platform/runs/no-packages.test.ts).
 //
-//   agents reminders add --at <time> --text <text> [--link <url>]
-//   agents reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
-//   agents reminders list
-//   agents reminders move <id> --at <time>
-//   agents reminders cancel <id>
+//   tiller reminders add --at <time> --text <text> [--link <url>]
+//   tiller reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
+//   tiller reminders list
+//   tiller reminders move <id> --at <time>
+//   tiller reminders cancel <id>
 //
 // platform/cli.ts runs them.
 
@@ -24,11 +24,11 @@ import type {
 } from "../http/api-types"
 
 export const remindersUsage = `Usage:
-  agents reminders add --at <time> --text <text> [--link <url>]
-  agents reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
-  agents reminders list
-  agents reminders move <id> --at <time>
-  agents reminders cancel <id>
+  tiller reminders add --at <time> --text <text> [--link <url>]
+  tiller reminders add --at <time> --text <text> --agent <id> [--repository <owner/name>] [--input <json>] [--note <text>]
+  tiller reminders list
+  tiller reminders move <id> --at <time>
+  tiller reminders cancel <id>
 
 With --agent, add sets a wake: it starts a run of that agent at the time, with
 the input and the note. An agent with a workspace and no fixed repository
@@ -40,17 +40,17 @@ such as 2026-12-20T09:00. A time with no offset is in the time zone of this
 machine. The command sends a date and a time in UTC.
 
 Each command takes:
-  --url <origin>  The service to call. The default is AGENTS_URL, else the service of LISTEN_HOST and LISTEN_PORT
+  --url <origin>  The service to call. The default is TILLER_URL, else the service of LISTEN_HOST and LISTEN_PORT
   --json          Print JSON, one value per line
 
-Each request carries the runs token: the one in the file of AGENTS_RUNS_TOKEN_FILE,
+Each request carries the runs token: the one in the file of TILLER_RUNS_TOKEN_FILE,
 else RUNS_API_TOKEN. On the host, run the command with the env file of the service.`
 
 export type RemindersCommandDeps = {
   /** The origin of the service, such as http://127.0.0.1:3000. */
   url: string
   /**
-   * The runs token from AGENTS_RUNS_TOKEN_FILE. Without it, the command sends
+   * The runs token from TILLER_RUNS_TOKEN_FILE. Without it, the command sends
    * RUNS_API_TOKEN of its environment, and refuses to run with neither.
    */
   token?: string

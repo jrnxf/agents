@@ -5,13 +5,13 @@
 // in for GitHub (sandbox-harness.ts).
 //
 // The checks need a plan token and skip without one. Put the path of a file
-// that holds it in AGENTS_LIVE_PLAN_TOKEN_FILE, so the token is not on the
+// that holds it in TILLER_LIVE_PLAN_TOKEN_FILE, so the token is not on the
 // command line, or the token itself in CLAUDE_CODE_OAUTH_TOKEN. Only the
 // model proxy reads it, on the host. Each run has a low spend cap. The
 // memory check also needs the volume of the babel bench
 // (agents-run-bench-golden-babel), and skips without it.
 //
-// Run: AGENTS_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live sandbox
+// Run: TILLER_LIVE_PLAN_TOKEN_FILE=<path> bun run test:live sandbox
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
@@ -69,7 +69,7 @@ import {
 import { testInstance } from "@/tests/support/sandbox"
 import { spawnService, until } from "@/tests/support/service-process"
 
-import type { StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { StoredEvent } from "@jrnxf/tiller/chat/protocol"
 import type { Subprocess } from "bun"
 
 const token = planToken()

@@ -5,7 +5,7 @@ import { ConfigError, loadConfig } from "./config"
 
 const base = {
   DATABASE_URL: "postgres://user:pw-secret@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: "https://agents.example.com",
+  PUBLIC_ORIGIN: "https://tiller.example.com",
 }
 
 const mail = {
@@ -182,7 +182,7 @@ describe("loadConfig", () => {
     ["LIVE_RUN_LIMIT", "2.5"],
     ["PLAN_CEILING", "1.5"],
     ["AGENT_PLAN_USD_PER_WEEK", "0"],
-    ["PUBLIC_ORIGIN", "agents.example.com"],
+    ["PUBLIC_ORIGIN", "tiller.example.com"],
     ["DATABASE_URL", "not a url"],
     // Bug: a delay of 0 makes the puller use up the API rate limit.
     ["RELAY_POLL_SECONDS", "0"],
@@ -294,7 +294,7 @@ describe("loadConfig", () => {
     const errors = [
       failure({
         DATABASE_URL: `not a url ${secrets[0]}`,
-        PUBLIC_ORIGIN: "https://agents.example.com",
+        PUBLIC_ORIGIN: "https://tiller.example.com",
         SMTP_PASSWORD: secrets[1],
         VAPID_PRIVATE_KEY: secrets[2],
         CLAUDE_CODE_OAUTH_TOKEN: secrets[3],

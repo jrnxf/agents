@@ -22,8 +22,8 @@ import {
   runnerSettingsPatchSchema,
   seenBodySchema,
   type SourceInfo,
-} from "@jrnxf/agents/chat/protocol"
-import { disposition } from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/protocol"
+import { disposition } from "@jrnxf/tiller/chat/server"
 import {
   chmodSync,
   lstatSync,

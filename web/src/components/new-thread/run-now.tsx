@@ -33,13 +33,26 @@ function whenLabel(atMs: number, nowMs: number): string {
   return nextLabel(atMs, nowMs).replace(/^Today /, "")
 }
 
-/** The chips of the row at rest on the last visit, at the width it had. */
+/**
+ * The chips of the row at rest on the last visit, at the width it had. No
+ * chips: the page had no row, at any width.
+ */
 const RUN_NOW_ROW = "new-thread-run-now-row"
 type RunNowRow = {
   width: number
   chips: { name: string; at?: string }[]
   /** The agents of the more chip. 0: no more chip. */
   more: number
+}
+
+/**
+ * Saves that the page has no row, when no agent starts with no text. The
+ * skeleton of the next visit then draws no chips that the page never shows.
+ */
+export function useNoRunNowRow(none: boolean) {
+  React.useEffect(() => {
+    if (none) remember(RUN_NOW_ROW, { width: 0, chips: [], more: 0 })
+  }, [none])
 }
 
 /** The row of the chips, in the page and in its skeleton. */
@@ -122,7 +135,7 @@ function ChipBar({
  * the chips of that visit, each as a ChipBar, so each bar has the place and
  * the width of the real chip. Else three bars that shrink to fit a narrow
  * row. The layout effect picks before the first paint, so no frame shows the
- * bars first.
+ * bars first. After a visit with no row it draws none.
  */
 export function RunNowSkeleton() {
   const row = React.useRef<HTMLDivElement>(null)
@@ -134,11 +147,13 @@ export function RunNowSkeleton() {
       node !== null &&
       last !== null &&
       Array.isArray(last.chips) &&
-      last.width === node.clientWidth
+      (last.chips.length === 0 || last.width === node.clientWidth)
     ) {
       setSaved(last)
     }
   }, [])
+  // The page had no row: no bars, and no gap for them in the column.
+  if (saved !== null && saved.chips.length === 0) return null
   return (
     <div ref={row} aria-hidden className={cn(runNowRow, "flex-nowrap")}>
       {saved === null ? (

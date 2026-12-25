@@ -172,17 +172,17 @@ const podmanBoundary: Rule = {
 }
 
 // The chat code (chat/) ships to other apps through the doors
-// `@jrnxf/agents/chat/*`, as TypeScript source. The wall has two sides:
+// `@jrnxf/tiller/chat/*`, as TypeScript source. The wall has two sides:
 // - A file under chat/ imports only other files under chat/ by a relative
 //   path, the chat doors, and npm packages. A path out of chat/, a path alias
-//   of this repository, or another door of the package would pull agents code
-//   or agents config into each app.
+//   of this repository, or another door of the package would pull tiller code
+//   or tiller config into each app.
 // - A file outside chat/ imports chat code only through the doors, as the
-//   other apps do. So agents proves the doors before they ship.
+//   other apps do. So tiller proves the doors before they ship.
 
 // The public name of the chat doors. A rename of the package changes it here.
-const CHAT_DOOR = "@jrnxf/agents/chat/"
-const PACKAGE = "@jrnxf/agents"
+const CHAT_DOOR = "@jrnxf/tiller/chat/"
+const PACKAGE = "@jrnxf/tiller"
 
 function inside(dir: string, path: string): boolean {
   const rest = relative(dir, path)
@@ -257,7 +257,7 @@ function chatWallMessage(specifier: string, file: string) {
 // - `@/components/ui/<name>` for a ui item that its item lists in
 //   `registryDependencies` (a name, or the URL of `<name>.json`)
 // - `@/lib/utils`, which every shadcn app has
-// - a file of its own item, or of an `@agents/<item>` that its item lists
+// - a file of its own item, or of an `@tiller/<item>` that its item lists
 // Each .ts or .tsx file in a folder of the parts is in an item, so a new
 // part cannot miss the registry.
 
@@ -276,7 +276,7 @@ type Registry = {
   folders: Set<string>
 }
 
-const ITEM_DOOR = "@agents/"
+const ITEM_DOOR = "@tiller/"
 
 // Keyed on the change time of registry.json, so a long-lived lint server
 // sees an edit of the file.
@@ -355,7 +355,7 @@ function registryAllows(
   if (specifier.startsWith("@/components/ui/")) {
     const name = specifier.slice("@/components/ui/".length)
     // A plain name, a namespaced one (`@shadcn/button`) or the URL of
-    // `<name>.json`. An item of this registry (`@agents/...`) is no ui item.
+    // `<name>.json`. An item of this registry (`@tiller/...`) is no ui item.
     return uses.some(
       (use) =>
         use === name ||
@@ -462,8 +462,8 @@ const chatWall: Rule = {
 // so it maps to desktop/ before the checks. Inside desktop/ it is refused
 // as well: a file there uses a relative path.
 
-const DESKTOP_PACKAGE = "@jrnxf/agents-desktop"
-const LAUNCHD_DOOR = "@jrnxf/agents/runner/launchd"
+const DESKTOP_PACKAGE = "@jrnxf/tiller-desktop"
+const LAUNCHD_DOOR = "@jrnxf/tiller/runner/launchd"
 
 function desktopTarget(specifier: string, file: string, root: string) {
   if (specifier === DESKTOP_PACKAGE) return resolve(root, "desktop")
@@ -529,7 +529,7 @@ const desktopWall: Rule = {
 }
 
 export default {
-  meta: { name: "agents" },
+  meta: { name: "tiller" },
   rules: {
     "chat-wall": chatWall,
     "desktop-wall": desktopWall,

@@ -25,8 +25,8 @@ import {
 import echo from "@/tests/fixtures/agents/echo/agent"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { NoteEvent, PlatformEvent } from "@jrnxf/agents/chat/protocol"
-import type { ImageBlock } from "@jrnxf/agents/chat/server"
+import type { NoteEvent, PlatformEvent } from "@jrnxf/tiller/chat/protocol"
+import type { ImageBlock } from "@jrnxf/tiller/chat/server"
 
 import type { Attachments } from "../attachments/service"
 import type {
@@ -38,7 +38,7 @@ import type { Registry } from "../registry"
 import type { HeldSteer } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
   PUBLIC_ORIGIN: origin,

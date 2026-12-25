@@ -1,8 +1,8 @@
-// The checks of the image file of a profile, `.agents/Containerfile`
+// The checks of the image file of a profile, `.tiller/Containerfile`
 // (docs/specs/run-profile/spec.md 3.1). The service checks the text before a
 // build:
 //
-// - Its first two instructions are `ARG AGENTS_BASE` and `FROM ${AGENTS_BASE}`,
+// - Its first two instructions are `ARG TILLER_BASE` and `FROM ${TILLER_BASE}`,
 //   so the build always starts from the base image that the service passes.
 // - It has one stage, and no COPY and no ADD: the build gets an empty folder
 //   as its context, so the two profile files are all that the approval covers.
@@ -20,7 +20,7 @@
 // refused. A false refusal costs one edit of the file. A missed instruction
 // would change the image of every run.
 
-const BASE_ARG = "AGENTS_BASE"
+const BASE_ARG = "TILLER_BASE"
 
 // The instructions that the file may not hold anywhere.
 const refused: Record<string, string> = {

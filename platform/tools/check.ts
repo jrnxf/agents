@@ -14,7 +14,7 @@ import {
 } from "../define"
 import { followOrKill, REPO, sandboxOf } from "./sandbox"
 
-import type { CheckEvent, CheckStepRecord } from "@jrnxf/agents/chat/protocol"
+import type { CheckEvent, CheckStepRecord } from "@jrnxf/tiller/chat/protocol"
 
 export const checkLimits = {
   /** The end of the output of a failed step that the model gets (M4 6.9). */
@@ -230,7 +230,7 @@ export function checkOf(context: ToolContext): ToolCheck | null {
 
 /** The text of a run with no check. */
 export const noCheckText =
-  "This run has no check: the repository has no approved run profile with a check (.agents/profile.jsonc)."
+  "This run has no check: the repository has no approved run profile with a check (.tiller/profile.jsonc)."
 
 export function createCheckRunTool() {
   return defineTool({

@@ -31,8 +31,8 @@ import {
   type Delivery,
   type Outgoing,
   type PickView,
-} from "@jrnxf/agents/chat/client"
-import { MAILBOX_REFUSAL, type Draft } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { MAILBOX_REFUSAL, type Draft } from "@jrnxf/tiller/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
@@ -91,7 +91,7 @@ import type {
   AttachmentRef,
   Command,
   SendHow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /** A file of the draft, from the pick to its reference. */
 type DraftFile = {

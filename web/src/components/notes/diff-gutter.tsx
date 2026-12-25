@@ -9,8 +9,8 @@
 // move between lines and sides, and Enter or Space opens the popover. The
 // same rows show unified or split, and both give the anchor of the same
 // `DiffLine` rows, so a note is the same in either view.
-import { addDraftNote, diffLineRange } from "@jrnxf/agents/chat/client"
-import { knownAnchor } from "@jrnxf/agents/chat/protocol"
+import { addDraftNote, diffLineRange } from "@jrnxf/tiller/chat/client"
+import { knownAnchor } from "@jrnxf/tiller/chat/protocol"
 import { PlusIcon } from "lucide-react"
 import * as React from "react"
 import { flushSync } from "react-dom"
@@ -30,8 +30,8 @@ import { useThreadActions } from "@/components/thread/thread-actions"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
-import type { DiffLine } from "@jrnxf/agents/chat/client"
-import type { DiffAnchor } from "@jrnxf/agents/chat/protocol"
+import type { DiffLine } from "@jrnxf/tiller/chat/client"
+import type { DiffAnchor } from "@jrnxf/tiller/chat/protocol"
 
 import type { DiffLayout } from "./diff-layout"
 

@@ -4,7 +4,7 @@
 // runner/thread). Each entry, state and summary passes the schema of
 // `chat/protocol` before it goes in, so a fixture or a module that writes a
 // wrong frame fails at once, not in the page.
-import { CLAUDE_PROVIDER, runningTurnOf } from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER, runningTurnOf } from "@jrnxf/tiller/chat/client"
 import {
   checkEvent,
   deltaEventSchema,
@@ -21,11 +21,11 @@ import {
   type ThreadState,
   type ThreadSummary,
   type UserMessageEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { fakeModels } from "./providers"
 
-import type { SummaryGaps } from "@jrnxf/agents/chat/client"
+import type { SummaryGaps } from "@jrnxf/tiller/chat/client"
 
 /**
  * The fields of a summary that a fixture sets: the gaps of spec 5.24, and

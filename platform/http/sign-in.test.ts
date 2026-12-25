@@ -50,7 +50,7 @@ beforeAll(async () => {
   await writeFile(join(root, "assets", "app-abc.js"), "console.log(1)")
   const config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
     RUNS_API_TOKEN: runsToken,
     TICKETS_API_TOKEN: ticketsToken,
   })
@@ -194,7 +194,7 @@ test("a route with no public mark answers a request with no credential", async (
     kind: "hub",
     id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     // The host of PUBLIC_ORIGIN, never the name of the machine.
-    name: "agents.example.com",
+    name: "tiller.example.com",
     versions: { min: expect.any(Number), max: expect.any(Number) },
   })
   // A health monitor that sends HEAD gets the public read, and only it.

@@ -10,7 +10,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   and,
   asc,
@@ -440,6 +440,7 @@ export const PUSH_ENTRY_TYPES = [
   "approval.update",
   "question",
   "question.update",
+  "restart.failed",
   "result",
 ] as const
 

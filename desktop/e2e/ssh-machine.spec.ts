@@ -79,7 +79,7 @@ function trustDialogs(app: ElectronApplication): Promise<TrustDialog[]> {
 
 const start = () =>
   startHiddenApp({
-    env: { AGENTS_DESKTOP_SSH: fake.ssh, AGENTS_DESKTOP_DATA: data },
+    env: { TILLER_DESKTOP_SSH: fake.ssh, TILLER_DESKTOP_DATA: data },
   })
 
 test("a new host is trusted, gets a runner, and keeps its card after a restart", async () => {

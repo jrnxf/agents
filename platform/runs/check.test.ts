@@ -10,7 +10,7 @@ import {
   type TestPostgres,
 } from "@/platform/testing/postgres"
 
-import type { CheckEvent } from "@jrnxf/agents/chat/protocol"
+import type { CheckEvent } from "@jrnxf/tiller/chat/protocol"
 
 let postgres: TestPostgres
 let db: Db

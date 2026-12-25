@@ -1,4 +1,4 @@
-// `agents sandbox ensure`: brings the sandbox image and the egress proxy
+// `tiller sandbox ensure`: brings the sandbox image and the egress proxy
 // image up to date for the installed package, as the last step of a deploy.
 // It builds the sandbox image only when the image does not fit, by the same
 // check that the service makes at the start of a run (image-fit.ts), and
@@ -203,11 +203,11 @@ async function buildAndTag(
 ): Promise<number> {
   const unchanged = `The sandbox image ${image} did not change`
   // The new image is gone after a failure, so the next step is a new run of
-  // this command, which checks its build again. A plain `agents sandbox
+  // this command, which checks its build again. A plain `tiller sandbox
   // build` would move the tag with no check.
   const failed = (step: string, why: string) => {
     deps.printError(
-      `${step} failed: ${why}. ${unchanged}. Fix the cause, then run: agents sandbox ensure`,
+      `${step} failed: ${why}. ${unchanged}. Fix the cause, then run: tiller sandbox ensure`,
     )
     return 1
   }

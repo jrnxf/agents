@@ -11,7 +11,7 @@ The files in `web/src/api/` read and shape the data that the screens show. Two o
 - `web/src/api/new-thread-view.ts:4-8` imports `effortShown`, `modelShown` and the type `EffortFace` from `@/components/new-thread/pickers`. PR 845 added this import.
 - `web/src/api/runner-settings.ts:27` imports `toast` from `@/components/ui/toast`, and raises a toast from the API layer (`runner-settings.ts:112`).
 
-No lint rule stops such an import. The `no-restricted-imports` rule in `.oxlintrc.json:113-123` names only `cn`. The `agents/chat-wall` and `agents/desktop-wall` rules guard other folders.
+No lint rule stops such an import. The `no-restricted-imports` rule in `.oxlintrc.json:113-123` names only `cn`. The `tiller/chat-wall` and `tiller/desktop-wall` rules guard other folders.
 
 ## Why
 

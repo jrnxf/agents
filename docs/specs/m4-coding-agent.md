@@ -746,7 +746,7 @@ The live check (2026-12-07, with the plan token, S31): three runs at `full` in t
 The `claude` binary is part of the `agents-sandbox` image.
 
 - **One version.** The image holds the version of `claude` that the pinned SDK ships: SDK 0.3.332 ships `claude` 2.1.332 (F30). The SDK in the service and `claude` in the container speak one protocol, so they must match.
-- **The source of the binary.** `agents sandbox build` copies the binary from the platform package of the installed SDK into the build, and checks it against the checksum of the SDK manifest (F30). So the build downloads nothing new, and the version cannot differ from the SDK. The task that builds the image confirms that the package holds a binary that runs on Debian 13.
+- **The source of the binary.** `tiller sandbox build` copies the binary from the platform package of the installed SDK into the build, and checks it against the checksum of the SDK manifest (F30). So the build downloads nothing new, and the version cannot differ from the SDK. The task that builds the image confirms that the package holds a binary that runs on Debian 13.
 - **The label.** The build writes the version into the label `agents.claude`. At the start of a run, the service compares the label with the version of its SDK. On a mismatch the run fails with kind `start` and the build command to copy.
 - **No update in place.** The image is read-only, and `DISABLE_AUTOUPDATER=1` is in the env.
 - **The tag.** The image becomes `agents-sandbox:2`. A bump of the SDK needs a new build of the image, and `docs/release.md` gets that step.
@@ -770,7 +770,7 @@ Added on 2026-12-05, after M2 gave the platform its public webhook path. The own
 ```ts
 triggers: [
   manual({ input: { label: "Task", required: true } }),
-  issueLabel({ label: "ready-for-builder", repository: "jrnxf/agents" }),
+  issueLabel({ label: "ready-for-builder", repository: "jrnxf/tiller" }),
 ],
 ```
 
@@ -1005,8 +1005,8 @@ The target shape. The plan phase can change names, not the idea.
 
 ```ts
 // agents/coding-agent.ts, in the owner's private agents project
-import { defineAgent, manual } from "@jrnxf/agents/define"
-import { prOpen } from "@jrnxf/agents/tools"
+import { defineAgent, manual } from "@jrnxf/tiller/define"
+import { prOpen } from "@jrnxf/tiller/tools"
 
 export default defineAgent({
   id: "coding-agent",
@@ -1040,7 +1040,7 @@ Rules:
 - `workspace.maxNetwork` is optional: the highest network level that a run of the agent gets (6.15). The default is `limited`. `egress` adds hosts to `limited` only.
 - `limits.maxMinutes` is new (K11). `limits.maxUsd` is new: the spend cap of one run (6.11).
 - The result gets one optional field, `url`. The coding agent puts the pull request there. Result sentence: "Opened pull request #N: title". Fold label: "pull request opened". A run that ends with no change says so and opens none.
-- The image is built from a file in this repository, `sandbox/Containerfile`: Debian 13, git, ripgrep, Bun, Node, a compiler tool chain, a headless Chromium with `agent-browser`, and `claude` (6.12). `agents sandbox build` builds it on the host. A run fails at its start, with the command to copy, when the image is absent or holds another version of `claude` (V1 5.8, kind `start`).
+- The image is built from a file in this repository, `sandbox/Containerfile`: Debian 13, git, ripgrep, Bun, Node, a compiler tool chain, a headless Chromium with `agent-browser`, and `claude` (6.12). `tiller sandbox build` builds it on the host. A run fails at its start, with the command to copy, when the image is absent or holds another version of `claude` (V1 5.8, kind `start`).
 - The model, the pool and the budget in the snippet are assumptions B2 and B3.
 
 ## 8. Transcript and UI
@@ -1126,7 +1126,7 @@ This table gives the change from design A to design B. Design B is built (16.1),
 | Database | The workspace row gets the session id. The approval row gets the commit. One table for the requests of the model proxy. One migration for each of the three build tasks |
 | Config | No new variable. The proxy uses `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` of the service, by the pool of the agent |
 | HTTP | `GET /api/agents/:id` returns the spend cap and the version of `claude`. One SSE event for the live state of a tool call. No new route |
-| Commands | `agents sandbox build` copies and checks the `claude` binary |
+| Commands | `tiller sandbox build` copies and checks the `claude` binary |
 | Host | The image `agents-sandbox:2`. `docs/host.md` and `docs/release.md` get the steps |
 | Dependencies | No new npm package |
 

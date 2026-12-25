@@ -15,8 +15,8 @@ import { planLimitsReadOf, type PlanLimitsRead } from "./limits-view"
 import { protocolClient, protocolProvidersQuery } from "./protocol-source"
 import { readsMacRunner } from "./runner-settings"
 
-import type { RunnerView } from "@jrnxf/agents/chat/client"
-import type { PlanLimits, ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { RunnerView } from "@jrnxf/tiller/chat/client"
+import type { PlanLimits, ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 
 const NO_LIMITS: readonly PlanLimits[] = []
 const NO_PROVIDERS: readonly ProviderInfo[] = []

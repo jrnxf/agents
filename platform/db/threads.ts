@@ -252,6 +252,7 @@ function openOfferWhere(run: typeof runs | typeof offer): SQL<boolean> {
 const refused = alias(blockedAttempts, "refused")
 const earlier = alias(blockedAttempts, "earlier")
 const refusedRun = alias(runs, "refused_run")
+const refusedView = alias(threadViews, "refused_view")
 
 /**
  * The refusal is the first of its host: the egress proxy or the address
@@ -265,23 +266,45 @@ function newHostWhere(attempt: typeof refused): SQL<boolean> {
         SELECT 1 FROM ${blockedAttempts} AS ${earlier}
         WHERE ${earlier.kind} = 'network_refused'
           AND ${earlier.subject} = ${attempt.subject}
+          AND (${earlier.createdAt}, ${earlier.runId}) < (${attempt.createdAt}, ${attempt.runId})
           AND ${earlier.runId} <> ${attempt.runId}
-          AND (${earlier.createdAt} < ${attempt.createdAt}
-            OR (${earlier.createdAt} = ${attempt.createdAt} AND ${earlier.runId} < ${attempt.runId}))
       ))`
 }
 
 /**
+ * How a read evaluates the needs of its threads. `list`: it reads the need
+ * of most threads (the sidebar, the counts, a filter), so Postgres may
+ * build the set of threads with a need once and look each thread up in
+ * it. `page`: it reads the need of a few known threads, so each thread
+ * runs its own subquery through the indexes. Both give the same need.
+ */
+type NeedReach = "list" | "page"
+
+/**
  * A new host of the thread that the owner has not seen: a run of the thread
  * was refused a new host after the owner last opened the thread. Opening
- * the thread clears it, as it clears a failure.
+ * the thread clears it, as it clears a failure. For a `list` the subquery
+ * reads the view of the thread itself and ties to the outer row by the
+ * chain only, so Postgres can hash it once. For a `page` it reads the view
+ * of the outer row, which keeps Postgres from building the set of every
+ * thread for a few rows.
  */
-function hasNewHostOf(newest: Newest): SQL<boolean> {
+function hasNewHostOf(newest: Newest, reach: NeedReach): SQL<boolean> {
+  if (reach === "page") {
+    return sql<boolean>`EXISTS (
+      SELECT 1 FROM ${blockedAttempts} AS ${refused}
+      JOIN ${runs} AS ${refusedRun} ON ${refusedRun.id} = ${refused.runId}
+      WHERE ${refusedRun.chain} = ${newest.chain}
+        AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${refused.createdAt})
+        AND ${newHostWhere(refused)}
+    )`
+  }
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${blockedAttempts} AS ${refused}
     JOIN ${runs} AS ${refusedRun} ON ${refusedRun.id} = ${refused.runId}
+    LEFT JOIN ${threadViews} AS ${refusedView} ON ${refusedView.chain} = ${refusedRun.chain}
     WHERE ${refusedRun.chain} = ${newest.chain}
-      AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${refused.createdAt})
+      AND (${refusedView.seenAt} IS NULL OR ${refusedView.seenAt} < ${refused.createdAt})
       AND ${newHostWhere(refused)}
   )`
 }
@@ -299,11 +322,14 @@ function hasOpenOfferOf(newest: Newest): SQL<boolean> {
  * of "needs you" goes through this one rule, so the rows, the word of each
  * row and the counts agree.
  */
-function needKindOf(newest: Newest): SQL<ThreadNeedKind | null> {
+function needKindOf(
+  newest: Newest,
+  reach: NeedReach = "list",
+): SQL<ThreadNeedKind | null> {
   return sql<ThreadNeedKind | null>`(CASE
     WHEN ${newest.state} = 'waiting' THEN 'answer'
     WHEN ${newest.state} = 'failed' AND (${threadViews.seenAt} IS NULL OR ${threadViews.seenAt} < ${newest.endedAt}) THEN 'failed'
-    WHEN ${hasNewHostOf(newest)} THEN 'host'
+    WHEN ${hasNewHostOf(newest, reach)} THEN 'host'
     WHEN ${hasOpenOfferOf(newest)} THEN 'offer'
   END)`
 }
@@ -317,11 +343,14 @@ function needKindOf(newest: Newest): SQL<ThreadNeedKind | null> {
  * none. A query that uses it joins `threads` and `thread_views` on the
  * chain (`sectionJoins`).
  */
-export function sectionOf(newest: Newest): SQL<ThreadSection> {
+export function sectionOf(
+  newest: Newest,
+  reach: NeedReach = "list",
+): SQL<ThreadSection> {
   return sql<ThreadSection>`(CASE
     WHEN ${newest.state} IN ('running', 'queued') THEN 'working'
     WHEN ${threads.snoozedUntil} > now() THEN 'snoozed'
-    WHEN ${needKindOf(newest)} IS NOT NULL THEN 'needs-you'
+    WHEN ${needKindOf(newest, reach)} IS NOT NULL THEN 'needs-you'
     ELSE 'settled'
   END)`
 }
@@ -462,7 +491,11 @@ function afterWhere(
   return sql`(${rank} > ${last} OR (${rank} = ${last} AND ${time}))`
 }
 
-/** The threads of the feed, from their chains and their newest runs. */
+/**
+ * The threads of the feed, from their chains and their newest runs. The
+ * rows hold no need and no section: `needsAndSectionsOf` reads them for
+ * the rows of the page only.
+ */
 function threadsQuery(
   orm: Orm,
   query: ThreadQuery,
@@ -478,8 +511,6 @@ function threadsQuery(
         newest: newest.id,
         title: threadTitleOf(root),
         group: groupOf(newest, query),
-        need: needKindOf(newest),
-        section: sectionOf(newest),
         snoozedUntil: threads.snoozedUntil,
         newestEndedAt: newest.endedAt,
         agentId: root.agentId,
@@ -494,6 +525,36 @@ function threadsQuery(
       .leftJoin(threads, eq(threads.chain, newest.chain))
       .where(where(newest)),
   }
+}
+
+/**
+ * The need and the section of each thread of a page. A page selects its
+ * rows first and reads these after, for its rows only: Postgres plans the
+ * subqueries of a need for every thread that the page sorts, so a page of
+ * 50 rows built the set of new hosts of all threads, twice.
+ */
+async function needsAndSectionsOf(
+  db: Db,
+  chains: readonly string[],
+): Promise<
+  Map<string, { need: ThreadNeedKind | null; section: ThreadSection }>
+> {
+  if (chains.length === 0) return new Map()
+  const newest = newestOf(db.orm)
+  const rows = await run(
+    db.orm
+      .with(newest)
+      .select({
+        chain: newest.chain,
+        need: needKindOf(newest, "page"),
+        section: sectionOf(newest, "page"),
+      })
+      .from(newest)
+      .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
+      .leftJoin(threads, eq(threads.chain, newest.chain))
+      .where(inArray(newest.chain, [...chains])),
+  )
+  return new Map(rows.map((row) => [row.chain, row]))
 }
 
 type PageRow = {
@@ -950,7 +1011,19 @@ export async function listThreads(
       )
       .limit(limit + 1),
   )
-  const page = rows.slice(0, limit)
+  const sliced = rows.slice(0, limit)
+  const placed = await needsAndSectionsOf(
+    db,
+    sliced.map((row) => row.chain),
+  )
+  const page = sliced.map((row): PageRow => {
+    const found = placed.get(row.chain)
+    return {
+      ...row,
+      need: found?.need ?? null,
+      section: found?.section ?? "settled",
+    }
+  })
   const last = page.at(-1)
   return {
     threads: await withSums(db, page, options.words ?? false),

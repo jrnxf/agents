@@ -15,7 +15,7 @@ import {
   type AccessKind,
   type PairedBy,
   type Pairing,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleCheckIcon, CopyIcon, TimerOffIcon } from "lucide-react"
 import * as React from "react"

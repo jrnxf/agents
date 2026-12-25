@@ -192,7 +192,7 @@ beforeAll(async () => {
       ),
     ],
   })
-  process.env.AGENTS_DESKTOP_RUNNER_SOCKET = runner.path
+  process.env.TILLER_DESKTOP_RUNNER_SOCKET = runner.path
   electron.reset()
   electron.appsFolder = apps
   await start({ webRoot: root, preload: "/p.cjs", dataDir: root, hidden: true })
@@ -207,7 +207,7 @@ beforeEach(() => {
 afterAll(async () => {
   void mock.module("node:child_process", () => realChildProcess)
   void mock.module("node:os", () => realOs)
-  delete process.env.AGENTS_DESKTOP_RUNNER_SOCKET
+  delete process.env.TILLER_DESKTOP_RUNNER_SOCKET
   await runner.stop()
   await rm(root, { recursive: true, force: true })
 })

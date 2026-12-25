@@ -1,7 +1,7 @@
 // What the live row of a thread turn wants to show, from the view model of
 // the turn, for the hold rule of `live-hold.ts`. No React, so `bun test`
 // covers the model, this step and the hold together.
-import type { LiveRow, ThreadTurn } from "@jrnxf/agents/chat/client"
+import type { LiveRow, ThreadTurn } from "@jrnxf/tiller/chat/client"
 
 import type { LiveHold, LiveWant } from "./live-hold"
 

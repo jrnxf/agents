@@ -8,7 +8,7 @@ import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf, type RunRecord } from "./runs"
 import { approvals as approvalRows, toolCalls } from "./schema"
 
-import type { JsonObject, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { JsonObject, StoredEvent } from "@jrnxf/tiller/chat/protocol"
 import type { PoolClient } from "pg"
 
 import type { ToolEffect } from "../define"

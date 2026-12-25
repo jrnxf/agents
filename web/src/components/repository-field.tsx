@@ -331,10 +331,10 @@ export function ListError({
       role="alert"
       className="flex min-h-8 items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-1 text-xs leading-5 text-muted-foreground"
     >
-      GitHub did not give the repository list. Try again soon.
+      Couldn’t read the repositories.
       <Button
         type="button"
-        variant="ghost"
+        variant="outline"
         size="xs"
         disabled={list.isFetching}
         onClick={() => void list.refetch()}

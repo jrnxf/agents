@@ -7,7 +7,7 @@ import {
   isDeviceFrom,
   type Entry,
   type MessageFrom,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 import { defineTool, fail, ok, type ToolRunner } from "./tool"

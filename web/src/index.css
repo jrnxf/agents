@@ -897,11 +897,11 @@
    after the window corner, so the corner never covers its text. */
 @media (width >= 48rem) {
   :root:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-    padding-left: 104px;
+    padding-left: 112px;
   }
 }
 :root[data-shell]:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-  padding-left: 176px;
+  padding-left: 184px;
 }
 /* With the sidebar hidden (⌘B), the top bar of the screen holds the
    traffic lights: the space under the window corner starts at 88px. */
@@ -909,6 +909,17 @@
   [data-slot="main"]
   header:has([data-slot="hidden-sidebar-bar"]) {
   padding-left: 88px;
+}
+
+/* A thin row out of view skips its style, layout and paint: a list of
+   thousands of rows then costs only the rows in view at each change. A thin
+   row is 50px high, and a row keeps its last height once drawn. The 4px
+   clip margin keeps the 3px focus ring of the row link. The full list draws
+   each card, since its bands move. */
+[data-slot="sidebar"]:not([data-banded]) [data-slot="thread-row"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 50px;
+  overflow-clip-margin: 4px;
 }
 
 /* The full list (desktop shell spec 5.8 and 5.9, issue 06). The sidebar of

@@ -1,5 +1,5 @@
 // The run profile of a repository (docs/specs/run-profile/spec.md 3.1): the
-// limits of its sandbox and its check command, in `.agents/profile.jsonc`.
+// limits of its sandbox and its check command, in `.tiller/profile.jsonc`.
 //
 // This zod schema is the one source of truth. The JSON Schema in
 // schemas/run-profile.v1.schema.json is written from it for the editor, and a
@@ -14,7 +14,7 @@ export const PROFILE_VERSION = 1
 
 /** The public address of the JSON Schema that a profile names in `$schema`. */
 export const PROFILE_SCHEMA_URL =
-  "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json"
+  "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json"
 
 /**
  * The JSON Schema file in the repository, from its root. The `v1` is the

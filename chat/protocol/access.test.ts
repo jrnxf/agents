@@ -33,7 +33,7 @@ test("a device list row passes a credential field through to the app", () => {
 test("a runner access row passes a credential field through to the app", () => {
   const row = {
     runner: "runner-1",
-    name: "Agents on Example Mac",
+    name: "tiller on Example Mac",
     pairedAt: 1_766_400_000_000,
     lastUsedAt: 1_766_400_060_000,
     lastAddress: "192.0.2.11",

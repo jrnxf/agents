@@ -34,4 +34,4 @@ export const attachmentLimits = {
 export const MAX_UPLOAD_REQUEST_BYTES = 26 * MIB
 
 // The size of a line of the model, as the runner writes it too.
-export { formatBytes } from "@jrnxf/agents/chat/server"
+export { formatBytes } from "@jrnxf/tiller/chat/server"

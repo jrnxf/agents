@@ -4,26 +4,26 @@
 - Live run page: to see a flaw that only a real run shows, replay a tape of that run (`docs/replay.md`). Loop on the replay before a release.
 - Browser tests: score a new one from 1 to 100 for its value before you add it. Under 60, do not add it.
 - UI text: write an abbreviated time with no space between the number and the unit (`12s`, `18m`, `2d`).
-- Database: write each query with Drizzle, in `platform/db/` for the service (`db.orm`, awaited through `run()` of `platform/db/pool`) and in `runner/store/` for the runner (through `run()` of `runner/store/run`). A raw `.query()` call fails the `agents/no-raw-sql` lint rule. A PRAGMA through `exec` does not. Keep raw SQL only where Drizzle cannot write the query, with an `oxlint-disable-next-line agents/no-raw-sql -- <reason>` comment. Tests may use raw SQL.
-- Sandbox image: before you add a tool to `sandbox/Containerfile`, apply the test in `docs/decisions/0006-base-image-contents.md`. A tool that one repository needs at its own version goes in that repository's `.agents/Containerfile`.
+- Database: write each query with Drizzle, in `platform/db/` for the service (`db.orm`, awaited through `run()` of `platform/db/pool`) and in `runner/store/` for the runner (through `run()` of `runner/store/run`). A raw `.query()` call fails the `tiller/no-raw-sql` lint rule. A PRAGMA through `exec` does not. Keep raw SQL only where Drizzle cannot write the query, with an `oxlint-disable-next-line tiller/no-raw-sql -- <reason>` comment. Tests may use raw SQL.
+- Sandbox image: before you add a tool to `sandbox/Containerfile`, apply the test in `docs/decisions/0006-base-image-contents.md`. A tool that one repository needs at its own version goes in that repository's `.tiller/Containerfile`.
 - Product behavior: follow what most comparable products do (for example, Claude Code sends a queued message after a cancel). The current app's behavior is not a reason, because the owner does not use it.
 - Never give the owner a phone task (a manual phone or Safari pass). Run the check yourself, or say that no automated check exists.
 - Stable ids: when you touch a command or a panel, give it a stable logical id in code if it has none, in the form of the ids in `web/src/lib/keys.ts` (`new-thread`). No app code may depend on a DOM selector of another part (`docs/decisions/0017-mod-code-stays-out-of-the-page.md`).
 
 ## Pre-commit
 
-Run `bun preflight` before each commit. It runs lint, format check, typecheck and the tests in parallel, then the package check and the browser tests. Do not commit while it fails. Fix the issues first. CI runs the same command (`bun run check`).
+Run `bun preflight` before each commit. It runs lint, format check, typecheck and the tests in parallel, then the package check and the browser tests. Do not commit while it fails. Fix the issues first. CI runs the same checks, one `bun preflight --group` in each job, at the same time.
 
 `bun preflight` does not start Electron. After a change in `desktop/`, or in the web UI that the shell loads, run `bun run test:desktop` too: the hidden Electron check of the shell. No window shows. CI runs it in the `desktop` job.
 
-`bun run desktop:package` makes a local `.app` in `build/desktop/` (Mac only, about 2m with the runner binary, 7s with `--no-runner`). To run the hidden check on it, set `AGENTS_DESKTOP_APP` to the executable in `tiller.app/Contents/MacOS/`.
+`bun run desktop:package` makes a local `.app` in `build/desktop/` (Mac only, about 2m with the runner binary, 7s with `--no-runner`). To run the hidden check on it, set `TILLER_DESKTOP_APP` to the executable in `tiller.app/Contents/MacOS/`.
 
 ## Lint and format
 
 - Format with `bun run format` (oxfmt). Never run prettier: it reflows files into a different style.
 - Lint rules with few findings are errors. The `--max-warnings` cap in the `lint` script covers only the large warning groups. New code must not add warnings. When you remove some, lower the cap.
 - A disable comment names the rule and gives a reason: `// oxlint-disable-next-line <plugin>/<rule> -- <reason>`. A disable comment that no longer matches a finding fails lint.
-- The rules of this repository (`agents/*`) live in `scripts/lint/agents-plugin.ts`.
+- The rules of this repository (`tiller/*`) live in `scripts/lint/tiller-plugin.ts`.
 
 ## TypeScript style
 

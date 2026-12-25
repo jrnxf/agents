@@ -4,7 +4,7 @@ import {
   type OutlineSection,
   type StepApproval,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { describe, expect, test } from "bun:test"
 
 import {

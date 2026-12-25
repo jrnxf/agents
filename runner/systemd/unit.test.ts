@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -68,8 +69,8 @@ test("a home folder with a space or a % starts the runner, and the unit holds on
     `ExecStart="${base}/.local/share/tiller/runner/bin/tiller-runner"\n`,
   )
   expect(text.match(/^Environment=.*$/gm)).toEqual([
-    `Environment="AGENTS_RUNNER_DATA=${base}/.local/share/tiller/runner"`,
-    `Environment="AGENTS_RUNNER_LOGS=${base}/.local/state/tiller/logs"`,
+    `Environment="TILLER_RUNNER_DATA=${base}/.local/share/tiller/runner"`,
+    `Environment="TILLER_RUNNER_LOGS=${base}/.local/state/tiller/logs"`,
   ])
 })
 
@@ -88,6 +89,49 @@ test("a path with a $, a quote, a backslash or a line separator fails with a cle
   }
 })
 
+test("a refused install with a linked data path leaves no new folder", async () => {
+  // Bug: the install made the data folder before it checked the real path,
+  // so a link to a folder that a unit cannot hold left an empty folder.
+  const home = tempHome("linked")
+  const target = join(home, 'a"b')
+  mkdirSync(target)
+  symlinkSync(target, join(home, "link"))
+  const { unit, calls } = setup(home, {
+    TILLER_RUNNER_DATA: join(home, "link", "data"),
+  })
+
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(target)).toEqual([])
+  expect(calls).toEqual([])
+
+  // A data folder that was there before keeps what it holds.
+  mkdirSync(join(target, "data"))
+  writeFileSync(join(target, "data", "kept"), "")
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(join(target, "data"))).toEqual(["kept"])
+})
+
+test("a refused install removes no folder above the first one it made", async () => {
+  const home = tempHome("nested")
+  const target = join(home, 'a"b')
+  mkdirSync(join(target, "inner"), { recursive: true })
+  symlinkSync(target, join(home, "link"))
+  const { unit } = setup(home, {
+    TILLER_RUNNER_DATA: join(home, "link", "inner", "new", "data"),
+  })
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(join(target, "inner"))).toEqual([])
+})
+
+test("a bad logs path tells the owner to set TILLER_RUNNER_LOGS", async () => {
+  // Bug: the refusal always said "Set TILLER_RUNNER_DATA", also for the
+  // logs path, so the owner set the wrong variable and failed again.
+  const home = tempHome("logs")
+  const { unit } = setup(home, { TILLER_RUNNER_LOGS: join(home, 'l"x') })
+
+  await expect(unit.install()).rejects.toThrow(/Set TILLER_RUNNER_LOGS to/)
+})
+
 test("status and a second install from a shell with another XDG_DATA_HOME use the folders of the unit", async () => {
   // Bug: the runner under systemd gets the environment of the user
   // manager, so a status from another shell polls a socket where no runner
@@ -100,7 +144,7 @@ test("status and a second install from a shell with another XDG_DATA_HOME use th
   expect((await unit.status()).socket).toBe(join(data, "runner.sock"))
   await unit.install()
   expect(readFileSync(unit.unitPath, "utf8")).toContain(
-    `Environment="AGENTS_RUNNER_DATA=${data}"`,
+    `Environment="TILLER_RUNNER_DATA=${data}"`,
   )
 })
 

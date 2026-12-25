@@ -1,4 +1,4 @@
-// A client of the HTTP API of the service that runs now. The `agents runs`
+// A client of the HTTP API of the service that runs now. The `tiller runs`
 // commands use it, so they open no database and load no agents folder.
 
 import type { ApiError, ApiRun } from "../http/api-types"
@@ -49,7 +49,7 @@ export function createClient(origin: string, token?: string): ServiceClient {
   // stays on the error, so readEvents does not try a 4xx again.
   function notAgents(response: Response, what: string): ServiceError {
     return new ServiceError(
-      `${origin} does not answer as an agents service (status ${response.status}, ${what}). Name the service with --url or AGENTS_URL.`,
+      `${origin} does not answer as a tiller service (status ${response.status}, ${what}). Name the service with --url or TILLER_URL.`,
       response.status,
     )
   }
@@ -71,7 +71,7 @@ export function createClient(origin: string, token?: string): ServiceClient {
       response = await fetch(`${origin}${path}`, { ...init, headers })
     } catch {
       throw new ServiceError(
-        `No service answers at ${origin}. Start it with "agents start", or name it with --url or AGENTS_URL.`,
+        `No service answers at ${origin}. Start it with "tiller start", or name it with --url or TILLER_URL.`,
       )
     }
     if (response.ok) return response

@@ -62,7 +62,7 @@ One record shape for every limit. `failure_facts.limits` holds the records of a 
 | `need` | The room that this run needs, for `sandbox_memory`. Else null |
 | `window` | The plan window (`five_hour`, `seven_day`) or the budget period (`week`, `month`). Null when the limit has none |
 | `resetsAt` | When the limit frees up by itself. Null when it does not |
-| `settings` | The settings that change the limit: `{ key, where, change }`. `where` is `agent` (the agent file), `repository` (the run profile of the repository, `.agents/profile.jsonc`) or `host` (the env of the host, from the deploy vault). `change` is `raise` or `lower` |
+| `settings` | The settings that change the limit: `{ key, where, change }`. `where` is `agent` (the agent file), `repository` (the run profile of the repository, `.tiller/profile.jsonc`) or `host` (the env of the host, from the deploy vault). `change` is `raise` or `lower` |
 | `overridable` | True when "Start past the limit" can pass this limit for this run |
 | `override` | `{ by, at }` when the owner started this run past this limit. Else null |
 | `holds` | For a queued hold: the other agents whose runs this limit holds now |

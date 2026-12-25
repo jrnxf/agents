@@ -2,7 +2,7 @@ import { claudeModelOptions, claudeModes } from "../drivers/claude/choices"
 import { findOwnerTool } from "../system/tools"
 import { codexModes, codexProvider } from "./codex"
 
-import type { ProviderInfo } from "@jrnxf/agents/chat/protocol"
+import type { ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 
 import type { DriverModes } from "../queue/types"
 import type { AcpAgents } from "./acp"

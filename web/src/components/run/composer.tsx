@@ -43,9 +43,10 @@ import {
 import { useUploads } from "@/hooks/use-uploads"
 import { cn } from "@/lib/utils"
 
-import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
+import type { RunView as RunStream, RunSteer } from "@jrnxf/tiller/chat/client"
 import type {
   ApiRun,
+  ApiRunState,
   ApiSkill,
   SteerRunRequest,
 } from "@platform/http/api-types"
@@ -86,13 +87,56 @@ function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   ]
 }
 
+/** The face of the run composer: its mode, its placeholder, which can wrap
+ *  on a narrow phone, and whether it shows the Skills button. The composer
+ *  and the run skeleton both draw it. */
+export type RunComposerFace = {
+  mode: ComposerMode
+  placeholder: string
+  skills: boolean
+}
+
+/** The mode of the run composer in each run state. */
+export function composerMode(state: ApiRunState): ComposerMode {
+  if (state === "running" || state === "queued") return "steer"
+  return state === "waiting" ? "note" : "follow-up"
+}
+
+/** The placeholder of the run composer. */
+export function composerPlaceholder(
+  mode: ComposerMode,
+  skills: boolean,
+): string {
+  if (mode === "note") return "Add a note. It goes with your answer."
+  if (mode === "follow-up") return "Ask for more."
+  return skills ? "Steer the agent. Type / for a skill." : "Steer the agent."
+}
+
+/** The field of the run composer keeps the height of its longest
+ *  placeholder, the note, in every mode: two lines under 335px and three
+ *  under 203px. So a mode change and the skeleton never move it. */
+export const RUN_FIELD =
+  "max-[20.9375rem]:min-h-16.5 max-[12.6875rem]:min-h-22.5"
+
+/** The face of the run composer of a run in a state. */
+export function runComposerFace(
+  run: ApiRun,
+  state: ApiRunState,
+): RunComposerFace {
+  // A run with no workspace has no skills: its slash rule knows none, so
+  // the composer offers no skill menu.
+  const skills = run.workspace !== null
+  const mode = composerMode(state)
+  return { mode, placeholder: composerPlaceholder(mode, skills), skills }
+}
+
 export function Composer({
   run,
-  mode,
+  state,
   view,
 }: {
   run: ApiRun
-  mode: ComposerMode
+  state: ApiRunState
   view: RunStream
 }) {
   const cancel = useCancelRun(run.id)
@@ -104,9 +148,7 @@ export function Composer({
   const field = React.useRef<HTMLTextAreaElement>(null)
   const skillMenu = React.useRef<SkillMenuHandle>(null)
   const menuId = React.useId()
-  // A run with no workspace has no skills: its slash rule knows none, so
-  // the composer offers no skill menu.
-  const hasSkills = run.workspace !== null
+  const { mode, placeholder, skills: hasSkills } = runComposerFace(run, state)
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.
@@ -289,14 +331,6 @@ export function Composer({
     })
   }
 
-  const placeholder =
-    mode === "note"
-      ? "Add a note. It goes with your answer."
-      : mode === "steer"
-        ? hasSkills
-          ? "Steer the agent. Type / for a skill."
-          : "Steer the agent."
-        : "Ask for more."
   const label =
     mode === "note"
       ? "Note for your answer"
@@ -340,6 +374,7 @@ export function Composer({
       files={{ add: files.add }}
       textarea={{
         ref: field,
+        className: RUN_FIELD,
         "aria-autocomplete": "list",
         "aria-controls": menu !== null ? menuId : undefined,
         "aria-activedescendant": menu !== null ? activeOption : undefined,

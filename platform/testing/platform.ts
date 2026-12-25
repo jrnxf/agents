@@ -31,7 +31,7 @@ import {
 import { manualInput } from "../triggers/manual"
 import { handleSlot, type SlotOutcome } from "../triggers/schedule"
 
-import type { Json, ResultEvent } from "@jrnxf/agents/chat/protocol"
+import type { Json, ResultEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 import type { TestPostgres } from "./postgres"

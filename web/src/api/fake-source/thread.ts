@@ -4,7 +4,7 @@
 // The stream takes its cursor from `after=` or the `Last-Event-ID` header,
 // and its tail from `tail=`. A command gets its receipt, and writes its
 // entries to the log.
-import { CLAUDE_PROVIDER } from "@jrnxf/agents/chat/client"
+import { CLAUDE_PROVIDER } from "@jrnxf/tiller/chat/client"
 import {
   commandErrorMessage,
   commandSchema,
@@ -27,7 +27,7 @@ import {
   type Entry,
   type Receipt,
   type RunCancelCause,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { fakeModels } from "./providers"

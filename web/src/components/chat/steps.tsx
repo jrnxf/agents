@@ -4,8 +4,8 @@ import {
   isBuiltinStep,
   type CallKind,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
-import { EXIT_PLAN_TOOL, OWNER_PLAN_DENY } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { EXIT_PLAN_TOOL, OWNER_PLAN_DENY } from "@jrnxf/tiller/chat/protocol"
 import {
   BotIcon,
   DatabaseIcon,

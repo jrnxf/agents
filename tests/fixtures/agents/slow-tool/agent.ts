@@ -1,4 +1,4 @@
-import { defineAgent, defineTool, manual } from "@jrnxf/agents/define"
+import { defineAgent, defineTool, manual } from "@jrnxf/tiller/define"
 import { z } from "zod"
 
 // An agent whose tool takes long. The fake runner runs no handler, so the

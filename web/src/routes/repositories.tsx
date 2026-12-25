@@ -8,7 +8,7 @@ import {
   shortAge,
   type AppSettings,
   type RunsOn,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"

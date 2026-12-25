@@ -1,4 +1,4 @@
-import { ACCESS_REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { ACCESS_REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { createHash, timingSafeEqual } from "node:crypto"
 
 import { changesState, HttpError, type Route } from "./router"

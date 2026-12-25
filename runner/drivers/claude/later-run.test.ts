@@ -104,7 +104,7 @@ describe("the deny rules of the places that run code later", () => {
     // at the next login, or a drop-in in `~/.local/share/systemd/user` that
     // merges into the unit of the runner, or a key in `authorized_keys` that
     // lets someone sign in.
-    const rules = denyLaterRun(HOME, { AGENTS_RUNNER_LOGS: `${HOME}/logs` })
+    const rules = denyLaterRun(HOME, { TILLER_RUNNER_LOGS: `${HOME}/logs` })
 
     expect(
       uncovered(rules, [

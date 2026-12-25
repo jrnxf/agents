@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { useNow } from "@/hooks/use-now"
 import { cn } from "@/lib/utils"
 
-import type { StreamStep } from "@jrnxf/agents/chat/client"
+import type { StreamStep } from "@jrnxf/tiller/chat/client"
 
 import type { FailureContext } from "./retry-card"
 import type { AnchorRef } from "@/components/chat/anchors"

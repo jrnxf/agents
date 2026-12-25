@@ -21,7 +21,7 @@
 // a file of its own name, so a dev build never writes over or removes the
 // pairing of the package.
 //
-// AGENTS_DESKTOP_HUB_CA names a PEM file of a certificate that the hub agent
+// TILLER_DESKTOP_HUB_CA names a PEM file of a certificate that the hub agent
 // trusts too, for the fake hub of the hidden check. Only the hidden mode
 // reads it.
 
@@ -33,7 +33,7 @@ import {
   redeemAnswerSchema,
   runnerHubSchema,
   sourceInfoSchema,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { app, safeStorage } from "electron"
 import { execFile } from "node:child_process"
 import {
@@ -164,7 +164,7 @@ function memoryBox(): SecretBox {
 /** The system store only for a package that runs for the owner. */
 function boxOf(hidden: boolean): SecretBox {
   const own =
-    app.isPackaged && !hidden && process.env.AGENTS_DESKTOP_DATA === undefined
+    app.isPackaged && !hidden && process.env.TILLER_DESKTOP_DATA === undefined
   return own ? systemBox() : memoryBox()
 }
 
@@ -300,7 +300,7 @@ function computerName(): Promise<string> {
   })
 }
 
-/** The name of this device on the hub: "Agents on <computer name>". */
+/** The name of this device on the hub: "tiller on <computer name>". */
 async function deviceName(): Promise<string> {
   // The hub takes 100 characters, and no control or format character.
   const computer = (await computerName())
@@ -311,7 +311,7 @@ async function deviceName(): Promise<string> {
 
 /** The agent of the hub: HTTPS, its own pool, no limit of 6 connections. */
 function hubAgent(hidden: boolean): Agent {
-  const caFile = hidden ? process.env.AGENTS_DESKTOP_HUB_CA : undefined
+  const caFile = hidden ? process.env.TILLER_DESKTOP_HUB_CA : undefined
   const ca =
     caFile === undefined || caFile === ""
       ? undefined

@@ -7,7 +7,7 @@
 //
 // The fake runner proves only the commands, through its log (spec 5.23).
 
-import { type ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import { type ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 import {
   expect,
   test,
@@ -75,7 +75,7 @@ async function pick(title: string, item: string): Promise<void> {
 test.beforeAll(async () => {
   runner = await startFakeRunner({ script: true, threads: [idle, waits] })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   ;({ app, page } = hidden)
   await page.setViewportSize({ width: 1512, height: 945 })

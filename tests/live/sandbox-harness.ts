@@ -7,7 +7,7 @@
 // tests/live/coding.live.ts.
 //
 // The plan token comes from the file whose path is in
-// AGENTS_LIVE_PLAN_TOKEN_FILE, so the token never goes on a command line,
+// TILLER_LIVE_PLAN_TOKEN_FILE, so the token never goes on a command line,
 // or else from CLAUDE_CODE_OAUTH_TOKEN. Only the model proxy reads it, on
 // the host. No log line, recording or container gets it. A check on a fake
 // model API (modelUpstream) needs no token.
@@ -56,7 +56,7 @@ import type { Registry } from "@/platform/registry"
 import type { Runner } from "@/platform/runtime/runner"
 
 export const planVariable = "CLAUDE_CODE_OAUTH_TOKEN"
-export const planFileVariable = "AGENTS_LIVE_PLAN_TOKEN_FILE"
+export const planFileVariable = "TILLER_LIVE_PLAN_TOKEN_FILE"
 export const REPOSITORY = "example/live"
 export const MODEL = "claude-sonnet-5-5"
 
@@ -331,7 +331,7 @@ export function mirrorTree(dataDir: string, commit: string): string {
  * nothing, so the rule of M4 6.2 does not apply.
  */
 export function probePodman(args: string[]) {
-  // oxlint-disable-next-line agents/podman-boundary -- a read, see above
+  // oxlint-disable-next-line tiller/podman-boundary -- a read, see above
   return spawnSync("podman", args, { cwd: "/" })
 }
 

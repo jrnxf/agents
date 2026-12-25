@@ -23,7 +23,7 @@
 //    a file of another folder, and a FIFO or a device is not a file.
 // The bytes come from the open file only, never from the path again.
 
-import { plainName } from "@jrnxf/agents/chat/server"
+import { plainName } from "@jrnxf/tiller/chat/server"
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
 import { open, readlink, realpath, type FileHandle } from "node:fs/promises"
@@ -36,7 +36,7 @@ import { attachmentLimits, MIB } from "../attachments/limits"
 import { AttachmentRefused } from "../attachments/store"
 import { defineTool, fail, ok, type ThreadTool } from "./tool"
 
-import type { ChatShowEvent, Entry } from "@jrnxf/agents/chat/protocol"
+import type { ChatShowEvent, Entry } from "@jrnxf/tiller/chat/protocol"
 
 /** The longest caption, in characters, as on the host. */
 export const CAPTION_LENGTH = 200

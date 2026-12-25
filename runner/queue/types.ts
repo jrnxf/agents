@@ -23,7 +23,7 @@ import type {
   StoredEventBody,
   ThreadTask,
   UserMessageEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /**
  * A file of a draft as a driver gets it (runner spec 5.9, "What the driver

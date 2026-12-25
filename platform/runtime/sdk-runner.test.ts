@@ -6,7 +6,7 @@ import {
   isStored,
   type PlatformEvent,
   type ResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { EventEmitter } from "node:events"

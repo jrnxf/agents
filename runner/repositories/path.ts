@@ -27,6 +27,7 @@ import {
 
 import {
   configPaths,
+  configWorkTree,
   findRepository,
   readConfig,
   submodulePaths,
@@ -89,7 +90,10 @@ const MAX_HOPS = 40
  * null when it can write a path of the git folder, and `file`, the old
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
- * from which the refusal names that file, or null.
+ * from which the refusal names that file, or null. `main` is the work tree
+ * that `core.worktree` of the common git folder of a linked worktree names
+ * (`configWorkTree`), or null. `asks` gives each shell setting of each
+ * config that the check read (`ConfigPaths`).
  */
 type Check = {
   seen: Seen[]
@@ -102,6 +106,8 @@ type Check = {
   settings: Setting[] | null
   file: string | null
   root: string | null
+  main: string | null
+  asks: (Setting & { value: string })[]
 }
 
 /**
@@ -127,6 +133,8 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     settings: [],
     file: null,
     root: null,
+    main: null,
+    asks: [],
   }
 }
 
@@ -882,6 +890,17 @@ function legacyRemotes(
 }
 
 /**
+ * True when git finds, from the folder of the path `way`, the repository
+ * whose common git folder is `common` or a superproject of it (a repository
+ * whose common git folder holds `common`), or when git fails there.
+ */
+function inRepository(way: string, common: string): boolean {
+  const found = findRepository(dirname(way))
+  if (found === "none") return false
+  return found === null || covers(spelled(found.common), spelled(common))
+}
+
+/**
  * True when each file and folder that the config of the git folder `gitDir`
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
@@ -890,7 +909,10 @@ function legacyRemotes(
  * (each path that git can take there, `repositoryWays`) or an old remote
  * file of the common git folder `common` (`legacyRemotes`). A link to no
  * path on the way to such a repository, outside the work tree, fails closed.
- * A relative program word counts from each folder in `from`.
+ * A relative program word counts from each folder in `from`. A program of
+ * a known tool in a git folder of the repository, in a work tree of the
+ * repository or of a superproject of it (`inRepository`, `root`), or in the
+ * work tree that `core.worktree` names (`main`) is a shell setting.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
  * submodule update` makes, which can be any path of the work tree, so a
@@ -899,7 +921,7 @@ function legacyRemotes(
  * there too: a command can leave that work tree before its words run (`cd
  * ..`, `cd ~`, `cd {.,}{.,}`), and
  * git writes no command to the config of a submodule. False when git fails,
- * or when a command holds a path that the rule cannot know.
+ * or when the config holds a path that the rule cannot read (`ConfigPaths`).
  */
 function ownConfig(
   base: string,
@@ -915,6 +937,24 @@ function ownConfig(
   if (legacy === null) return false
   const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return false
+  const ask = (one: Setting & { value: string }) => {
+    const has = check.asks.some(
+      (it) =>
+        it.key === one.key && it.file === one.file && it.value === one.value,
+    )
+    if (!has) check.asks.push(one)
+  }
+  for (const one of named.asks) ask(one)
+  const folders = [base, gitDir, common, check.root, check.main]
+    .filter((one) => one !== null)
+    .map(spelled)
+  for (const [program, settings] of named.tools) {
+    const inside = (way: string) =>
+      folders.some((folder) => covers(folder, way)) || inRepository(way, common)
+    if (follow(program).ways.some(inside)) {
+      for (const one of settings) ask(one)
+    }
+  }
   if (
     unused &&
     (named.commands || named.hooks.some(climbs) || named.remotes.some(climbs))
@@ -1066,8 +1106,8 @@ function ownWay(
  * the config of the git folder that it takes. `inside` holds the folders
  * where the git folder of a submodule must be, or null for the repository
  * of the mark. Each path that it reads in the temp folder is refused
- * (`walk`). False when git fails, or when a command holds a path that the
- * rule cannot know.
+ * (`walk`). False when git fails, or when a config holds a path that the
+ * rule cannot read (`ConfigPaths`).
  */
 function ownGit(
   real: string,
@@ -1116,6 +1156,11 @@ function ownGit(
       check.settings = null
       check.file = null
       return false
+    }
+    if (repository.gitDir !== repository.common) {
+      const main = configWorkTree(common)
+      if (main === null) return false
+      if (main !== "") check.main = resolve(common, main)
     }
   }
   if (!ownWay(real, own, top === null, check)) return false
@@ -1237,6 +1282,11 @@ export type Owned =
       writer: string | null
       settings: Setting[]
       file?: string
+      /**
+       * Each shell setting of the repository, when each check passes but
+       * these: the thread is refused with its keys and files.
+       */
+      asks?: (Setting & { value: string })[]
     }
 
 /**
@@ -1267,7 +1317,8 @@ export function ownPath(
     folder = up
   }
   if (ownAbove(mark, check) && ownGit(real, check) && !aclWrite(check.seen)) {
-    return { own: true }
+    if (check.asks.length === 0) return { own: true }
+    return { own: false, writer: null, settings: [], asks: check.asks }
   }
   return {
     own: false,

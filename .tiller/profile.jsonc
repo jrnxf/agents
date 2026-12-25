@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   // 4096 MB: the checks of bun preflight peaked at 2124 MiB with /tmp in RAM
   // and at 1727 MiB with /tmp on disk, with no memory kill at a limit of

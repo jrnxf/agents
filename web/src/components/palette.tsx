@@ -6,7 +6,7 @@
 // opens, Esc closes.
 import { Autocomplete as AutocompletePrimitive } from "@base-ui/react/autocomplete"
 import { Dialog } from "@base-ui/react/dialog"
-import { searchWords } from "@jrnxf/agents/chat/protocol"
+import { searchWords } from "@jrnxf/tiller/chat/protocol"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useNavigate, useRouter } from "@tanstack/react-router"
 import { BotIcon } from "lucide-react"
