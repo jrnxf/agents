@@ -303,19 +303,16 @@ test("a command with a path that the shell makes is unsafe", () => {
   expect(commands("core.worktree", "../../../sub")).toBe(false)
 })
 
-// Bug: the parse did not split or unquote a command as the shell does. It
-// dropped a backslash inside double quotes before any character, split at a
-// CR, VT, FF and no-break space, and expanded a quoted or escaped `~`. So
+// Bug: the parse did not split or unquote a command as the shell does, so
 // the rule checked an owner path, and the shell ran a work-tree file.
 test("a command is split and unquoted as the shell does it", () => {
   const paths = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
-  // Inside double quotes the shell drops a backslash only before $ ` " \
-  // and a line end.
+  // Inside double quotes, a backslash stays where the shell keeps it.
   expect(paths("alias.x", '!"\\/usr/bin/true"').programs).toContain(
     "\\/usr/bin/true",
   )
-  // The shell splits only at a space, a tab and a line end.
+  // The shell does not split a word at these characters.
   for (const blank of ["\r", "\v", "\f", "\u00a0"]) {
     expect(paths("alias.x", `!x${blank}/usr/bin/true`).programs).toContain(
       `x${blank}/usr/bin/true`,

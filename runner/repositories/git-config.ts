@@ -366,6 +366,7 @@ function addCommand(
   command: string,
   home: string,
   programs: Set<string>,
+  drops: boolean,
 ): boolean {
   if (/\\\r?\n/.test(command) || /`/.test(command)) return false
   if (/\$(?![#?])/.test(command)) return false
@@ -381,9 +382,10 @@ function addCommand(
     return false
   }
   // A word is free only when each simple command is git: a command before
-  // it can change what `git` runs.
+  // it can change what `git` runs. Where git keeps the `!`, no word is free.
   const all = commandsOf(bang ? text.slice(1) : command)
-  const gitOnly = all.every((parts) => parts[0]?.word === "git")
+  const gitOnly =
+    (!bang || drops) && all.every((parts) => parts[0]?.word === "git")
   for (const parts of all) {
     const free = gitOnly ? gitArgs(parts) : new Set<number>()
     const words: string[] = []
@@ -596,7 +598,9 @@ export function configPaths(
       // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
       // folder of git itself, after it strips a leading `:(optional)`.
       const mine = new Set<string>()
-      if (/^[%:]\(/.test(value) || !addCommand(value, home, mine)) {
+      const drops =
+        BANG_KEY.test(key) || /^credential(\..+)?\.helper$/s.test(key)
+      if (/^[%:]\(/.test(value) || !addCommand(value, home, mine, drops)) {
         unsafe = true
       }
       for (const path of mine) programs.add(path)
