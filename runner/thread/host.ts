@@ -564,9 +564,13 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch is the runner's own find, not work of the thread, so
-  // an idle thread keeps its place in the sidebar and its age.
-  if (event.type !== "pr.link" || event.by !== "branch") {
+  // A link by branch and a failed restart are the runner's own facts, not
+  // work of the thread, so an idle thread keeps its place in the sidebar
+  // and its age.
+  if (
+    (event.type !== "pr.link" || event.by !== "branch") &&
+    entry.event.type !== "restart.failed"
+  ) {
     facts.lastAt = entry.at
   }
   facts.seq = entry.seq
@@ -1461,8 +1465,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /**
    * Stores the failed mark of a host that the restart check stops, before
    * the halt: the next start that fails again keeps the time of this stop.
-   * The hub's "Failed" push keys on that time, so a new time at each start
-   * would push "Failed" again.
+   * When the `restart.failed` entry is lost, the hub's "Failed" push keys
+   * on that time, so a new time at each start would push "Failed" again.
    */
   function markCheckFailed() {
     if (stateMark?.name !== "failed") {
@@ -1473,6 +1477,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       markStored = store.setStateMark(thread, stateMark)
     } catch {
       // The mark is lost, and the error of the check still throws.
+    }
+    // The thread shows why it stopped: one `restart.failed` entry with no
+    // turn. The lane writes it, not `commit`, which calls `fail` on an
+    // error. When the store is the fault, this write fails too, and the
+    // stop stays with no entry.
+    try {
+      const last = store
+        .log(thread)
+        ?.entries.findLast((entry) => entry.event.type !== "thread.update")
+      if (last === undefined || last.event.type === "restart.failed") return
+      let lane = store.lane(thread)
+      if (lane.staged > 0) {
+        lane.abort()
+        lane = store.lane(thread)
+      }
+      const entry = lane.append(undefined, { type: "restart.failed" })
+      lane.commit()
+      observe(facts, entry, thread)
+      emit({ type: "entry", entry })
+      options.onChange?.()
+    } catch {
+      // The entry is lost, and the error of the check still throws.
     }
   }
 
