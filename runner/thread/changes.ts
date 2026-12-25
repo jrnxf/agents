@@ -10,7 +10,8 @@
 // (at most once in 500ms), at each turn end, at a change in the work tree,
 // `HEAD`, the index or a ref that matters (a file watcher, about 200ms
 // after the last change), when another watch of the process closes its
-// watchers, and 5s after a read ends as a safety net. With no reader open,
+// watchers, and after a read ends as a safety net: 5s, twice as long after
+// each safety read that finds no change, up to 60s. With no reader open,
 // no watcher or timer runs, and the list is cleared. A folder in no repo
 // gets one watcher of the folder itself, without recursion: a `git init` in
 // it starts the watchers of the new repo and a read, with no reopen.
@@ -143,7 +144,8 @@ export function newChangesMemo(): ChangesMemo {
  * no trace2 file. A call that reads files of the work tree takes
  * `noFilters` too, as `config`. A call that prints paths takes `bytes`:
  * its output is then one char for each byte (latin1), so a name that is not
- * UTF-8 keeps its bytes.
+ * UTF-8 keeps its bytes. The hooks to turn off come from `hookList`, once
+ * for each `signal` and repository.
  */
 async function git(
   cwd: string,
@@ -168,15 +170,58 @@ async function git(
     ...NO_TRACE,
     ...config,
   }
-  // The output goes to `names` as it comes, so the runner never holds it.
-  const names = hookNames()
-  const listed = await gitOnce(cwd, HOOK_LIST, signal, undefined, env, names)
-  // 1: no hook key.
-  if (listed.code !== 0 && listed.code !== 1) {
-    throw new Error(`git config ended with code ${listed.code}.`)
-  }
-  const off = hooksOff(names.end(), env)
+  const off = hooksOff(await hookList(cwd, signal, env), env)
   return gitOnce(cwd, args, signal, input, { ...env, ...off }, undefined, bytes)
+}
+
+/**
+ * The hook lists of each `signal`: one read, one owner commit check or one
+ * ignore check. Each key is a repository, as `git()` names it.
+ */
+const hookLists = new WeakMap<
+  AbortSignal,
+  Map<string, Promise<ReadonlySet<string>>>
+>()
+
+/**
+ * The hook names of `HOOK_LIST` in `cwd`, listed once for each `signal`
+ * and repository, not once for each call: the list was 7 of the 14 git
+ * spawns of a read, and each spawn costs the runner about 12-16ms of CPU.
+ * The filter and pathspec keys of `env` name no hook, so they share the
+ * list.
+ *
+ * The limit: an agent that adds a hook of the config during a read can run
+ * it in a later call of that read, within its time limit, where it had
+ * about 2ms before (see `hooksOff` in git.ts). No call of a read writes the
+ * index or a ref (git 2.54), so no call of a read fires a hook event.
+ */
+function hookList(
+  cwd: string,
+  signal: AbortSignal,
+  env: Record<string, string | undefined>,
+): Promise<ReadonlySet<string>> {
+  let lists = hookLists.get(signal)
+  if (lists === undefined) {
+    lists = new Map()
+    hookLists.set(signal, lists)
+  }
+  const key = [cwd, env.GIT_DIR ?? "", env.GIT_WORK_TREE ?? ""].join("\0")
+  let listed = lists.get(key)
+  if (listed === undefined) {
+    // The output goes to `names` as it comes, so the runner never holds it.
+    const names = hookNames()
+    listed = gitOnce(cwd, HOOK_LIST, signal, undefined, env, names).then(
+      (run) => {
+        // 1: no hook key.
+        if (run.code !== 0 && run.code !== 1) {
+          throw new Error(`git config ended with code ${run.code}.`)
+        }
+        return names.end()
+      },
+    )
+    lists.set(key, listed)
+  }
+  return listed
 }
 
 /**
@@ -1363,7 +1408,12 @@ export type ChangesTiming = {
   maxWaitMs: number
   /** The safety read while a reader is open. */
   safetyMs: number
-  /** The longest safety wait: each read that times out doubles the wait. */
+  /**
+   * The longest safety wait. Each read that times out doubles the wait, and
+   * so does each safety read that finds no change. A change, or a read that
+   * a watcher, a tool result, a turn end or a reader asked for, sets it back
+   * to `safetyMs`.
+   */
   safetyMaxMs: number
   /** The shortest time between two reads after tool results. */
   toolMs: number
@@ -1476,6 +1526,8 @@ export function makeChangesWatch(options: {
   let watchers: FSWatcher[] = []
   let safety: ReturnType<typeof setTimeout> | null = null
   let safetyMs = timing.safetyMs
+  /** A read was asked for, by other than the safety timer, since one began. */
+  let stirred = false
   let toolTimer: ReturnType<typeof setTimeout> | null = null
   let lastToolRead = Number.NEGATIVE_INFINITY
   // The paths that changed since the last read, for the ignore check.
@@ -1499,6 +1551,8 @@ export function makeChangesWatch(options: {
     const folder = options.folder()
     if (folder === undefined) return
     const own = generation
+    const asked = stirred
+    stirred = false
     let next: PlaceChanges | null
     try {
       next = await read(folder, memo)
@@ -1511,20 +1565,29 @@ export function makeChangesWatch(options: {
       return
     }
     if (!active() || own !== generation) return
-    safetyMs = timing.safetyMs
+    const text = JSON.stringify(next)
+    const same = landed && text === shown
+    // The watchers see each change but a lost event, so a quiet tree needs
+    // the safety read less and less often. A lost event then shows within
+    // `safetyMaxMs`, and within `safetyMs` once anything else stirs.
+    safetyMs =
+      same && !asked
+        ? Math.min(safetyMs * 2, timing.safetyMaxMs)
+        : timing.safetyMs
     // A repo where the look found none (a `git init` in a folder above, or
     // one that the folder watcher missed): start its watchers.
     if (next !== null && !repoWatched) lookForRepo()
-    const text = JSON.stringify(next)
-    if (landed && text === shown) return
+    if (same) return
     landed = true
     current = next
     shown = text
     options.changed()
   }
 
-  function request() {
+  /** Asks for a read. `fromTimer`: the safety timer asks. */
+  function request(fromTimer = false) {
     if (!active()) return
+    if (!fromTimer) stirred = true
     if (reading !== null) {
       again = true
       return
@@ -1546,7 +1609,7 @@ export function makeChangesWatch(options: {
         // a repo is found, a read that failed still gets the safety read.
         (!landed || current !== null || repoWatched)
       ) {
-        safety = setTimeout(request, safetyMs)
+        safety = setTimeout(() => request(true), safetyMs)
         safety.unref()
       }
     })
