@@ -2816,6 +2816,20 @@ describe("a git folder that another thread can write", () => {
         },
         remote,
       ],
+      [
+        "a remote whose commondir is a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "r.git"))
+          mkdirSync(join(elsewhere, "common"))
+          writeFileSync(join(writable, "cd"), `${join(elsewhere, "common")}\n`)
+          symlinkSync(
+            join(writable, "cd"),
+            join(elsewhere, "r.git", "commondir"),
+          )
+          git(folder, "config", remote, join(elsewhere, "r.git"))
+        },
+        remote,
+      ],
     ]
     const results = cases.map(([label, plant]) => {
       const writable = tempFolder("runner-trust-writable-")
@@ -2861,7 +2875,8 @@ describe("a git folder that another thread can write", () => {
   })
 
   // Bug: a `.git` file or a `commondir` of a remote that the rule could not
-  // read added nothing, but git follows it.
+  // read added nothing, but git follows it. Bug: the read of a FIFO there
+  // waited for a writer, and so the runner, forever.
   test("a pointer file of a remote that the rule cannot read is not trusted", () => {
     const elsewhere = tempFolder("runner-trust-elsewhere-")
     mkdirSync(join(elsewhere, "big"))
@@ -2873,31 +2888,72 @@ describe("a git folder that another thread can write", () => {
       Buffer.from([255]),
     ])
     writeFileSync(join(elsewhere, "latin.git", "commondir"), latin)
-    // A read error, which no file gives whatever the user is.
+    // A device that reads as empty text: it is not a regular file either.
+    mkdirSync(join(elsewhere, "null.git"))
+    symlinkSync("/dev/null", join(elsewhere, "null.git", "commondir"))
+    // An open error and a read error, which no file gives whatever the user
+    // is.
     mkdirSync(join(elsewhere, "shut.git"))
     const shut = join(elsewhere, "shut.git", "commondir")
     writeFileSync(shut, "../c\n")
-    const read = fs.readFileSync
-    const reads = spyOn(fs, "readFileSync").mockImplementation(((
-      ...args: Parameters<typeof read>
+    mkdirSync(join(elsewhere, "broken.git"))
+    const broken = join(elsewhere, "broken.git", "commondir")
+    writeFileSync(broken, "../c\n")
+    let brokenFd: number | null = null
+    const open = fs.openSync
+    const opens = spyOn(fs, "openSync").mockImplementation(((
+      ...args: Parameters<typeof open>
     ) => {
       if (args[0] === shut) throw new Error("EACCES")
+      const fd = open(...args)
+      if (args[0] === broken) brokenFd = fd
+      return fd
+    }) as typeof open)
+    const read = fs.readSync
+    const reads = spyOn(fs, "readSync").mockImplementation(((
+      ...args: Parameters<typeof read>
+    ) => {
+      if (args[0] === brokenFd) throw new Error("EIO")
       return read(...args)
     }) as typeof read)
+    const names = ["big", "latin.git", "null.git", "shut.git", "broken.git"]
+    let kinds: [string, string, number][] = []
+    try {
+      kinds = names.map((name) => {
+        const folder = repository(tempFolder("runner-trust-repo-"))
+        git(folder, "config", "remote.origin.url", join(elsewhere, name))
+        const { store, repositories } = marked(folder)
+        addThread(store, folder)
+        // The count of open files shows that each way closes the file.
+        const before = fs.readdirSync("/dev/fd").length
+        const kind = repositories.trusted(folder).kind
+        return [name, kind, fs.readdirSync("/dev/fd").length - before]
+      })
+    } finally {
+      opens.mockRestore()
+      reads.mockRestore()
+    }
     // One expect for all cases, so that a failure shows each case that fails.
-    const kinds = ["big", "latin.git", "shut.git"].map((name) => {
-      const folder = repository(tempFolder("runner-trust-repo-"))
-      git(folder, "config", "remote.origin.url", join(elsewhere, name))
-      const { store, repositories } = marked(folder)
-      addThread(store, folder)
-      return [name, repositories.trusted(folder).kind]
+    expect(kinds).toEqual(names.map((name) => [name, "untrusted", 0]))
+    // A FIFO with no writer: an open or a read that waits for a writer
+    // never returns. The check runs in a child process, so that a wait
+    // fails the test in 3s and does not stop the test file.
+    mkdirSync(join(elsewhere, "fifo.git"))
+    const fifo = join(elsewhere, "fifo.git", "commondir")
+    expect(spawnSync("mkfifo", [fifo]).status).toBe(0)
+    const plain = repository(tempFolder("runner-trust-repo-"))
+    const piped = repository(tempFolder("runner-trust-repo-"))
+    git(piped, "config", "remote.origin.url", join(elsewhere, "fifo.git"))
+    const own = (folder: string) =>
+      `ownPath(${JSON.stringify(folder)}, ${JSON.stringify(folder)}).own`
+    const rule = JSON.stringify(join(import.meta.dir, "path.ts"))
+    const script = `import { ownPath } from ${rule}
+console.log(${own(plain)}, ${own(piped)})`
+    const child = spawnSync(process.execPath, ["-e", script], {
+      timeout: 3000,
     })
-    reads.mockRestore()
-    expect(kinds).toEqual([
-      ["big", "untrusted"],
-      ["latin.git", "untrusted"],
-      ["shut.git", "untrusted"],
-    ])
+    // The plain repository shows that the child can trust a repository.
+    expect([child.status, child.stdout.toString()]).toEqual([0, "true false\n"])
   })
 
   // Bug guard: the refusal names an old remote file outside the work tree

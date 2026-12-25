@@ -1,10 +1,14 @@
 // The path rule of the trust mark (runner spec 5.11). The store's first-start
 // step and the repository list share it.
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
+  openSync,
   opendirSync,
+  readSync,
   readdirSync,
-  readFileSync,
   readlinkSync,
   realpathSync,
   statSync,
@@ -485,23 +489,45 @@ const POINTER_LIMIT = 4096
  * The path that the pointer file `file` names after `prefix`, with no line
  * end and up to a NUL, as git reads it. It is null when the text does not
  * start with `prefix` or names no path: git stops there. It is false when
- * the rule cannot read the file (not a file, more than `POINTER_LIMIT`
- * bytes, a read error, text that is not UTF-8): git can still follow it.
+ * the rule cannot read the file (`readPointer`, or text that is not valid
+ * UTF-8 or holds U+FFFD): git can still follow it.
  */
 function pointerText(file: Seen, prefix: string): string | null | false {
-  if (!file.stat.isFile() || file.stat.size > POINTER_LIMIT) return false
-  let text: string
-  try {
-    text = readFileSync(file.path, "utf8")
-  } catch {
-    return false
-  }
+  const text = readPointer(file.path)
+  if (text === false) return false
   if (text.includes("\uFFFD")) return false
   if (!text.startsWith(prefix)) return null
   // Git drops each CR and LF at the end, then reads a C string.
   const line = text.slice(prefix.length).replace(/[\r\n]+$/, "")
   const named = line.split("\0")[0] ?? ""
   return named === "" ? null : named
+}
+
+/**
+ * The text of the file at `path`, or false when it is not a file of
+ * `POINTER_LIMIT` bytes or less, or the rule cannot read it. It opens the
+ * file with O_NONBLOCK and checks the open file, not a stat from before:
+ * an agent can swap a FIFO or a larger file there, and the read of a FIFO
+ * with no writer blocks the runner.
+ */
+function readPointer(path: string): string | false {
+  let fd: number
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  } catch {
+    return false
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return false
+    const buffer = Buffer.alloc(POINTER_LIMIT + 1)
+    const size = readSync(fd, buffer, 0, buffer.length, 0)
+    if (size > POINTER_LIMIT) return false
+    return buffer.toString("utf8", 0, size)
+  } catch {
+    return false
+  } finally {
+    closeSync(fd)
+  }
 }
 
 /**
@@ -710,7 +736,10 @@ function repositoryWays(path: string): string[] | null {
       gitDir = isAbsolute(named) ? named : `${dirname(way)}${sep}${named}`
       ways.push(gitDir)
     } else if (!found.stat.isDirectory()) continue
-    const pointer = statOf(`${gitDir}${sep}commondir`)
+    // The `commondir` file counts as a way: a link there leads git on.
+    const commondir = `${gitDir}${sep}commondir`
+    ways.push(commondir)
+    const pointer = statOf(commondir)
     const common = pointer === null ? null : pointerText(pointer, "")
     if (common === false) return null
     if (common !== null) {
@@ -816,8 +845,9 @@ function legacyRemotes(
         const stat = statSync(file)
         // Git reads nothing from a folder.
         if (!stat.isFile()) continue
-        if (stat.size > POINTER_LIMIT) return null
-        text = readFileSync(file, "utf8")
+        const read = readPointer(file)
+        if (read === false) return null
+        text = read
       } catch {
         // A link to no file (ENOENT) fails closed too.
         return null
