@@ -16,6 +16,7 @@ import {
   sql,
   sum,
   type SQL,
+  type SQLWrapper,
 } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 
@@ -318,10 +319,23 @@ function needKindOf(newest: Newest): SQL<ThreadNeedKind | null> {
  * chain (`sectionJoins`).
  */
 export function sectionOf(newest: Newest): SQL<ThreadSection> {
+  return sectionFrom(newest.state, threads.snoozedUntil, needKindOf(newest))
+}
+
+/**
+ * The rule of `sectionOf`, from the state of the newest run, the end of the
+ * snooze and the need. The sidebar passes the columns of a subquery that
+ * computed the need once.
+ */
+function sectionFrom(
+  state: SQLWrapper,
+  snoozedUntil: SQLWrapper,
+  need: SQLWrapper,
+): SQL<ThreadSection> {
   return sql<ThreadSection>`(CASE
-    WHEN ${newest.state} IN ('running', 'queued') THEN 'working'
-    WHEN ${threads.snoozedUntil} > now() THEN 'snoozed'
-    WHEN ${needKindOf(newest)} IS NOT NULL THEN 'needs-you'
+    WHEN ${state} IN ('running', 'queued') THEN 'working'
+    WHEN ${snoozedUntil} > now() THEN 'snoozed'
+    WHEN ${need} IS NOT NULL THEN 'needs-you'
     ELSE 'settled'
   END)`
 }
@@ -1118,17 +1132,18 @@ export async function sidebarThreads(
   filters?: ThreadFilters,
 ): Promise<SidebarThreads> {
   const newest = newestOf(db.orm)
-  const section = sectionOf(newest)
-  const ms = sql`${stampOf(newest)}`
-  const sectioned = db.orm
+  // The need of each thread, computed once. The section reads the need, and
+  // without the OFFSET Postgres would merge this subquery into the one below
+  // and compute the need again for the section (two runs of the refused host
+  // check for each thread). Drizzle drops an offset of the number 0.
+  const needed = db.orm
     .with(newest)
     .select({
       chain: sql<string>`${newest.chain}`.as("chain"),
       newest: sql<string>`${newest.id}`.as("newest"),
+      state: sql<string>`${newest.state}`.as("state"),
       title: sql<string>`${threadTitleOf(root)}`.as("title"),
-      group: sql<string>`'all'`.as("group"),
       need: sql<ThreadNeedKind | null>`${needKindOf(newest)}`.as("need"),
-      section: sql<ThreadSection>`${section}`.as("section"),
       snoozedUntil: sql<Date | string | null>`${threads.snoozedUntil}`.as(
         "snoozed_until",
       ),
@@ -1137,18 +1152,38 @@ export async function sidebarThreads(
       ),
       agentId: sql<string>`${root.agentId}`.as("agent_id"),
       trigger: sql<string>`${root.triggerKind}`.as("trigger"),
-      ms: sql<string>`(extract(epoch FROM ${ms}) * 1000)::bigint`.as("ms"),
-      place:
-        sql<number>`row_number() OVER (PARTITION BY ${section} ORDER BY ${ms} DESC, ${newest.chain} DESC)`.as(
-          "place",
-        ),
-      total: sql<number>`count(*) OVER (PARTITION BY ${section})`.as("total"),
+      stamp: sql<Date | string>`${stampOf(newest)}`.as("stamp"),
     })
     .from(newest)
     .innerJoin(root, eq(root.id, newest.chain))
     .leftJoin(threadViews, eq(threadViews.chain, newest.chain))
     .leftJoin(threads, eq(threads.chain, newest.chain))
     .where(filtersWhere(newest, filters))
+    .offset(sql`0` as unknown as number)
+    .as("needed")
+  const section = sectionFrom(needed.state, needed.snoozedUntil, needed.need)
+  const sectioned = db.orm
+    .select({
+      chain: needed.chain,
+      newest: needed.newest,
+      title: needed.title,
+      group: sql<string>`'all'`.as("group"),
+      need: needed.need,
+      section: section.as("section"),
+      snoozedUntil: needed.snoozedUntil,
+      newestEndedAt: needed.newestEndedAt,
+      agentId: needed.agentId,
+      trigger: needed.trigger,
+      ms: sql<string>`(extract(epoch FROM ${needed.stamp}) * 1000)::bigint`.as(
+        "ms",
+      ),
+      place:
+        sql<number>`row_number() OVER (PARTITION BY ${section} ORDER BY ${needed.stamp} DESC, ${needed.chain} DESC)`.as(
+          "place",
+        ),
+      total: sql<number>`count(*) OVER (PARTITION BY ${section})`.as("total"),
+    })
+    .from(needed)
     .as("sectioned")
   const capped = threadSections.map((name) => {
     const limit = sidebarLimits[name]
