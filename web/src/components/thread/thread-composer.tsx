@@ -27,7 +27,6 @@ import {
   retryOutgoing,
   sendCommand,
   sendHowOf,
-  threadStartOf,
   uniqueNotes,
   type Delivery,
   type Outgoing,
@@ -149,16 +148,12 @@ export function ThreadComposer({
   client: ProtocolClient
   threadId: string
 }) {
-  const { log, turns, toEnd } = useThreadView()
+  const { log, turns, toEnd, provider } = useThreadView()
   const state = log.state
   const controls = composerControls(state)
   const turn = cancelTurnOf(turns)
   // A plan limit of the provider of the thread that is close or reached
   // (more drivers spec 5.8), as one line under the field.
-  const provider = React.useMemo(
-    () => threadStartOf(log.entries)?.provider ?? null,
-    [log.entries],
-  )
   const limits = usePlanLimits()
   const now = useMinute()
   const limit =
