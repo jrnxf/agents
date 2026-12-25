@@ -140,14 +140,17 @@ export function newChangesMemo(): ChangesMemo {
  * file system monitor or lazy fetch of the config of the place runs,
  * `hooksOff`, so no hook of the config runs, and `NO_TRACE`, so git writes
  * no trace2 file. A call that reads files of the work tree takes
- * `noFilters` too, as `config`.
+ * `noFilters` too, as `config`. A call that prints paths takes `bytes`:
+ * its output is then one char for each byte (latin1), so a name that is not
+ * UTF-8 keeps its bytes.
  */
 async function git(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
-  input?: string | ReadableStream<Uint8Array>,
+  input?: string | Uint8Array | ReadableStream<Uint8Array>,
   config: Record<string, string> = {},
+  { bytes = false }: { bytes?: boolean } = {},
 ): Promise<{ code: number; out: string; err: string }> {
   const env = {
     ...process.env,
@@ -172,27 +175,30 @@ async function git(
     throw new Error(`git config ended with code ${listed.code}.`)
   }
   const off = hooksOff(names.end(), env)
-  return gitOnce(cwd, args, signal, input, { ...env, ...off })
+  return gitOnce(cwd, args, signal, input, { ...env, ...off }, undefined, bytes)
 }
 
 /**
  * One git call, with `SAFE_CONFIG` and the environment `env`. With `names`,
- * the stdout goes there and the stderr nowhere.
+ * the stdout goes there and the stderr nowhere. With `bytes`, the stdout is
+ * one char for each byte (latin1).
  */
 async function gitOnce(
   cwd: string,
   args: readonly string[],
   signal: AbortSignal,
-  input: string | ReadableStream<Uint8Array> | undefined,
+  input: string | Uint8Array | ReadableStream<Uint8Array> | undefined,
   env: Record<string, string | undefined>,
   names?: { push: (chunk: Uint8Array) => void },
+  bytes = false,
 ): Promise<{ code: number; out: string; err: string }> {
   if (signal.aborted) throw new ChangesTimeout()
+  const written = typeof input === "string" || input instanceof Uint8Array
   const start = () =>
     Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
       cwd,
       signal,
-      stdin: typeof input === "string" ? "pipe" : (input ?? "ignore"),
+      stdin: written ? "pipe" : (input ?? "ignore"),
       stdout: "pipe",
       stderr: names === undefined ? "pipe" : "ignore",
       env,
@@ -213,13 +219,17 @@ async function gitOnce(
     if (signal.aborted) throw new ChangesTimeout()
     return { code, out: "", err: "" }
   }
-  if (typeof input === "string" && child.stdin !== undefined) {
+  if (written && child.stdin !== undefined) {
     // Git can exit before it reads all of its input. The EPIPE is no crash.
     void Promise.resolve(child.stdin.write(input)).catch(() => {})
     void Promise.resolve(child.stdin.end()).catch(() => {})
   }
   const [out, err, code] = await Promise.all([
-    new Response(child.stdout).text(),
+    bytes
+      ? new Response(child.stdout)
+          .arrayBuffer()
+          .then((data) => Buffer.from(data).toString("latin1"))
+      : new Response(child.stdout).text(),
     new Response(child.stderr).text(),
     child.exited,
   ])
@@ -323,7 +333,9 @@ export async function noFilters(
  * The paths whose git filter is one of `drivers`: a driver that runs a
  * `clean` or `process` command. `git check-attr` reads the attributes and
  * runs no program. A filter that is set with no driver name counts too, so
- * the check fails closed.
+ * the check fails closed. With `bytes`, each path is one char for each byte
+ * (latin1), in and out, as the changes read keeps them. The driver names
+ * stay UTF-8.
  */
 export async function filteredPaths(
   top: string,
@@ -331,21 +343,25 @@ export async function filteredPaths(
   drivers: ReadonlySet<string>,
   signal: AbortSignal,
   pin: Record<string, string> = {},
+  bytes = false,
 ): Promise<string[]> {
   if (drivers.size === 0 || paths.length === 0) return []
+  const list = paths.map((path) => `${path}\0`).join("")
   const run = await git(
     top,
     ["check-attr", "-z", "--stdin", "filter"],
     signal,
-    paths.map((path) => `${path}\0`).join(""),
+    bytes ? Buffer.from(list, "latin1") : list,
     pin,
+    { bytes },
   )
   // Each answer is three fields: the path, `filter` and the value.
   const fields = ok(run, "check-attr").split("\0")
   const found: string[] = []
   for (let at = 0; at + 2 < fields.length; at += 3) {
     const path = fields[at] ?? ""
-    const value = fields[at + 2] ?? ""
+    const field = fields[at + 2] ?? ""
+    const value = bytes ? Buffer.from(field, "latin1").toString("utf8") : field
     if (drivers.has(value) || value === "set") found.push(path)
   }
   return found
@@ -482,6 +498,59 @@ function aheadOf(top: string, since: string | null, signal: AbortSignal) {
   )
 }
 
+/** Throws on bytes that are not UTF-8. */
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+/** The escapes of `quote_c_style` in git (quote.c), by byte. */
+const C_ESCAPES: Record<number, string> = {
+  7: "a",
+  8: "b",
+  9: "t",
+  10: "n",
+  11: "v",
+  12: "f",
+  13: "r",
+  34: '"',
+  92: "\\",
+}
+
+/**
+ * The name of a path on the wire, from its bytes (one char for each byte).
+ * A valid UTF-8 name goes as it is. Any other name, and a valid name that
+ * starts with `"` or holds a byte below 0x20 or 0x7f, goes as git quotes
+ * it with `core.quotePath=true` (`"n\376"`, `"a\tb"`), with the mark
+ * `unreadable`. So a quoted path on the wire always starts with `"`, a
+ * plain one never does, and two names never share a row.
+ */
+function wirePath(raw: string): { path: string; unreadable?: true } {
+  const text = utf8Of(raw)
+  const control = Buffer.from(raw, "latin1").some((b) => b < 0x20 || b === 0x7f)
+  if (text !== null && !text.startsWith('"') && !control) return { path: text }
+  let quoted = '"'
+  for (const byte of Buffer.from(raw, "latin1")) {
+    const escape = C_ESCAPES[byte]
+    if (escape !== undefined) quoted += `\\${escape}`
+    else if (byte < 0x20 || byte >= 0x7f) {
+      quoted += `\\${byte.toString(8).padStart(3, "0")}`
+    } else quoted += String.fromCharCode(byte)
+  }
+  return { path: `${quoted}"`, unreadable: true }
+}
+
+/** The text of a name (one char for each byte), or null when it is not UTF-8. */
+function utf8Of(raw: string): string | null {
+  try {
+    return STRICT_UTF8.decode(Buffer.from(raw, "latin1"))
+  } catch {
+    return null
+  }
+}
+
+/** The file of a path (one char for each byte) in the work tree `top`. */
+function fsPath(top: string, raw: string): Buffer {
+  return Buffer.concat([Buffer.from(`${top}/`), Buffer.from(raw, "latin1")])
+}
+
 /** One record of `git diff --raw --numstat -z`, by path. */
 type DiffFile = Omit<PlaceFile, "uncommitted"> & {
   /** The blob of a deleted file, to tell an untracked copy that is the same. */
@@ -612,7 +681,7 @@ async function dropSameBinaries(
   // As countAll does: plain files only, each within the size limit, and all
   // within the byte budget.
   const infos = await Promise.all(
-    [...paths].map((path) => lstat(join(top, path)).catch(() => null)),
+    [...paths].map((path) => lstat(fsPath(top, path)).catch(() => null)),
   )
   if (signal.aborted) throw new ChangesTimeout()
   const list: string[] = []
@@ -633,6 +702,7 @@ async function dropSameBinaries(
       signal,
       undefined,
       PATHSPEC_DEFAULT,
+      { bytes: true },
     )
   } catch (error) {
     if (error instanceof ChangesTimeout) throw error
@@ -643,7 +713,7 @@ async function dropSameBinaries(
   const found = await Promise.all(
     attributes.map(async (path) => {
       // Git reads the index copy when it cannot open the file or folder.
-      const full = join(top, path)
+      const full = fsPath(top, path)
       const info = await lstat(full).catch(() => null)
       if (info === null || !(info.isFile() || info.isDirectory())) return info
       const readable = await access(full, constants.R_OK).then(
@@ -670,7 +740,7 @@ async function dropSameBinaries(
         top,
         ["hash-object", ...flags, "--stdin-paths"],
         signal,
-        `${paths.join("\n")}\n`,
+        Buffer.from(`${paths.join("\n")}\n`, "latin1"),
         config,
       )
     } catch (error) {
@@ -710,7 +780,7 @@ async function dropSameBinaries(
  * binary, as git checks. `Buffer.indexOf` finds each `\n` in native code,
  * so an 8MB file takes about a millisecond and never blocks the runner.
  */
-async function countFile(path: string, size: number): Promise<Count> {
+async function countFile(path: string | Buffer, size: number): Promise<Count> {
   const handle = await open(path, "r")
   try {
     const bytes = Buffer.allocUnsafe(size)
@@ -744,6 +814,9 @@ async function countAgainstBlob(
   signal: AbortSignal,
   config: Record<string, string>,
 ): Promise<Count> {
+  // Bun cannot pass bytes that are not UTF-8 in an argument of a spawn.
+  const name = utf8Of(path)
+  if (name === null) return { uncounted: true }
   const size = ok(
     await git(top, ["cat-file", "-s", before], signal),
     "cat-file",
@@ -772,7 +845,7 @@ async function countAgainstBlob(
         "--numstat",
         "--",
         "-",
-        `./${path}`,
+        `./${name}`,
       ],
       signal,
       blob.stdout,
@@ -811,7 +884,7 @@ async function countAll(
   async function worker() {
     for (const [key, { path, before }] of queue) {
       if (signal.aborted) throw new ChangesTimeout()
-      const full = join(top, path)
+      const full = fsPath(top, path)
       const info = await lstat(full).catch(() => null)
       // A link is one line: the path that it points to.
       if (info?.isSymbolicLink() === true && before === undefined) {
@@ -873,9 +946,10 @@ type Row = DiffFile & {
 }
 
 /**
- * The rows of one view: the diff, and the untracked files. A path is one
- * row. An untracked file that the diff deletes was removed from the index
- * (`git rm --cached`): compare the work tree with the blob of each view.
+ * The rows of one view: the diff, and the untracked files. Each name is one
+ * row, by its bytes (one char for each byte): two names never share a row.
+ * An untracked file that the diff deletes was removed from the index (`git
+ * rm --cached`): compare the work tree with the blob of each view.
  */
 function rowsOf(diff: Map<string, DiffFile>, untracked: readonly string[]) {
   const rows = new Map<string, Row>(diff)
@@ -898,7 +972,8 @@ function countKey(row: Row): string {
 
 /** A row with its counts: the marks and fields of the wire only. */
 function finish(row: Row, counts: Map<string, Count>): PlaceFile {
-  const { before: _before, binaryFrom: _binaryFrom, fresh, ...file } = row
+  const { before: _before, binaryFrom: _binaryFrom, fresh, ...rest } = row
+  const file = { ...rest, ...wirePath(row.path) }
   if (fresh !== true) return file
   const count = counts.get(countKey(row))
   if (count === undefined) return file
@@ -935,7 +1010,13 @@ const DIFF_ARGS = [
  * no file, names the files that git had to read, and each one that the
  * runner cannot open is left out of a second `--numstat` diff. Each such
  * file keeps its row, with no counts (`uncounted`). When no file is
- * unreadable, or the second diff fails too, it throws.
+ * unreadable, or the second diff fails too, it throws. A name of the
+ * `--raw` diff that a glob can match, and that the second diff lacks, goes
+ * to a third `--numstat` diff when it is valid UTF-8. A name that is not
+ * keeps a row with no counts, and with its `new` or `deleted` mark.
+ * Past 1000 valid names, or past the room that an exec gives, each one
+ * keeps a row with no counts as well: there, a file whose only change is
+ * its time keeps its row, while under the cap it drops.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
  * 644) stays, with no counts and no `deleted` mark: git lists it as
@@ -955,23 +1036,95 @@ async function readDiff(
   head?: string,
 ): Promise<Map<string, DiffFile>> {
   const run = (more: readonly string[]) =>
-    git(top, [...DIFF_ARGS, ...more], signal, undefined, config)
+    git(top, [...DIFF_ARGS, ...more], signal, undefined, config, {
+      bytes: true,
+    })
   const counted = await run(["--numstat", rev])
   let files: Map<string, DiffFile>
   if (counted.code === 0) files = parseDiff(counted.out)
   else {
-    const blocked = await unreadable(top, ok(await run([rev]), "diff"))
+    const raw = ok(await run([rev]), "diff")
+    const blocked = await unreadable(top, raw)
     if (signal.aborted) throw new ChangesTimeout()
     if (blocked.length === 0) {
       throw new Error(`git diff ended with code ${counted.code}.`)
     }
+    // Bun cannot pass a name that is not UTF-8 in an argument. Its glob
+    // takes `?` for each byte that is not ASCII, so it can match more names.
+    const globbed = blocked
+      .map((file) => file.path)
+      .filter((path) => utf8Of(path) === null)
     const rest = await run([
       "--numstat",
       rev,
       "--",
-      ...blocked.map((file) => `:(exclude,literal,top)${file.path}`),
+      ...blocked.map((file) => {
+        const name = utf8Of(file.path)
+        if (name !== null) return `:(exclude,literal,top)${name}`
+        const glob = file.path.replaceAll(/[\x80-\xff]|([*?[\\])/g, (c, g) =>
+          g === undefined ? "?" : `\\${c}`,
+        )
+        return `:(exclude,glob,top)${glob}`
+      }),
     ])
     files = parseDiff(ok(rest, "diff"))
+    // Each name of the raw diff that a glob can match, and that the second
+    // diff lacks, keeps its row: a glob drops counts, never a row.
+    const near = (path: string) =>
+      globbed.some(
+        (glob) =>
+          (path.length === glob.length || path[glob.length] === "/") &&
+          [...glob].every(
+            (c, i) => c === path[i] || (c >= "\x80" && path[i] !== "/"),
+          ),
+      )
+    const skipped = new Set(blocked.map((file) => file.path))
+    const texts: string[] = []
+    const waiting: DiffFile[] = []
+    const parts = raw.split("\0")
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const path = parts[i + 1] ?? ""
+      if (path === "" || files.has(path) || skipped.has(path)) continue
+      if (!near(path)) continue
+      const status = (parts[i] ?? "").split(" ").at(-1)
+      const row: DiffFile = {
+        path,
+        added: 0,
+        removed: 0,
+        uncounted: true,
+        ...(status === "A" ? { new: true as const } : {}),
+        ...(status === "D" ? { deleted: true as const } : {}),
+      }
+      const text = utf8Of(path)
+      // Bun cannot pass this name to git: no counts, but its marks.
+      if (text === null) files.set(path, row)
+      else {
+        texts.push(`:(literal,top)${text}`)
+        waiting.push(row)
+      }
+    }
+    // A valid name gets its counts and marks, and a file whose only change
+    // is its time drops, as in the first diff. Git tries each name against
+    // each pathspec, so the time grows with the square of the names. Past
+    // `cap` names, or past the room that an exec gives, each one keeps its
+    // row with no counts.
+    const cap = 1000
+    let third: Awaited<ReturnType<typeof run>> | null = null
+    if (texts.length > 0 && texts.length <= cap) {
+      try {
+        third = await run(["--numstat", rev, "--", ...texts])
+      } catch (error) {
+        const cause = error instanceof Error ? error.cause : undefined
+        const code = cause instanceof Error && "code" in cause && cause.code
+        if (code !== "E2BIG") throw error
+      }
+    }
+    if (third === null) for (const row of waiting) files.set(row.path, row)
+    else {
+      for (const [path, file] of parseDiff(ok(third, "diff"))) {
+        files.set(path, file)
+      }
+    }
     for (const file of blocked) files.set(file.path, file)
   }
   await uncountUnsearchable(top, files)
@@ -1013,7 +1166,7 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
   }
   const open = await Promise.all(
     read.map(async (file) => {
-      const path = join(top, file.path)
+      const path = fsPath(top, file.path)
       try {
         const stat = await lstat(path)
         if (stat.isSymbolicLink()) return true
@@ -1040,7 +1193,7 @@ async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
   const blocked = (folder: string) => {
     let known = folders.get(folder)
     if (known === undefined) {
-      known = access(join(top, folder), constants.X_OK).then(
+      known = access(fsPath(top, folder), constants.X_OK).then(
         () => false,
         (error: unknown) =>
           error instanceof Error && "code" in error && error.code === "EACCES",
@@ -1114,7 +1267,14 @@ export async function readChanges(
     diff(from),
     // The branch view adds the committed paths: a push sends them.
     mergeBase === null ? null : diff(mergeBase, from),
-    git(top, ["ls-files", "--others", "--exclude-standard", "-z"], signal),
+    git(
+      top,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      signal,
+      undefined,
+      {},
+      { bytes: true },
+    ),
     own
       ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
       : null,
@@ -1159,6 +1319,8 @@ export async function readChanges(
       views.uncommitted.files.slice(0, PLACE_FILES_CAP).map((row) => row.path),
       drivers,
       signal,
+      {},
+      true,
     ),
   ])
   if (signal.aborted) throw new ChangesTimeout()
@@ -1174,7 +1336,9 @@ export async function readChanges(
     ...(current === null
       ? {}
       : { current: current.replace(/^refs\/heads\//, "") }),
-    ...(filtered.length === 0 ? {} : { filtered }),
+    ...(filtered.length === 0
+      ? {}
+      : { filtered: filtered.map((path) => wirePath(path).path) }),
     ...(own && ahead !== null
       ? { head: from, ahead: Number(ok(ahead, "rev-list").trim()) }
       : {}),

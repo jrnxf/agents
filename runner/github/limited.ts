@@ -43,10 +43,10 @@ export type LimitedOptions = {
   /** The stderr of the program, when `output` is "pipe". */
   stderr?: "pipe" | "ignore"
   /**
-   * Text for the stdin of the program, as a body that is too long for the
-   * command line. With none, stdin is closed.
+   * Text or bytes for the stdin of the program, as a body that is too long
+   * for the command line. With none, stdin is closed.
    */
-  input?: string
+  input?: string | Uint8Array
   /**
    * Keep only the last bytes of stdout and of stderr, at most this many.
    * With none, the whole output.
@@ -121,7 +121,9 @@ export async function runLimited(
     stdin:
       options.input === undefined
         ? "ignore"
-        : new TextEncoder().encode(options.input),
+        : typeof options.input === "string"
+          ? new TextEncoder().encode(options.input)
+          : options.input,
     stdout: pipe ? "pipe" : "ignore",
     stderr: errPipe ? "pipe" : "ignore",
     env: options.env,

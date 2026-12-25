@@ -1,0 +1,38 @@
+# An empty strip of about 10px under the last line of a file diff card
+
+Status: open. Found in the repro of PR 835 (a deleted profile waits for approval). Not compared with main.
+
+Spec: [the run profile](../spec.md).
+
+## What happens
+
+The file diff cards have an empty strip of about 10px under the last line.
+
+The source report does not name the page or the card. The repro ran on the repository profile page. That page draws each file of the profile as a card: `ProfileFile` (`web/src/routes/repository-profile.tsx:47-82`), a `CodeBlock` with `CodeBlockContent lineNumbers`, and a `DiffLineRow` for each line when the file has a diff. It is unknown whether the strip shows on other cards that use `CodeBlock` or `DiffLineRow`.
+
+## What to do
+
+1. Reproduce it on main, on the repository profile page, with a profile file that has a diff and one that has none.
+2. Find the element that adds the strip (padding, margin, or a scroll bar gutter), and remove it.
+3. Check each other card that uses the same parts, and say in the pull request which ones you checked.
+
+## Acceptance check
+
+- The bottom of the last line and the bottom edge of the card have the same gap as the top of the first line and the header, measured in the DOM at desktop and phone widths.
+- One screenshot before and one after.
+
+## Tests
+
+No test. A visual gap of 10px does not meet the bar for a browser test.
+
+## Dependencies
+
+None.
+
+<!--
+Sources of each fact:
+- The strip of about 10px under the last line of the file diff cards: seen by the PR 835 writer in the repro, on PR head 7435efc1. The writer did not compare it with main. The report does not name the page or the card: unknown.
+- The repro ran on the repository profile page: the PR 835 writer's repro steps 3 and 5.
+- ProfileFile, CodeBlock, CodeBlockContent lineNumbers, DiffLineRow: read, web/src/routes/repository-profile.tsx:47-82 on origin/main 16bfeec55.
+- Whether other cards show the strip: unknown.
+-->
