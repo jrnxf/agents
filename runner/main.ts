@@ -67,6 +67,7 @@ import {
   processStart,
   removeRunFile,
   writeRunFile,
+  writeServed,
 } from "./remote/start"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
@@ -377,6 +378,7 @@ async function main() {
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
+  const version = typeof RUNNER_VERSION === "string" ? RUNNER_VERSION : null
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Out of the env before any driver starts an agent, which would pass it on.
   const plain = process.env[PLAIN_ENV] === "1"
@@ -448,6 +450,17 @@ async function main() {
   }
   stopOn({ path: server.path, stop }, tools, core, log, folder)
   console.log(`The runner serves ${server.path}.`)
+  // Each runner with a version, a service runner too: each one migrates the
+  // store. `start` of an older version reads it and starts nothing.
+  if (version !== null) {
+    try {
+      writeServed(folder, version)
+    } catch (error) {
+      console.log(
+        `The served version could not be written: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
   if (plain) {
     // Once it serves: `start` waits for this file, then reads the socket.
     // The start time is the one of `ps`, which `stop` checks the pid with.
@@ -457,6 +470,7 @@ async function main() {
         pid: process.pid,
         startedAt,
         build,
+        version,
         binary: process.execPath,
         socket: server.path,
       })

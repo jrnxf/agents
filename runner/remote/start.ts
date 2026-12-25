@@ -79,6 +79,12 @@ export type StartLine =
       build: string | null
       /** The version of the run file, or null with none. */
       version: string | null
+      /**
+       * `Bun.semver.order` of `version` against the version of this command:
+       * -1 when the runner that serves is older. Null when either one is
+       * missing or is not a version.
+       */
+      order: -1 | 0 | 1 | null
     }
   | {
       ok: true
@@ -382,6 +388,7 @@ function upLine(
   run: RunFile | null,
   started: boolean,
   stale: boolean,
+  own: string | null | undefined,
 ): StartLine {
   return {
     ok: true,
@@ -395,6 +402,7 @@ function upLine(
     id,
     build: run?.build ?? null,
     version: run?.version ?? null,
+    order: versionOrder(run?.version, own),
   }
 }
 
@@ -426,12 +434,20 @@ export async function startRunner(options: Options): Promise<StartLine> {
   const stale = state === "other-binary"
   const info = await readInfo(socket)
   if (info !== null)
-    return upLine(socket, info.id, state === "gone" ? null : run, false, stale)
+    return upLine(
+      socket,
+      info.id,
+      state === "gone" ? null : run,
+      false,
+      stale,
+      options.version,
+    )
   if (run !== null && state !== "gone") {
     // A runner of the run file that does not answer yet: it starts. A runner
     // of another version too, so the store never gets a second runner.
     const up = await waitUp(folder, until, () => false)
-    if (up !== null) return upLine(up.socket, up.id, up.run, false, stale)
+    if (up !== null)
+      return upLine(up.socket, up.id, up.run, false, stale, options.version)
     return {
       ok: true,
       action: "start",
@@ -455,7 +471,8 @@ export async function startRunner(options: Options): Promise<StartLine> {
     }
     await pause(POLL_MS)
     const later = await readInfo(socket)
-    if (later !== null) return upLine(socket, later.id, null, false, false)
+    if (later !== null)
+      return upLine(socket, later.id, null, false, false, options.version)
   }
   // A newer runner may have migrated the store. An older runner would fail
   // at each start on it and use up the start limit (runner issue 27).
@@ -468,7 +485,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
       status: "down",
       reason: "newer",
       version: served,
-      error: `A newer runner (${served}) already updated the store on this host, so this app does not start its older runner (${own}). Update the Mac app.`,
+      error: `A newer runner (${served}) already updated the store on this host, so this app does not start its older runner (${own}). Update the app.`,
     }
   }
   let child: ReturnType<typeof Bun.spawn>
@@ -488,7 +505,8 @@ export async function startRunner(options: Options): Promise<StartLine> {
     exit = code
   })
   const up = await waitUp(folder, until, () => exit !== null)
-  if (up !== null) return upLine(up.socket, up.id, up.run, true, false)
+  if (up !== null)
+    return upLine(up.socket, up.id, up.run, true, false, options.version)
   if (exit === 0) {
     // The runner exits 0 before it serves only when it stops the loop.
     return {

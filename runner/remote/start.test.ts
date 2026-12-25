@@ -329,6 +329,51 @@ test("start of a runner older than the served version refuses, and starts nothin
   expect(existsSync(spawned)).toBe(true)
 })
 
+// The app decides from `order` whether to update the runner on the host or
+// to say that it is older itself. A compare of the text gets pre.9 and
+// pre.10 wrong, and a run file of an older runner has no version.
+test("start beside a live runner of another binary gives the version of its run file and the order", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const socket = join(folder, SOCKET_FILE)
+  const server = Bun.serve({
+    unix: socket,
+    fetch: () => Response.json({ id: "r1" }),
+  })
+  cleanups.push(() => void server.stop(true))
+  // The live runner of the run file: a process of another binary.
+  const other = Bun.spawn(["sleep", "60"], {
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  cleanups.push(() => kill(other.pid))
+  const startedAt = await processStart(other.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  const run = {
+    pid: other.pid,
+    startedAt,
+    build: "b",
+    binary: "/bin/sleep",
+    socket,
+  }
+  const options = {
+    folder,
+    command: [],
+    execPath: process.execPath,
+    version: "0.1.0-pre.10",
+  }
+  const lines = []
+  for (const version of ["0.1.0-pre.9", "0.1.0-pre.11", undefined]) {
+    writeRunFile(folder, { ...run, version })
+    lines.push(await startRunner(options))
+  }
+  expect(lines).toMatchObject([
+    { status: "up", stale: true, id: "r1", version: "0.1.0-pre.9", order: -1 },
+    { status: "up", stale: true, version: "0.1.0-pre.11", order: 1 },
+    { status: "up", stale: true, version: null, order: null },
+  ])
+}, 20_000)
+
 test("the served-version file only goes up", () => {
   const folder = mkdtempSync(join(tmpdir(), "rs-"))
   cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
