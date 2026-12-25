@@ -38,7 +38,7 @@ import {
   ThreadViewProvider,
   usePanelOpen,
 } from "./thread-context"
-import { ThreadLogContext } from "./thread-log-context"
+import { ThreadEntriesContext, ThreadLogContext } from "./thread-log-context"
 import { ThreadPanelSkeleton } from "./thread-panel"
 import {
   MoreButton,
@@ -1207,22 +1207,27 @@ function Turns({
 
 /**
  * The contexts of the view, with the file opener of "Open in" (desktop
- * shell issue 17): a Changes row and a link of a message read it.
+ * shell issue 17): a Changes row and a link of a message read it. The
+ * stored entries have a context of their own, so a delta keeps its value.
  */
 function ViewContexts({
   view,
+  entries,
   openPath,
   children,
 }: {
   view: React.ComponentProps<typeof ThreadViewProvider>["value"]
+  entries: React.ContextType<typeof ThreadEntriesContext>
   openPath: React.ContextType<typeof OpenPathContext>
   children: React.ReactNode
 }) {
   return (
     <ThreadViewProvider value={view}>
-      <OpenPathContext value={openPath}>
-        <FileLinkContext value={openPath}>{children}</FileLinkContext>
-      </OpenPathContext>
+      <ThreadEntriesContext value={entries}>
+        <OpenPathContext value={openPath}>
+          <FileLinkContext value={openPath}>{children}</FileLinkContext>
+        </OpenPathContext>
+      </ThreadEntriesContext>
     </ThreadViewProvider>
   )
 }
@@ -1369,7 +1374,7 @@ export function ThreadView({
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
-    <ViewContexts view={context} openPath={openPath}>
+    <ViewContexts view={context} entries={log.entries} openPath={openPath}>
       <ThreadViewContext value={slotState}>
         <ThreadLogContext value={log}>
           <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
