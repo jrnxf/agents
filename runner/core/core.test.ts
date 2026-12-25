@@ -3170,6 +3170,8 @@ test("a stored thread of an unknown provider stops the runner start", async () =
   await runner.ready
   expect(runner.threads()[0]?.state).toBe("failed")
   expect(runner.state(h.thread)?.reason).toContain("fake")
+  // The hub reads the reason from the summary: no turn failed (spec 5.11).
+  expect(runner.threads()[0]?.reason).toContain("fake")
   h.make = null
   const another = { thread: crypto.randomUUID() }
   expect((await runner.command(create(another, "ok"))).state).toBe("accepted")

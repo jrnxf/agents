@@ -101,6 +101,7 @@ export type LineCore = Pick<
   Runner,
   | "id"
   | "command"
+  | "refuseFirst"
   | "state"
   | "follow"
   | "threads"
@@ -795,19 +796,23 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const { thread } = command
     const next = (commands.get(thread) ?? Promise.resolve()).then(async () => {
       try {
-        // The files that the command names come from the hub first (hub
+        // A refusal that needs no file goes first: a command to a thread
+        // that is gone, or a message over the limit, fetches nothing.
+        const first = core.refuseFirst(command)
+        // The files that the command names come from the hub next (hub
         // copy spec 5.10). A file that the hub lacks refuses the command.
-        const files = await commandFiles(line, command)
+        const files = first === null ? await commandFiles(line, command) : null
         // The line closed first: the hub sends the command again.
         if (files === "closed") return
         const receipt =
-          files.kind === "refused"
-            ? {
+          first ??
+          (files === null || files.kind === "ready"
+            ? await core.command(command)
+            : {
                 command: command.id,
                 state: "refused" as const,
                 reason: files.reason,
-              }
-            : await core.command(command)
+              })
         // The receipt goes on the line of now, which may be a newer one.
         if (current?.welcomed === true) {
           send(current, { type: "receipt", thread, receipt })

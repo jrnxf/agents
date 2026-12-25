@@ -452,6 +452,19 @@ test("the push texts of a runner thread", () => {
       null,
     ],
     [
+      // The runner names why the thread cannot run: its provider is gone. No
+      // turn failed, so the phone gets no push.
+      "a provider gone on a recent thread",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        reason: 'This runner does not know the provider "codex".',
+        stateSince: now,
+        lastAt: now - HOUR,
+      }),
+      null,
+    ],
+    [
       "a failed turn, by the facts",
       base(
         [result("error")],

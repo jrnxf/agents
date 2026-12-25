@@ -12,7 +12,7 @@ Wave 5. Spec: [the hub copy and the mailbox](../spec.md), section 5.11, decision
    |---|---|---|
    | `needsYou` is true with an open approval | Title, then "Wants to <tool name>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
    | `needsYou` is true with an open question | Title, then "Asks a question" | "Push to the phone" |
-   | The state became `failed` when no open card is newer than the last result: a failed turn, or a host stop | Title, then "Failed" | "Push to the phone" |
+   | The state became `failed` when no open card is newer than the last result: a failed turn, or a host stop. A provider that is gone sends no push: the summary carries its `reason` | Title, then "Failed" | "Push to the phone" |
    | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends": off, see below |
    | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
