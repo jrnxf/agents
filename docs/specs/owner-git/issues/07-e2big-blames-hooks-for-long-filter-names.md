@@ -6,9 +6,9 @@ Spec: [the owner's git buttons](../spec.md), section 1, point 3: an owner commit
 
 ## What happens
 
-A git call that reads the work tree turns off hooks and filter drivers with `GIT_CONFIG_KEY_<n>` keys in its environment. An exec fails with `E2BIG` when the environment is too large. Both git runners then throw `TOO_MANY_HOOKS` (`runner/thread/changes.ts:204-207` and `runner/github/git.ts:290-293`). Its text tells the owner to remove `hook.*` keys (`runner/github/git.ts:106-107`).
+A git call that reads the work tree turns off hooks and filter drivers with `GIT_CONFIG_KEY_<n>` keys in its environment. An exec fails with `E2BIG` when the environment is too large. Both git runners then throw `TOO_MANY_HOOKS` (`runner/thread/changes.ts:211-214` and `runner/github/git.ts:290-293`). Its text tells the owner to remove `hook.*` keys (`runner/github/git.ts:106-107`).
 
-The hook keys have a cap. `hookNames` stops at 2 MiB of keys (`runner/github/git.ts:95` and `:127`). The filter keys have none. `noFilters` adds four keys for each filter driver name, with no cap on the count or the length of the names (`runner/thread/changes.ts:308-318`). An owner commit adds the same keys (`runner/github/commit.ts:208` and `:232`).
+The hook keys have a cap. `hookNames` stops at 2 MiB of keys (`runner/github/git.ts:95` and `:127`). The filter keys have none. `noFilters` adds four keys for each filter driver name, with no cap on the count or the length of the names (`runner/thread/changes.ts:328-338`). An owner commit adds the same keys (`runner/github/commit.ts:276` and `:301`).
 
 So a git config with many or long filter driver names can make the exec fail. The owner then reads that hooks are the cause, and removes the wrong keys. The hook keys and the filter keys can also pass the limit together, while the hook keys stay under their cap.
 
@@ -35,15 +35,15 @@ One runner test, bug name "an E2BIG from long filter driver names blames hooks".
 
 ## Dependencies
 
-Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`). Open PR 859 changes `noFilters` in the same file. Open PR 850 changes `gitOnce` in the same file and in `runner/github/git.ts`, the two functions with the `E2BIG` catch, and the `filteredPaths` call after the `noFilters` call in `runner/github/commit.ts`. Each one that lands later rebases on the ones before it.
+Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`). PR 859 (merged) added a refusal to `noFilters` in the same file (`:314`). PR 850 (merged) changed only the `input` type of `git` and `gitOnce` in `runner/github/git.ts`, but not their `E2BIG` catch. It also added a third diff in `readDiff` that catches an `E2BIG` and keeps the rows with no counts (`runner/thread/changes.ts:1122-1132`). The one of this issue and thread protocol issue 22 that lands second rebases on the other.
 
 <!--
 Sources of each fact:
-- The E2BIG catch throws TOO_MANY_HOOKS in both git runners: read, runner/thread/changes.ts:204-207 and runner/github/git.ts:290-293 on origin/main 16bfeec55.
+- The E2BIG catch throws TOO_MANY_HOOKS in both git runners: read, runner/thread/changes.ts:211-214 and runner/github/git.ts:290-293 on origin/main 195be5f48.
 - The text of TOO_MANY_HOOKS names hook.* keys: read, runner/github/git.ts:106-107 on origin/main 16bfeec55.
 - The hook keys stop at 2 MiB: read, HOOK_ENV_LIMIT_BYTES at runner/github/git.ts:95 and the count at :127 on origin/main 16bfeec55.
-- noFilters adds four keys per driver name with no cap: read, runner/thread/changes.ts:308-318 (FILTER_OFF at :238 has four keys) on origin/main 16bfeec55.
-- An owner commit passes the same keys: read, runner/github/commit.ts:208 and :232 on origin/main 16bfeec55.
+- noFilters adds four keys per driver name with no cap: read, runner/thread/changes.ts:328-338 (FILTER_OFF at :249 has four keys) on origin/main 195be5f48.
+- An owner commit passes the same keys: read, runner/github/commit.ts:276 and :301 on origin/main 195be5f48.
 - That long filter names cause E2BIG with the hooks text: the review of PR 826 (read). Not measured.
 - Section 1, point 3 of the owner git spec: read, docs/specs/owner-git/spec.md:16 on origin/main 16bfeec55.
 -->

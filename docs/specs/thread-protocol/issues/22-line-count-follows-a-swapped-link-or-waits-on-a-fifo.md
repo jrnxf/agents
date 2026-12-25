@@ -8,16 +8,16 @@ Spec: [the thread protocol](../spec.md), section 5.3, "The changes of the place"
 
 The runner counts the lines of an untracked file itself:
 
-1. `countAll` checks the path with `lstat`, and skips a path that is not a plain file or a link (`runner/thread/changes.ts:815-825`).
-2. `countFile` then opens the path by its name with `open(path, "r")` (`runner/thread/changes.ts:713-714`).
-3. It reads up to the size that the `lstat` gave (`runner/thread/changes.ts:715-722`).
+1. `countAll` checks the path with `lstat`, and skips a path that is not a plain file or a link (`runner/thread/changes.ts:898-908`).
+2. `countFile` then opens the path by its name with `open(path, "r")` (`runner/thread/changes.ts:793-794`).
+3. It reads up to the size that the `lstat` gave (`runner/thread/changes.ts:795-802`).
 
 An agent can put another file at the path between step 1 and step 2:
 
 - **A link.** The open follows it. The runner counts the lines of the target, up to the size of the old file. The target can be a file outside the work tree that the runner user can read. The row then shows a count of that file.
 - **A FIFO.** An open for read of a FIFO with no writer waits until a writer opens it. `countFile` takes no signal, so the time limit of the read does not reach the open. Whether the read then ends is not measured.
 
-A second, smaller flaw is in the same area. `unreadable` keeps only a row whose new mode starts with `10` (`runner/thread/changes.ts:1005`). Git gives a link the mode `120000`. So the `isSymbolicLink()` branch at `runner/thread/changes.ts:1019` runs only when the path turns into a link after git lists it. Its doc comment (`runner/thread/changes.ts:990-996`) reads as if a link can reach that check.
+A second, smaller flaw is in the same area. `unreadable` keeps only a row whose new mode starts with `10` (`runner/thread/changes.ts:1168`). Git gives a link the mode `120000`. So the `isSymbolicLink()` branch at `runner/thread/changes.ts:1182` runs only when the path turns into a link after git lists it. Its doc comment (`runner/thread/changes.ts:1153-1159`) reads as if a link can reach that check.
 
 ## Why
 
@@ -27,7 +27,7 @@ The changes view must show what the work tree holds. A count of a file outside t
 
 1. In `countFile`, open with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` from `fs.constants`.
 2. Then `fstat` the open handle. Count only a regular file. Read at most the smaller of the `fstat` size and the `lstat` size, so the byte budget holds.
-3. A link then fails with `ELOOP`, and a FIFO is not a regular file. Both give `uncounted`, as other failures of the count do today (`runner/thread/changes.ts:843-848`).
+3. A link then fails with `ELOOP`, and a FIFO is not a regular file. Both give `uncounted`, as other failures of the count do today (`runner/thread/changes.ts:926-931`).
 4. In `unreadable`, remove the link branch, and fix the doc comment. Then a path that turns into a link after the diff counts as one that the runner cannot open, and its row stays uncounted. Or keep the branch with a comment that names the race. Say which in the pull request.
 
 ## Acceptance check
@@ -42,18 +42,19 @@ One runner test, bug name "the line count follows a link or waits on a FIFO that
 
 ## Dependencies
 
-Thread protocol issue 21 changes the docs of `uncounted`, and can land in the same pull request. Thread screens issue 20 changes `readOnce` in the same file. Open PR 850 changes `countFile` to take a path as bytes, and the path of the `lstat` in `countAll` and in `unreadable`. Owner-git 07 changes `noFilters` in the same file. Open PR 859 changes `noFilters` in the same file. Each one that lands later rebases on the ones before it.
+Thread protocol issue 21 changes the docs of `uncounted`, and can land in the same pull request. Thread screens issue 20 changes `readOnce` in the same file. PR 850 (merged) changed `countFile` to take a path as bytes (`runner/thread/changes.ts:793`). It also changed the path of the `lstat` in `countAll` and in `unreadable` (`fsPath`, `:560`). The race stays: `countFile` still opens the path by name with `open(path, "r")` (`:794`). Owner-git issue 07 changes `noFilters` in the same file. PR 859 (merged) changed `noFilters` in the same file. Each one that lands later rebases on the ones before it.
 
 <!--
 Sources of each fact:
-- countAll lstats the path and skips a path that is not a plain file or a link: read, runner/thread/changes.ts:815-825 on origin/main 16bfeec55.
-- countFile opens the path by name with open(path, "r") and reads up to the lstat size: read, runner/thread/changes.ts:713-722 on origin/main 16bfeec55. The PR 826 review cited :713-714 on the PR head.
-- countFile takes no signal: read, its signature at runner/thread/changes.ts:713 on origin/main 16bfeec55.
-- A failed count gives uncounted: read, runner/thread/changes.ts:843-848 on origin/main 16bfeec55.
+- countAll lstats the path and skips a path that is not a plain file or a link: read, runner/thread/changes.ts:898-908 on origin/main 195be5f48.
+- countFile opens the path by name with open(path, "r") and reads up to the lstat size: read, runner/thread/changes.ts:793-802 on origin/main 195be5f48. The PR 826 review cited :713-714 on the PR head.
+- countFile takes no signal: read, its signature at runner/thread/changes.ts:793 on origin/main 195be5f48.
+- A failed count gives uncounted: read, runner/thread/changes.ts:926-931 on origin/main 195be5f48.
 - An open for read of a FIFO waits for a writer, and returns at once with O_NONBLOCK. O_NOFOLLOW fails with ELOOP on a link: read, POSIX open().
 - The swap of a link or a FIFO between the lstat and the open: the PR 826 review's described path (read). Not measured.
 - Whether the read ends when an open waits on a FIFO: not measured.
-- unreadable keeps only a new mode that starts with 10: read, runner/thread/changes.ts:1005 on origin/main 16bfeec55.
+- unreadable keeps only a new mode that starts with 10: read, runner/thread/changes.ts:1168 on origin/main 195be5f48.
 - Git gives a link the new mode 120000 in `git diff --raw`: measured, git 2.54.0 on a Mac (":100644 120000 ... T a.txt").
-- The link branch at :1019 and the doc comment at :990-996: read on origin/main 16bfeec55.
+- The link branch at :1182 and the doc comment at :1153-1159: read on origin/main 195be5f48.
+- PR 850 changed the type of countFile and the lstat paths (fsPath at runner/thread/changes.ts:560), and countFile still opens by name at :794: read on origin/main 195be5f48.
 -->

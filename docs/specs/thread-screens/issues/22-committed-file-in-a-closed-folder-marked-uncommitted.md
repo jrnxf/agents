@@ -9,7 +9,7 @@ Spec: [the screens of a thread](../spec.md), section 5.7. In the branch view, a 
 1. An agent commits a new file in a folder, such as `sub/evil.sh`.
 2. The agent sets the folder to mode 644 or 000.
 3. The uncommitted view lists the file as "not counted". That is wrong, because the change is committed.
-4. After PR 826, the branch view lists the file too, from a diff of two commits (`runner/thread/changes.ts:978-985`). The branch view marks a row as not committed when the uncommitted view has the same path (`runner/thread/changes.ts:1129-1142`). So the branch row also gets the grey "not committed" dot.
+4. After PR 826, the branch view lists the file too, from a diff of two commits (`runner/thread/changes.ts:1141-1148`). The branch view marks a row as not committed when the uncommitted view has the same path (`runner/thread/changes.ts:1299-1312`). So the branch row also gets the grey "not committed" dot.
 
 The owner sees "not committed" for a file that a push will send.
 
@@ -34,16 +34,16 @@ One runner test, bug name "a committed file in a closed folder gets the not comm
 
 ## Dependencies
 
-PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark. Open PR 850 changes `uncountUnsearchable` and `readDiff` in `runner/thread/changes.ts`, and adds the `unreadable` mark ("name not readable") to `PlaceFile` and `FileRow`. Open PR 859 changes `noFilters` in the same file. Each one that lands later rebases on the ones before it.
+PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark. PR 850 (merged) changed `uncountUnsearchable` and `readDiff` in `runner/thread/changes.ts`. It also added the `unreadable` mark ("name not readable") to `PlaceFile` (`chat/protocol/session.ts`) and to the `FileRow` row of `web/src/components/thread/thread-panel.tsx`. The new mark of this issue needs a field name other than `unreadable`. PR 859 (merged) changed `noFilters` in the same file. Each one that lands later rebases on the ones before it.
 
 <!--
 Sources of each fact:
 - The uncommitted view shows the committed file in a closed folder (mode 644 or 000) as "not counted", and that is wrong: measured by the PR 826 re-check (fix round 1).
 - Round 3 left it, and the branch row also gets the uncommitted mark: the PR 826 round 3 writer's note (b), on head fb40ec87 (writer's report, method not given: unknown whether measured or read).
-- The branch row gets uncommitted when the uncommitted view has the path: read, runner/thread/changes.ts:1129-1142 on origin/main 16bfeec55.
-- The branch view adds committed paths from a diff of two commits: read, runner/thread/changes.ts:978-985 on origin/main 16bfeec55.
-- A deleted row in a folder the runner cannot search becomes uncounted with no deleted mark: read, uncountUnsearchable at runner/thread/changes.ts:1031-1065 on origin/main 16bfeec55.
+- The branch row gets uncommitted when the uncommitted view has the path: read, runner/thread/changes.ts:1299-1312 on origin/main 195be5f48.
+- The branch view adds committed paths from a diff of two commits: read, runner/thread/changes.ts:1141-1148 on origin/main 195be5f48.
+- A deleted row in a folder the runner cannot search becomes uncounted with no deleted mark: read, uncountUnsearchable at runner/thread/changes.ts:1194-1228 on origin/main 195be5f48.
 - That git lists the committed file as deleted in the closed folder: not measured (the likely cause).
 - The grey dot marks a file that is not committed: read, docs/specs/thread-screens/spec.md:293 on origin/main 16bfeec55.
-- The closed-folder tests skip as root: read, runner/thread/changes.test.ts:206-253 (skipIf at :210) on origin/main 16bfeec55.
+- The closed-folder tests skip as root: read, runner/thread/changes.test.ts:226-256 (skipIf at :230) on origin/main 195be5f48.
 -->
