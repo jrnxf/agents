@@ -187,7 +187,6 @@ export function createProfileHeads(deps: {
     signal: AbortSignal | undefined,
   ): Promise<ProfileRead> {
     let read: ProfileRead
-    const exists = mirrors.exists?.bind(mirrors)
     const options = signal === undefined ? {} : { signal }
     try {
       read = await readProfile(
@@ -196,7 +195,7 @@ export function createProfileHeads(deps: {
             maxBytes: PROFILE_FILE_MAX_BYTES,
             ...options,
           }),
-        exists && ((paths) => exists(repository, commit, paths, options)),
+        (paths) => mirrors.exists(repository, commit, paths, options),
       )
     } catch (error) {
       if (!(error instanceof UnreadableFileError)) throw error

@@ -550,13 +550,12 @@ export function createWorkspaces(deps: WorkspaceDeps): Workspaces {
     const files = mirrors
     if (files === undefined) return
     await quietly(`The run profile line of the run ${run.id}`, async () => {
-      const exists = files.exists?.bind(files)
       const head = await readProfile(
         (paths) =>
           files.files(repository, commit, paths, {
             maxBytes: PROFILE_FILE_MAX_BYTES,
           }),
-        exists && ((paths) => exists(repository, commit, paths)),
+        (paths) => files.exists(repository, commit, paths),
       )
       const notice = profileNotice(profile.hash, head)
       if (notice === null) return
