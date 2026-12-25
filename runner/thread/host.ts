@@ -2545,9 +2545,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const data = (leftover?.data ?? null) as DriverData | null
     const recoveries = store.thread(thread)?.recoveries ?? 0
     // A folder with no mark now waits for the owner, as a turn does when
-    // the provider is gone: the resume would start a session there.
+    // the provider is gone: the resume would start a session there. The
+    // check runs git, so it runs only for a cut turn with no cancel, the
+    // one turn that the rule can resume. Most threads have none.
+    const resumable = logFacts.cut.some((cut) => !cut.cancelled)
     const distrust =
-      resumeCutTurn && unavailable === undefined ? untrusted() : null
+      resumable && resumeCutTurn && unavailable === undefined
+        ? untrusted()
+        : null
     const plan = restartRule({
       ...logFacts,
       recoveries,
