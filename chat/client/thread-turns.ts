@@ -581,8 +581,17 @@ function stoppedLine(
   return { kind: "stopped", text: "You stopped this turn." }
 }
 
+/** The lines of a refusal of the model proxy and of a failed restart. */
 function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
-  return entries.flatMap(({ event }) => {
+  return entries.flatMap(({ event }): ThreadLine[] => {
+    if (event.type === "restart.failed") {
+      return [
+        {
+          kind: "stopped",
+          text: "The runner could not restart this thread. It stays stopped until the runner starts again.",
+        },
+      ]
+    }
     if (event.type !== "model.refusal") return []
     // The message of the proxy is a sentence of its own ("The spend cap
     // of this run is used up."), so it follows a full stop, not a colon.

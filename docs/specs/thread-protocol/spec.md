@@ -85,7 +85,7 @@ The spec is a success when all of these are true:
 
 | Group | Events | Who writes them | State today |
 |---|---|---|---|
-| Thread | `thread.start`, `thread.update`, `user.message`, `pr.link` | The runner | `user.message` exists. The others are new |
+| Thread | `thread.start`, `thread.update`, `user.message`, `pr.link`, `restart.failed` | The runner | `user.message` exists. The others are new. A `restart.failed` has no turn: the runner writes one when the restart check of the thread fails, and none when the newest entry that is not a `thread.update` is one already |
 | Turn | `run.start`, `step.start`, `step.end`, `tool.input`, `tool.result`, `approval.request`, `approval`, `approval.update`, `question`, `question.update`, `step.usage`, `cost`, `result`, `background.agents`, `steer`, `steer.read`, `steer.remove`, `steer.drop`, `steer.now`, `note`, `run.cancel` | The runner, from the output of its driver | `question` and `question.update` are new (question 7.6). The others exist |
 | Host | `sandbox`, `sandbox.network`, `sandbox.profile`, `model.refusal`, `model.spend`, `check`, `chat.show`, `rate_limit.sample`, `mirror_error` | The host service | All exist |
 | Live | The deltas of text, thinking, tool output and a command | The runner | All exist. They have no entry |
@@ -419,7 +419,7 @@ Each source serves the same paths. An app has one client code and a base URL for
   | `body_invalid` | 400 | The body of a command is not JSON |
   | `thread_mismatch` | 400 | The thread of the body is not the thread of the path |
   | `command_invalid` | 400 | The body does not pass `commandSchema` |
-  | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check. A client sends the command again |
+  | `host_stopped` | 503 | The thread stopped after a failure. It opens again from the store at once, or at the next start of the runner after a failed restart check, which writes a `restart.failed` entry. A client sends the command again |
   | `runner_failed` | 500 | The runner failed to do the command |
   | `runner_removed` | 409 | Hub only: the owner removed the runner of the thread (hub copy spec 5.9). The hub refuses each command of its mailbox with the same code |
   | `file_pending` | 404 | Hub only: `GET /v1/attachments/:id` of a file whose bytes the runner has not sent yet (hub copy spec 5.10) |

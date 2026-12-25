@@ -3820,6 +3820,39 @@ describe("the summary facts", () => {
     expect(row(h)?.stateSince).toBe(since)
   })
 
+  // Bug: a host that a failed restart check stopped wrote no entry, so the
+  // thread showed "Failed" with no reason. A second failed start must not
+  // write a second one, or the hub pushes "Failed" again.
+  test("a failed restart check writes one restart.failed entry across two starts", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    await cutTurn(h)
+    // The group of the cut turn cannot be ended.
+    h.processes = {
+      ...fake.table,
+      async end(kept) {
+        throw new Error(`The group ${kept.group} still runs.`)
+      },
+    }
+    const failedStart = async () => {
+      const runner = await h.start()
+      await runner.ready
+      await waitFor(() => row(h)?.state === "failed", "the state failed")
+      return (await storedLog(h)).filter(
+        (entry) => entry.event.type === "restart.failed",
+      )
+    }
+    const first = await failedStart()
+    expect(first).toHaveLength(1)
+    expect(first[0]?.turn).toBeUndefined()
+    expect(await failedStart()).toEqual(first)
+  })
+
   // Bug: a commit that failed inside the restart check stopped the host
   // through fail(), which stored no mark, so each runner start gave a new
   // stateSince, and the hub pushed "Failed" again.

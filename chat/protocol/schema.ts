@@ -491,6 +491,16 @@ export const noteEventSchema = z.looseObject({
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
+/**
+ * The restart check of the thread failed at a runner start, so its host
+ * stays stopped until the runner starts again. It has no turn. A row of
+ * failed starts writes it once: the runner writes none when the newest
+ * entry that is not a `thread.update` is one already.
+ */
+export const restartFailedEventSchema = z.looseObject({
+  type: z.literal("restart.failed"),
+})
+
 export const runCancelEventSchema = z.looseObject({
   type: z.literal("run.cancel"),
   from: z.enum(["queued", "running", "waiting"]),

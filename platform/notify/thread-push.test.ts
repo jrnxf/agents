@@ -435,6 +435,32 @@ test("the push texts of a runner thread", () => {
       },
     ],
     [
+      // The entry of a failed restart check is the fact, also after a
+      // rename: a later failed start writes no new one, so no new push.
+      "a failed restart check, then a rename",
+      base(
+        [
+          result("success"),
+          { type: "restart.failed" },
+          { type: "thread.update", title: "Fix the login" },
+        ],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - HOUR,
+          },
+        },
+        { stopSeq: 3 },
+      ),
+      { key: "entry:log-1:3", title: "Fix the login", body: "Failed" },
+    ],
+    [
       // The first stop pushed its key. A new stop with only a rename since
       // has a new state time, so it is a new fact.
       "a second stop after only a rename",

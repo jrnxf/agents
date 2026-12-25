@@ -1441,6 +1441,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     } catch {
       // The mark is lost, and the error of the check still throws.
     }
+    // The thread shows why it stopped: one `restart.failed` entry with no
+    // turn. The lane writes it, not `commit`, which calls `fail` on an
+    // error. When the store is the fault, this write fails too, and the
+    // stop stays with no entry.
+    try {
+      const last = store
+        .log(thread)
+        ?.entries.findLast((entry) => entry.event.type !== "thread.update")
+      if (last === undefined || last.event.type === "restart.failed") return
+      let lane = store.lane(thread)
+      if (lane.staged > 0) {
+        lane.abort()
+        lane = store.lane(thread)
+      }
+      const entry = lane.append(undefined, { type: "restart.failed" })
+      lane.commit()
+      observe(facts, entry, thread)
+      emit({ type: "entry", entry })
+      options.onChange?.()
+    } catch {
+      // The entry is lost, and the error of the check still throws.
+    }
   }
 
   function fail(error: unknown, { resume = true } = {}): never {

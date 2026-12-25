@@ -190,7 +190,13 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     // start marks each recent thread failed at once. The lists show the
     // failed state, and the phone gets no push (spec 5.11).
     if (summary.reason !== undefined) return null
-    // A host stop writes no entry.
+    // A failed restart check writes one `restart.failed` entry. When it is
+    // the newest entry that is not a `thread.update`, the entry is the fact.
+    const stop = entries.findLast((entry) => entry.seq === input.stopSeq)
+    if (stop?.event.type === "restart.failed") {
+      return push(stop, PUSH_TEXT.failed)
+    }
+    // Any other host stop writes no entry, or its write failed.
     // The fact is the failed state after the newest entry that is not a
     // `thread.update`: a rename or a model change on a stopped host writes
     // one, and is no new fact. Its age is from the time that the state took
