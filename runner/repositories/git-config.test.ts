@@ -324,6 +324,10 @@ test("a hook of the config, a path after an option letter, and a quoted script c
     "/h/bin/edit",
   )
   expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
+  // Git and the shell end a word only at a space, a tab or a newline.
+  expect(programs("core.fsmonitor", "/srv/w/a\u00a0b/m.sh").programs).toEqual([
+    "/srv/w/a\u00a0b/m.sh",
+  ])
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")

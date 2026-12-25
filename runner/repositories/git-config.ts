@@ -109,7 +109,7 @@ const MAX_DEPTH = 8
  * `!` (a shell command of git) is not part of a word.
  */
 function wordsOf(command: string): string[] {
-  const text = command.trim().replace(/^!/, "")
+  const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "").replace(/^!/, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
@@ -126,7 +126,7 @@ function wordsOf(command: string): string[] {
     } else if (char === "\\" && at + 1 < text.length) {
       at += 1
       word += text[at] ?? ""
-    } else if (/[\s;&|()<>`]/.test(char)) {
+    } else if (/[ \t\n;&|()<>`]/.test(char)) {
       if (word !== "") words.push(word)
       word = ""
     } else {
@@ -172,7 +172,7 @@ function addPrograms(
     // A word with a space is split again, and its own words get the check
     // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
     // is a path with a space that no shell expands.
-    const split = /\s/.test(word)
+    const split = /[ \t\n]/.test(word)
     if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
