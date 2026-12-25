@@ -539,7 +539,7 @@ function RunViewInner({
   const ending = goesOn && !view.ended
   const composer = runHasComposer(run, state, tip)
   const face = runComposerFace(run, state)
-  const { headerRow, composerBox } = useKeptFace({
+  const { headerRow, composerBox, composerRest } = useKeptFace({
     // The approval screen has no chat, and is not the run page.
     keys:
       chat === undefined
@@ -719,7 +719,12 @@ function RunViewInner({
                   follow-up. The composer holds its place, so it does not
                   pop in or out when the state changes. */}
               <div inert={queued || ending} className="contents">
-                <Composer run={run} state={state} view={view} />
+                <Composer
+                  run={run}
+                  state={state}
+                  view={view}
+                  onRest={composerRest}
+                />
               </div>
             </div>
           </div>

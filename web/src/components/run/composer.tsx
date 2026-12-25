@@ -7,7 +7,6 @@ import { SquareSlashIcon, XIcon } from "lucide-react"
 import * as React from "react"
 
 import { useRunControls } from "./controls"
-import { COMPOSER_REST } from "./kept-face"
 import { ModelMenu } from "./model-menu"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 import { sizeLabel, type Sized } from "@/api/attachments"
@@ -181,10 +180,14 @@ export function Composer({
   run,
   state,
   view,
+  onRest,
 }: {
   run: ApiRun
   state: ApiRunState
   view: RunStream
+  /** Gets true while the composer is at rest, and false while it is not:
+   *  the run skeleton keeps the composer height of a rest (kept-face.ts). */
+  onRest?: (rest: boolean) => void
 }) {
   const cancel = useCancelRun(run.id)
   const steer = useSteerRun(run.id)
@@ -413,7 +416,12 @@ export function Composer({
     !queueShown &&
     refusal === null &&
     error === null
-  const shell = (
+  React.useEffect(() => {
+    onRest?.(rest)
+  }, [onRest, rest])
+  // A composer that goes is at rest: the page shows none.
+  React.useEffect(() => () => onRest?.(true), [onRest])
+  return (
     <ComposerShell
       value={text}
       onChange={onTextChange}
@@ -568,11 +576,6 @@ export function Composer({
       }
       error={refusal ?? error?.message}
     />
-  )
-  return (
-    <div {...{ [COMPOSER_REST]: String(rest) }} className="contents">
-      {shell}
-    </div>
   )
 }
 

@@ -66,11 +66,21 @@ export function keptRunFace(key: string | undefined): KeptRunFace | null {
   return isFace(face) ? face : null
 }
 
-/** Keeps the face of the pages of `keys`, as the newest of the kept faces. */
+/** Keeps the face of the pages of `keys`, as the newest of the kept faces:
+ *  a visit moves them to the end, so the cut drops the least recently
+ *  visited runs. */
 function keepRunFace(keys: readonly string[], face: KeptRunFace) {
   const faces = keptFaces()
   const text = JSON.stringify(face)
-  if (keys.every((key) => JSON.stringify(faces[key]) === text)) return
+  const last = Object.keys(faces).slice(-keys.length)
+  if (
+    keys.every(
+      (key, index) =>
+        last[index] === key && JSON.stringify(faces[key]) === text,
+    )
+  ) {
+    return
+  }
   const others = Object.entries(faces).filter(([key]) => !keys.includes(key))
   remember(
     RUN_FACES,
@@ -129,55 +139,61 @@ export function forgetDrawnFaces(keys: readonly string[]) {
   for (const key of keys) drawnFaces.delete(key)
 }
 
-/** The attribute that the run composer sets while it is at rest: an empty
- *  field, no skill, no attachments, no queue and no error line. */
-export const COMPOSER_REST = "data-composer-rest"
-
-type MeasuredBox = KeptBox & { rest: boolean }
-
 /**
  * The size of an element as it changes, or null before it mounts. A hidden
- * element (0 wide) keeps the last size. `rest` is true while the element
- * holds a composer at rest, or always with no composer in it.
+ * element (0 wide) keeps the last size.
  */
-function useBox(): [MeasuredBox | null, React.RefCallback<HTMLElement>] {
+function useBox(): [KeptBox | null, React.RefCallback<HTMLElement>] {
   const [element, setElement] = React.useState<HTMLElement | null>(null)
-  const [box, setBox] = React.useState<MeasuredBox | null>(null)
+  const [box, setBox] = React.useState<KeptBox | null>(null)
   React.useEffect(() => {
     if (element === null) return
-    const measure = () => {
+    const resizes = new ResizeObserver(() => {
       const width = element.clientWidth
       if (width === 0) return
       const height = element.offsetHeight
-      const composer = element.querySelector(`[${COMPOSER_REST}]`)
-      const rest = composer?.getAttribute(COMPOSER_REST) !== "false"
       setBox((last) =>
-        last?.width === width && last.height === height && last.rest === rest
+        last?.width === width && last.height === height
           ? last
-          : { width, height, rest },
+          : { width, height },
       )
-    }
-    const resizes = new ResizeObserver(measure)
-    resizes.observe(element)
-    // The composer can leave its rest with no change of size.
-    const changes = new MutationObserver(measure)
-    changes.observe(element, {
-      subtree: true,
-      attributeFilter: [COMPOSER_REST],
     })
-    return () => {
-      resizes.disconnect()
-      changes.disconnect()
-    }
+    resizes.observe(element)
+    return () => resizes.disconnect()
   }, [element])
   return [box, setElement]
 }
 
+/** The wait after the last change of the face before the store gets it, so
+ *  a window resize or a growing composer writes it once. */
+const SAVE_DELAY = 300
+
+type Unsaved = {
+  keys: readonly string[]
+  face: Omit<KeptRunFace, "box">
+  box: KeptBox | null
+  rest: boolean
+}
+
+/** Writes an unsaved face. While the composer is not at rest, the face
+ *  keeps the composer height of the last rest. */
+function save({ keys, face, box, rest }: Unsaved) {
+  keepRunFace(keys, {
+    ...face,
+    box: !face.composer
+      ? null
+      : rest && box !== null
+        ? box
+        : (keptRunFace(keys[0])?.box ?? null),
+  })
+}
+
 /**
- * Keeps the face of the run page as it shows. Give the returned refs to the
- * top row of the header and to the box of the composer. With no keys, it
- * keeps nothing. While the composer is not at rest (COMPOSER_REST), it
- * keeps the composer height of the last rest.
+ * Keeps the face of the run page as it shows. Give `headerRow` to the top
+ * row of the header, `composerBox` to the box of the composer, and
+ * `composerRest` to the `onRest` of the composer. With no keys, it keeps
+ * nothing. It writes the store once the face holds still for SAVE_DELAY,
+ * and at once when the page goes.
  */
 export function useKeptFace({
   keys,
@@ -192,25 +208,40 @@ export function useKeptFace({
 }): {
   headerRow: React.RefCallback<HTMLElement>
   composerBox: React.RefCallback<HTMLElement>
+  composerRest: (rest: boolean) => void
 } {
   const [header, headerRow] = useBox()
   const [box, composerBox] = useBox()
+  const [rest, composerRest] = React.useState(true)
+  const unsaved = React.useRef<Unsaved | null>(null)
+  const timer = React.useRef<ReturnType<typeof setTimeout>>(undefined)
+  const flush = React.useCallback(() => {
+    clearTimeout(timer.current)
+    const face = unsaved.current
+    unsaved.current = null
+    if (face !== null) save(face)
+  }, [])
   const keyList = keys?.join("\n") ?? null
   React.useEffect(() => {
     if (keyList === null || header === null) return
-    const keys = keyList.split("\n")
-    const kept = keptRunFace(keys[0])
-    keepRunFace(keys, {
-      composer,
-      placeholder,
-      skills,
-      header: { width: header.width, height: header.height },
-      box: !composer
-        ? null
-        : box?.rest === true
-          ? { width: box.width, height: box.height }
-          : (kept?.box ?? null),
-    })
-  }, [keyList, composer, placeholder, skills, header, box])
-  return { headerRow, composerBox }
+    // A face of other keys goes to the store first.
+    if (unsaved.current?.keys.join("\n") !== keyList) flush()
+    unsaved.current = {
+      keys: keyList.split("\n"),
+      face: { composer, placeholder, skills, header },
+      box,
+      rest,
+    }
+    clearTimeout(timer.current)
+    timer.current = setTimeout(flush, SAVE_DELAY)
+  }, [keyList, composer, placeholder, skills, header, box, rest, flush])
+  // A full load of another page ends this one with no unmount.
+  React.useEffect(() => {
+    window.addEventListener("pagehide", flush)
+    return () => {
+      window.removeEventListener("pagehide", flush)
+      flush()
+    }
+  }, [flush])
+  return { headerRow, composerBox, composerRest }
 }
