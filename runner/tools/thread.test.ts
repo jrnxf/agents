@@ -92,6 +92,10 @@ function setup(
     resume?: boolean
     /** A tool call starts to watch the list. */
     onWatch?: () => void
+    /** The core is about to take a `thread.create`. */
+    beforeCreate?: (
+      command: Extract<Command, { type: "thread.create" }>,
+    ) => void
   } = {},
 ): Setup {
   const folder = options.folder ?? mkdtempSync(join(tmpdir(), "thread-tools-"))
@@ -121,6 +125,9 @@ function setup(
     now: () => (clock.t += 1),
     keepAwake: { setTurns() {}, stop() {} },
     onDeleted: (thread) => registry.revoke(thread),
+    ...(options.beforeCreate === undefined
+      ? {}
+      : { beforeCreate: async (command) => options.beforeCreate?.(command) }),
     makeDriver({ thread, sink }) {
       s.tokens.set(thread, server.access(thread).token)
       const fake = makeFakeDriver({
@@ -331,16 +338,23 @@ describe("the child thread tools", () => {
   })
 
   // Bug: a tool starts a child in a folder whose mark the owner took back,
-  // so its hooks run with no trust (runner spec 5.11).
+  // so its hooks run with no trust (runner spec 5.11). The mark goes while
+  // the call runs: the turn stops in the background, and once it has, the
+  // tool server refuses the call before the folder check.
   test("a child starts in a folder that is no longer trusted", async () => {
-    const s = setup()
+    let untrust = () => {}
+    const s = setup({
+      beforeCreate: (command) => {
+        if (command.parent !== undefined) untrust()
+      },
+    })
     const work = mkdtempSync(join(markableTempdir(), "thread-tools-work-"))
     cleanups.push(() => rmSync(work, { recursive: true, force: true }))
     const mark = await s.runner.repositories.add(work, true)
     const parent = await ownerThread(s, "default", "Go.", "fake", {
       folder: work,
     })
-    s.runner.repositories.trust(mark.id, false)
+    untrust = () => s.runner.repositories.trust(mark.id, false)
 
     const started = await call(s, parent, "start", {
       title: "Fix the login bug",
