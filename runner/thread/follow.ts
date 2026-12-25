@@ -44,22 +44,35 @@ export type Follow = {
   close(): void
 }
 
+/** A stream as the core holds it, so it can outlive a host. */
+export type FollowSource = Follow & {
+  /** Goes on from the next host of the thread, after a failed step. */
+  rebind(next: ThreadHost): void
+  /** Sends the state again, after a change that the host does not see. */
+  restate(): void
+  /** Ends the stream with `gone`: the thread left with no host to tell it. */
+  gone(): void
+}
+
 /**
  * The stream of a thread: the state, the entries after the cursor (or the
  * whole log with no cursor), what is open when a step streams, the live
  * mark, then each live frame. Null for a thread that the store does not
  * hold. With `tail` and no cursor that the log holds, the entries start at
  * the turn `tail` turns before the last one, after a `gap` (thread protocol
- * 5.13).
+ * 5.13). Each state goes through `view`, so the core can show a hold.
  */
 export function follow(input: {
   store: Store
   host: ThreadHost
   cursor: LogCursor | null
   tail?: number | null
-}): Follow | null {
-  const { store, host, cursor } = input
+  view?: (state: ThreadState) => ThreadState
+}): FollowSource | null {
+  const { store, cursor } = input
+  let host = input.host
   const tail = input.tail ?? null
+  const view = input.view ?? ((state: ThreadState) => state)
   const pending: StreamFrame[] = []
   let wake: (() => void) | null = null
   let done = false
@@ -101,7 +114,7 @@ export function follow(input: {
     entries = replay.entries
     last = cursor?.seq ?? 0
   }
-  start.push({ type: "state", state: host.state() })
+  start.push({ type: "state", state: view(host.state()) })
   for (const entry of entries) {
     start.push({ type: "entry", entry, cursor: { log: id, seq: entry.seq } })
     last = entry.seq
@@ -113,7 +126,11 @@ export function follow(input: {
   start.push({ type: "live" })
   for (const frame of start) push(frame)
 
-  const unsubscribe = host.subscribe((frame: HostFrame) => {
+  const reader = (frame: HostFrame) => {
+    if (frame.type === "state") {
+      push({ type: "state", state: view(frame.state) })
+      return
+    }
     if (frame.type !== "entry") {
       push(frame)
       return
@@ -125,7 +142,32 @@ export function follow(input: {
       entry: frame.entry,
       cursor: { log: id, seq: frame.entry.seq },
     })
-  })
+  }
+  let unsubscribe = host.subscribe(reader)
+
+  function rebind(next: ThreadHost) {
+    if (done) return
+    unsubscribe()
+    host = next
+    const read = store.readAfter(host.thread, { log: id, seq: last })
+    if (read === null) {
+      push({ type: "gone" })
+      return
+    }
+    if (read.kind === "reset") {
+      // A new log: the client follows again from the start.
+      close()
+      return
+    }
+    push({ type: "state", state: view(host.state()) })
+    for (const entry of read.entries) {
+      push({ type: "entry", entry, cursor: { log: id, seq: entry.seq } })
+      last = entry.seq
+    }
+    const open = host.open()
+    if (open !== null) push({ type: "snapshot", open })
+    unsubscribe = host.subscribe(reader)
+  }
 
   function close() {
     done = true
@@ -152,5 +194,11 @@ export function follow(input: {
     }
   }
 
-  return { frames: frames(), close }
+  return {
+    frames: frames(),
+    close,
+    rebind,
+    restate: () => push({ type: "state", state: view(host.state()) }),
+    gone: () => push({ type: "gone" }),
+  }
 }
