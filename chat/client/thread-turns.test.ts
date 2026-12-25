@@ -878,6 +878,21 @@ describe("threadTurns", () => {
     )
   })
 
+  // Bug: a thread that the runner could not restart showed the open call of
+  // its cut turn as running until the restart.failed entry, 8h later.
+  test("a restart.failed entry after a cut turn leaves the time of its open call", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Run the tests") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 4 * s),
+      { turn: "a", at: 5 * s, body: result("error") },
+      { turn: null, at: 8 * 3600 * s, body: { type: "restart.failed" } },
+    ])
+    const [turn] = threadTurns({ log, now: 9 * 3600 * s, clock })
+    expect(turn?.steps.map((step) => step.ms)).toEqual([s])
+    expect(turn?.lines).toHaveLength(1)
+  })
+
   test("the limit line names the window and the reset time in seconds", () => {
     // 2026-12-20 18:00 UTC, in Unix seconds as the event holds it.
     const resetsAt = Date.UTC(2026, 11, 20, 18, 0) / 1000

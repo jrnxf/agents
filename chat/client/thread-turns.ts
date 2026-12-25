@@ -581,8 +581,17 @@ function stoppedLine(
   return { kind: "stopped", text: "You stopped this turn." }
 }
 
+/** The lines of a refusal of the model proxy and of a failed restart. */
 function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
-  return entries.flatMap(({ event }) => {
+  return entries.flatMap(({ event }): ThreadLine[] => {
+    if (event.type === "restart.failed") {
+      return [
+        {
+          kind: "stopped",
+          text: "The runner could not restart this thread. It stays stopped until the runner starts again.",
+        },
+      ]
+    }
     if (event.type !== "model.refusal") return []
     // The message of the proxy is a sentence of its own ("The spend cap
     // of this run is used up."), so it follows a full stop, not a colon.
@@ -808,7 +817,11 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
     const type = entry.event.type as string
     const turn: string | null =
       entry.turn ??
-      (type === "pr.link" || type === "pr.merge.cancelled" ? last : null)
+      (type === "pr.link" ||
+      type === "pr.merge.cancelled" ||
+      type === "restart.failed"
+        ? last
+        : null)
     if (turn === null) continue
     last = turn
     const own = turns.get(turn)
@@ -972,9 +985,13 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
+    // An entry with no turn that `byTurn` put here (a `pr.link` or a
+    // `restart.failed`) does not end the time of the turn.
     const end = running
       ? now
-      : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
+      : (stopAt ??
+        entries.findLast((e) => e.at !== null && e.turn !== null)?.at ??
+        now)
     const steps = shown.map((s) => threadStep(s, folder, waits, end))
     // The end of the turn, by the fold that the runner sets `failed` with,
     // at the time now.

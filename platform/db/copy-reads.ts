@@ -440,6 +440,7 @@ export const PUSH_ENTRY_TYPES = [
   "approval.update",
   "question",
   "question.update",
+  "restart.failed",
   "result",
 ] as const
 
