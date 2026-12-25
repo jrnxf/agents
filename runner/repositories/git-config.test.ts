@@ -187,6 +187,12 @@ test("a command with a path that the shell makes is unsafe", () => {
     ["core.pager", "sh -c 'exec `printf x`'"],
     // A path that bash makes from $'...' (\x2f is /).
     ["alias.x", "!$'x\\x2fy'"],
+    // A `/` that a parameter expansion makes, under dash too.
+    ["alias.x", "!x${PWD%${PWD#?}}y"],
+    ["alias.x", "!x${PWD:0:1}y"],
+    ["alias.x", "!printf -v p 'x\\57y'; $p"],
+    // A named variable in a word with no `/`.
+    ["core.pager", "less $LESSOPTS"],
     // A file that git includes only when a condition holds.
     ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
     ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
@@ -218,8 +224,8 @@ test("a command with a path that the shell makes is unsafe", () => {
       unsafe: true,
     })
   }
-  // A `$` in a word with no path, and a plain `~/`, are safe.
-  expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
+  // A positional or special parameter (`$1`, `$@`), and a plain `~/`, are
+  // safe.
   expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
   expect(unsafe("alias.st", "status $1")).toBe(false)
   expect(unsafe("include.path", "~/more.cfg")).toBe(false)
