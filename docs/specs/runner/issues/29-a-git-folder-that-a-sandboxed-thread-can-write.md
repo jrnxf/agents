@@ -53,4 +53,4 @@ What stays open:
 - Case 1: the live proof above, and the same steps on the fix, which refuse the thread in each variant that has two threads. Done.
 - Case 1: a test that fails on the code before the fix. Done (`runner/repositories/list.test.ts`, "a git folder that another thread can write").
 - Case 2: the live repro of step 2, a fix, and a test that fails on the code before the fix. Done (`runner/drivers/codex/driver.test.ts`, "a Codex thread with no folder takes the read-only sandbox in the auto mode").
-- Spec section 5.11 no longer lists a Codex thread with no folder in the auto mode as not covered.
+- Spec section 5.11 no longer lists the writes of a Codex thread with no folder in the auto mode as not covered. It still lists the rule 5 rank of such a thread.

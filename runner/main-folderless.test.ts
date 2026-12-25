@@ -4,7 +4,13 @@
 // gives a thread with no folder the workspace-write sandbox again.
 import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
 import { afterEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -47,8 +53,9 @@ const model = {
 
 // The runner runs Codex only from a folder that an agent cannot write, and
 // a test folder is in the temp folder. So the runner starts with a preload
-// that points its Codex lookup at the fake.
-function preloadFor(folder: string, codex: string) {
+// that points its Codex lookup at the fake. It writes the marker when it
+// rewrites that file, so a moved file fails the test before any Codex starts.
+function preloadFor(folder: string, codex: string, marker: string) {
   const path = join(folder, "preload.ts")
   const line = 'return findOwnerTool("codex")'
   writeFileSync(
@@ -60,6 +67,7 @@ plugin({
     build.onLoad({ filter: /runner[\\\\/]providers[\\\\/]codex\\.ts$/ }, async ({ path }) => {
       const text = await Bun.file(path).text()
       if (!text.includes(${JSON.stringify(line)})) throw new Error("codexPath() changed: update this test.")
+      await Bun.write(${JSON.stringify(marker)}, path)
       return { contents: text.replace(${JSON.stringify(line)}, ${JSON.stringify(`return ${JSON.stringify(codex)}`)}), loader: "ts" }
     })
   },
@@ -105,17 +113,24 @@ test("a Codex thread with no folder starts Codex in the read-only sandbox", asyn
   }
   writeFileSync(script, JSON.stringify({ start: turn, resume: turn }))
   const data = join(folder, "data")
+  const marker = join(folder, "preload-loaded")
   const child = Bun.spawn(
     [
       process.execPath,
       "--preload",
-      preloadFor(folder, codex),
+      preloadFor(folder, codex, marker),
       join(import.meta.dir, "main.ts"),
     ],
     {
       env: {
         ...process.env,
         HOME: home,
+        // A Codex that is not the fake gets no login of the owner.
+        CODEX_HOME: join(folder, "codex-home"),
+        // gh is signed out, as on CI, and makes no call to GitHub.
+        GH_CONFIG_DIR: join(folder, "gh"),
+        GH_TOKEN: undefined,
+        GITHUB_TOKEN: undefined,
         SHELL: "",
         AGENTS_RUNNER_DATA: data,
         AGENTS_RUNNER_LOGS: join(folder, "logs"),
@@ -139,12 +154,18 @@ test("a Codex thread with no folder starts Codex in the read-only sandbox", asyn
   const deadline = Date.now() + 15_000
   while (!out.includes("The runner serves")) {
     if (child.exitCode !== null || Date.now() > deadline) {
+      child.kill("SIGKILL")
       await reading
       throw new Error(
         `The runner did not serve: ${out}${await new Response(child.stderr).text()}`,
       )
     }
     await Bun.sleep(20)
+  }
+  if (!existsSync(marker)) {
+    throw new Error(
+      "The preload did not load runner/providers/codex.ts: update its filter in this test.",
+    )
   }
   const socket = join(data, SOCKET_FILE)
   const info = await fetch("http://runner/v1/info", {
@@ -174,7 +195,24 @@ test("a Codex thread with no folder starts Codex in the read-only sandbox", asyn
   expect(await response.json()).toMatchObject({ state: "accepted" })
   const started = () =>
     receivedBy(fake).find((one) => one.method === "thread/start")
-  while (started() === undefined && Date.now() < deadline) await Bun.sleep(20)
+  // A thread that fails before Codex starts says why in the list.
+  const summary = async () => {
+    const list = await fetch("http://runner/v1/threads", {
+      unix: socket,
+      headers: { "Protocol-Version": String(PROTOCOL_VERSION) },
+    } as RequestInit)
+    const { threads } = (await list.json()) as { threads: { state: string }[] }
+    return threads[0]
+  }
+  while (started() === undefined && Date.now() < deadline) {
+    if ((await summary())?.state === "failed") break
+    await Bun.sleep(20)
+  }
   const params = started()?.params as { sandbox?: unknown } | undefined
+  if (params === undefined) {
+    throw new Error(
+      `Codex got no thread/start: ${JSON.stringify(await summary())}`,
+    )
+  }
   expect(params?.sandbox).toBe("read-only")
 }, 30_000)
