@@ -504,6 +504,7 @@ test.each([
   ["alias.x", "!flock log scripts/x.sh", "scripts/x.sh"],
   ["alias.x", "!alias git=' ' log=sh\ngit log x/y", "x/y"],
   ["alias.x", "!PATH=x\ngit log origin/main", "origin/main"],
+  ["core.pager", "!git log x/y", "x/y"],
 ])(
   "%s = %s can run a file of the work tree, so it counts",
   (key, value, path) => {
