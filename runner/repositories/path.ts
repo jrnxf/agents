@@ -383,6 +383,8 @@ function ownTree(
   }
   try {
     for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+      // Bun decodes a bad byte to U+FFFD, so the path would find nothing.
+      if (entry.name.includes("\uFFFD")) return false
       const path = join(root, entry.name)
       if (skip.has(path)) continue
       check.left -= 1
@@ -635,6 +637,8 @@ function ownModules(folder: string, check: Check, modules: Modules): boolean {
   try {
     for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
       if (late(modules)) return false
+      // Bun decodes a bad byte to U+FFFD, so the path would find nothing.
+      if (entry.name.includes("\uFFFD")) return false
       check.left -= 1
       if (check.left < 0) return false
       if (!ownModules(join(root, entry.name), check, modules)) return false
@@ -674,6 +678,7 @@ function ownSubmodules(
     if (late(modules)) return false
     const found = targetOf(top, path, check)
     if (found === null) return false
+    // A path that is not valid UTF-8 fails `submodulePaths`, not here.
     if (found === "missing") continue
     if (!ownFound(found, check)) return false
     if (!found.stat.isDirectory()) continue

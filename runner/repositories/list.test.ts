@@ -245,7 +245,8 @@ describe("the trust mark", () => {
       state: "refused",
       reason: {
         code: REFUSAL.folderUntrusted,
-        message: "Trust this folder on the Mac first.",
+        message:
+          "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
       },
     })
     expect(h.core.threads()).toEqual([])
@@ -423,7 +424,9 @@ describe("the trust mark", () => {
     )
     expect(ends.at(-1)?.event).toMatchObject({
       subtype: REFUSAL.folderUntrusted,
-      errors: ["Trust this folder on the Mac first."],
+      errors: [
+        "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+      ],
     })
   })
 
@@ -553,7 +556,9 @@ describe("the trust mark", () => {
     expect(result?.event).toMatchObject({
       status: "error",
       subtype: REFUSAL.folderUntrusted,
-      errors: ["Trust this folder on the Mac first."],
+      errors: [
+        "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+      ],
     })
     // The stopped turn ends after the refused one, and the row still reads
     // failed: the refused turn is the newer one.
@@ -1429,6 +1434,61 @@ describe("the trust mark", () => {
       0o666,
     )
   }, 20_000)
+
+  // Bug: a path that is not valid UTF-8 skipped the trust check. The
+  // runner read the name with a stand-in for each bad byte, found nothing
+  // at that path, and so checked nothing there. APFS rejects such a name.
+  test.skipIf(process.platform === "darwin")(
+    "a non-UTF-8 submodule path is not trusted",
+    async () => {
+      const h = harness()
+      const source = tempFolder("runner-trust-utf8-source-")
+      const top = tempFolder("runner-trust-utf8-top-")
+      const sh = (script: string) =>
+        expect(spawnSync("sh", ["-c", script, "sh", source, top]).status).toBe(
+          0,
+        )
+      sh(
+        'git -C "$1" init -q && git -C "$1" -c user.name=A -c user.email=a@example.com commit -q --allow-empty -m first && git -C "$2" init -q',
+      )
+      await trust(h, top)
+      sh(
+        'git -C "$2" -c protocol.file.allow=always submodule add -q "$1" "$(printf "s\\376")"',
+      )
+      const name = Buffer.from([0x73, 0xfe])
+      const config = Buffer.concat([
+        Buffer.from(`${join(top, ".git", "modules")}/`),
+        name,
+        Buffer.from("/config"),
+      ])
+      chmodSync(config, 0o666)
+      expect(h.core.repositories.trusted(top).kind).not.toBe("trusted")
+      // Only the index names this one: its git folder has a UTF-8 name.
+      const other = tempFolder("runner-trust-utf8-other-")
+      const sh2 = (script: string) =>
+        expect(
+          spawnSync("sh", ["-c", script, "sh", source, other]).status,
+        ).toBe(0)
+      sh2('git -C "$2" init -q')
+      await trust(h, other)
+      sh2(
+        'git -C "$2" -c protocol.file.allow=always submodule add -q --name lib "$1" "$(printf "s\\376")" && chmod 777 "$2/$(printf "s\\376")"',
+      )
+      expect(h.core.repositories.trusted(other).kind).not.toBe("trusted")
+      // Only a walk of a git folder reads these names.
+      const third = tempFolder("runner-trust-utf8-third-")
+      const sh3 = (script: string) =>
+        expect(spawnSync("sh", ["-c", script, "sh", third]).status).toBe(0)
+      sh3('git -C "$1" init -q')
+      await trust(h, third)
+      sh3('mkdir -m 700 "$1/.git/modules" "$1/.git/modules/$(printf "m\\376")"')
+      expect(h.core.repositories.trusted(third).kind).not.toBe("trusted")
+      sh3(
+        'rm -r "$1/.git/modules" && : > "$1/.git/hooks/$(printf "h\\376")" && chmod 666 "$1/.git/hooks/$(printf "h\\376")"',
+      )
+      expect(h.core.repositories.trusted(third).kind).not.toBe("trusted")
+    },
+  )
 
   // Bug: the rule refused a mark in the temp folder, but not a git folder,
   // an include, a hook folder or a program there. A sandbox lets an agent
