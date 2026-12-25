@@ -299,7 +299,8 @@ export function RepositoryPicker({
           </div>
         ) : pick.list.isError || repositories === undefined ? (
           <div className="p-2">
-            <ListError list={pick.list} />
+            {/* The error line of the composer is the live alert. */}
+            <ListError list={pick.list} live={false} />
           </div>
         ) : (
           <>

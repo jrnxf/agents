@@ -323,12 +323,18 @@ function FieldSkeleton({ workflows }: { workflows: boolean }) {
 
 export function ListError({
   list,
+  live = true,
 }: {
   list: ReturnType<typeof useRepositories>
+  /**
+   * False when another alert on the page already says that the list
+   * failed, so a screen reader reads the text once.
+   */
+  live?: boolean
 }) {
   return (
     <div
-      role="alert"
+      role={live ? "alert" : undefined}
       className="flex min-h-8 items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-1 text-xs leading-5 text-muted-foreground"
     >
       Couldn’t read the repositories.
@@ -336,10 +342,14 @@ export function ListError({
         type="button"
         variant="outline"
         size="xs"
+        // No hover while it reads again. The label is in the foreground,
+        // as on the error line of the composer.
+        className="aria-disabled:pointer-events-none"
         disabled={list.isFetching}
+        focusableWhenDisabled
         onClick={() => void list.refetch()}
       >
-        Try again
+        <span className="text-foreground">Try again</span>
       </Button>
     </div>
   )

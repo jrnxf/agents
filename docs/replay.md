@@ -72,15 +72,17 @@ A skeleton must take the shape of the page that loads after it, so nothing moves
 ```sh
 bun run shape                # 195x700
 bun run shape --width 390
+bun run shape --trusted      # no trust row: the browser trusts every folder
+bun run shape --long         # long repository names
 ```
 
 It writes to `replays/shape-<width>-<time>/`:
 
-- `report.md`: the top and the height of each part, in the skeleton and after load, for each visit. The parts are the header, the repository label, the chips and the composer.
+- `report.md`: the top and the height of each part, in the skeleton and after load, for each visit. The parts are the header, the repository label, the chips, the trust row and the composer. The trust row shows only for a folder that the browser does not trust, so it must show in both frames or in neither.
 - `first-skeleton.png`, `first-loaded.png`, `repeat-skeleton.png`, `repeat-loaded.png`.
 - `shape.json`: each frame where a part moved.
 
-The command exits 1 when a part has another height or top after load, and 2 when it cannot measure. For example, a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part gives 2. A missing part gives 2 also when another part moved.
+The command exits 1 when a part has another height or top after load on the repeat visit, and 2 when it cannot measure. For example, a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part gives 2. A missing part gives 2 also when another part moved.
 
 `--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--out <dir>` the output folder. `--no-build` uses the build that is there.
 

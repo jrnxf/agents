@@ -1,6 +1,6 @@
 # At 195px the new thread page shows a trust row that the skeleton does not draw
 
-Status: open. Found in the review of PR 866. Not built.
+Status: built in the branch t3/ui-fine-tune-new-thread (draft pull request). Found in the review of PR 866.
 
 Spec: [the desktop shell](../spec.md), section 4, rule 7 (skeleton rows in the shape of the final rows, with no layout shift). The page is in [the screens of a thread](../../thread-screens/spec.md), section 5.13, the new thread.
 
@@ -30,6 +30,12 @@ Also size the bars of the chip skeleton so that they wrap to the same number of 
 ## Tests
 
 No new test. The repo rule says a browser test does not assert a layout. PR 866 added a shape check for this skeleton. Extend that check to the trust row.
+
+## What the build did
+
+- The phone page saves the label of each repository chip and whether the trust row showed for the first one. The skeleton draws the chips and the trust row with clear text under the bars, so they wrap to the same lines at any width.
+- The desktop page saves the height of its composer at rest. The skeleton takes it at the same width, so a long repository name that wraps the foot does not move the page.
+- `bun run shape` measures the trust row, and takes `--trusted` and `--long`. It fails only on the repeat visit.
 
 ## Dependencies
 

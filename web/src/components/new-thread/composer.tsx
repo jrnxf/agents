@@ -136,6 +136,31 @@ function useHeldBox(
   }, [field, held])
 }
 
+/**
+ * Puts focus on the field when a read again gives the list. The error line
+ * leaves with its Try again control, so focus that was on it falls to the
+ * body. Focus that the owner moved elsewhere during the read stays there.
+ */
+function useFocusAfterList(
+  field: React.RefObject<HTMLTextAreaElement | null>,
+  failed: boolean,
+  listed: boolean,
+) {
+  const wasFailed = React.useRef(false)
+  React.useEffect(() => {
+    if (failed) {
+      wasFailed.current = true
+      return
+    }
+    if (!wasFailed.current) return
+    wasFailed.current = false
+    const active = document.activeElement
+    if (listed && (active === null || active === document.body)) {
+      field.current?.focus({ preventScroll: true })
+    }
+  }, [field, failed, listed])
+}
+
 /** The value, once it has not changed for `ms`. */
 function useSettled(value: string, ms: number): string {
   const [settled, setSettled] = React.useState(value)
@@ -279,6 +304,7 @@ export function NewThreadComposer({
     resting,
   )
   useHeldBox(field, listLate)
+  useFocusAfterList(field, listFailed, repositoryPick.list.data !== undefined)
 
   React.useImperativeHandle(
     ref,
@@ -500,7 +526,7 @@ export function NewThreadComposer({
               type="button"
               variant="outline"
               size="xs"
-              className="ml-auto"
+              className="ml-auto aria-disabled:pointer-events-none"
               disabled={repositoryPick.list.isFetching}
               focusableWhenDisabled
               onClick={() => void repositoryPick.list.refetch()}

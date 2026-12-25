@@ -62,6 +62,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -99,12 +100,61 @@ const CHIP_BARS = [
 ]
 
 /**
+ * Where the browser keeps the box of the desktop composer at rest from the
+ * last visit: its width and height. A long repository name wraps the foot
+ * to a second row, so the skeleton takes that height at the same width.
+ */
+const DESKTOP_BOX = "new-thread-protocol-composer-box"
+type DesktopBox = { width: number; height: number }
+
+/** Saves the box of the composer while `resting`, and not while hidden. */
+function useSavedDesktopBox(
+  slot: React.RefObject<HTMLDivElement | null>,
+  resting: boolean,
+) {
+  React.useEffect(() => {
+    const root = slot.current?.querySelector<HTMLElement>(
+      "[data-slot=composer]",
+    )
+    if (!resting || !root) return
+    const observer = new ResizeObserver(() => {
+      if (root.clientWidth === 0) return
+      remember(DESKTOP_BOX, {
+        width: root.offsetWidth,
+        height: root.offsetHeight,
+      } satisfies DesktopBox)
+    })
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [slot, resting])
+}
+
+/**
  * The page while the runner loads: the prompt as it will show, and the box
  * of the composer at its size, with the chips and the picks as bars.
  */
 export function ProtocolNewThreadSkeleton() {
   const phone = useIsPhone()
   if (phone) return <PhoneNewThreadSkeleton />
+  return <DesktopNewThreadSkeleton />
+}
+
+function DesktopNewThreadSkeleton() {
+  const box = React.useRef<HTMLDivElement>(null)
+  // The saved height, before paint, at the same width.
+  React.useLayoutEffect(() => {
+    const node = box.current
+    const saved = recall<DesktopBox>(DESKTOP_BOX)
+    if (
+      node === null ||
+      saved === null ||
+      typeof saved.height !== "number" ||
+      saved.width !== node.offsetWidth
+    ) {
+      return
+    }
+    node.style.height = `${saved.height}px`
+  }, [])
   return (
     <div
       data-screen="new-thread"
@@ -115,7 +165,10 @@ export function ProtocolNewThreadSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col">
         <NewThreadPrompt />
         <div className={composerColumn}>
-          <div className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5">
+          <div
+            ref={box}
+            className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5"
+          >
             <span className="flex h-5 items-center px-1">
               <Skeleton className="h-3 w-32" />
             </span>
@@ -133,15 +186,61 @@ export function ProtocolNewThreadSkeleton() {
   )
 }
 
-/** The repository chips of the phone page, as bars. */
+/** The repository chips of the phone page, as bars, for a first visit. */
 const CHIP_SKELETONS = [
   "h-8.5 w-28 overflow-hidden rounded-lg",
   "h-8.5 w-24 overflow-hidden rounded-lg",
   "h-8.5 w-32 overflow-hidden rounded-lg",
 ]
 
+/** The box of a repository chip of the phone page, and of its skeleton. */
+const CHIP_BOX =
+  "inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm"
+
+/** The "Trust it on the Mac first" row, and its skeleton. */
+const TRUST_ROW = "mt-3 flex items-center gap-1.5 text-sm"
+
+/**
+ * Where the browser keeps the shape of the phone page from the last visit:
+ * the label of each repository chip, and whether the trust row showed. The
+ * skeleton draws the same chips and row with clear text, so they wrap to
+ * the same lines at any width, and the page does not move at the swap.
+ */
+const PHONE_SHAPE = "new-thread-phone-shape"
+type PhoneShape = { chips: string[]; trust: boolean }
+
+/** The phone shape of the last visit, if it is whole. */
+function recallPhoneShape(): PhoneShape | null {
+  const shape = recall<Partial<PhoneShape>>(PHONE_SHAPE)
+  if (
+    shape === null ||
+    !Array.isArray(shape.chips) ||
+    !shape.chips.every((chip) => typeof chip === "string") ||
+    typeof shape.trust !== "boolean"
+  ) {
+    return null
+  }
+  return { chips: shape.chips, trust: shape.trust }
+}
+
+/**
+ * Saves the shape that the next visit opens with: the chips of the list, and
+ * the trust row of the first one, which the page picks when it opens. Only
+ * a shape that differs from the saved one is written.
+ */
+function useSavedPhoneShape(shape: PhoneShape | null) {
+  const text = shape === null ? null : JSON.stringify(shape)
+  React.useEffect(() => {
+    if (text === null) return
+    if (JSON.stringify(recallPhoneShape()) === text) return
+    remember(PHONE_SHAPE, JSON.parse(text))
+  }, [text])
+}
+
 /** The phone page while the runner loads, in the shape of the phone page. */
 function PhoneNewThreadSkeleton() {
+  const [shape] = React.useState(recallPhoneShape)
+  const chips = shape !== null && shape.chips.length > 0 ? shape.chips : null
   return (
     <div
       data-screen="new-thread"
@@ -154,12 +253,37 @@ function PhoneNewThreadSkeleton() {
           <Skeleton className="h-3 w-20" />
         </span>
         <div className="flex flex-wrap gap-1.5">
-          {CHIP_SKELETONS.map((bar) => (
-            <div key={bar} className={bar}>
-              <Skeleton className="size-full" />
-            </div>
-          ))}
+          {chips === null
+            ? CHIP_SKELETONS.map((bar) => (
+                <div key={bar} className={bar}>
+                  <Skeleton className="size-full" />
+                </div>
+              ))
+            : chips.map((label, index) => (
+                // The chip box as the bar: the fill runs under its clear
+                // border, so the bar has the size of the chip. The classes
+                // of the box are the ones of CHIP_BOX.
+                <div
+                  // Two folders can share a label, and the list keeps its order.
+                  key={index}
+                  aria-hidden
+                  className="inline-flex h-8.5 max-w-full animate-pulse items-center gap-1.5 rounded-lg border border-transparent bg-muted px-3 text-sm text-transparent motion-reduce:animate-none"
+                >
+                  <span className="size-4 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </div>
+              ))}
         </div>
+        {chips !== null && shape?.trust === true && (
+          <p className={TRUST_ROW}>
+            <Skeleton className="size-4 shrink-0" />
+            {/* Clear text under a bar: it wraps as the row wraps. */}
+            <span className="relative min-w-0 text-transparent">
+              {TRUST_ON_MAC}
+              <Skeleton className="absolute inset-0" />
+            </span>
+          </p>
+        )}
       </div>
       <div className={cn(composerColumn, PHONE_COMPOSER)}>
         <div className="h-23 overflow-hidden rounded-2xl">
@@ -399,6 +523,21 @@ export function ProtocolNewThreadPage({
   // the mode and the model in the plus sheet. It has no folder dialog and no
   // trust dialog: a new folder and its trust start on the Mac.
   const phone = useIsPhone()
+  const first = listed[0]
+  useSavedPhoneShape(
+    phone && first !== undefined
+      ? {
+          chips: listed.map((one) => one.label),
+          trust: trust.needsTrust(first.folder),
+        }
+      : null,
+  )
+  const composerSlot = React.useRef<HTMLDivElement>(null)
+  const errorLine = reason ?? noProviders ?? error ?? unreachable
+  useSavedDesktopBox(
+    composerSlot,
+    !phone && !missing && errorLine === null && text === "",
+  )
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)
   const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
@@ -451,7 +590,10 @@ export function ProtocolNewThreadPage({
                     nativeButton
                     render={<button type="button" aria-label={choice.label} />}
                     title={choice.folder}
-                    className="inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted"
+                    className={cn(
+                      CHIP_BOX,
+                      "outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted",
+                    )}
                   >
                     <RepoMark
                       label={choice.label}
@@ -465,7 +607,7 @@ export function ProtocolNewThreadPage({
               {untrusted && (
                 <p
                   data-slot="new-thread-trust-on-mac"
-                  className="mt-3 flex items-center gap-1.5 text-sm text-muted-foreground"
+                  className={cn(TRUST_ROW, "text-muted-foreground")}
                 >
                   <ShieldAlertIcon aria-hidden className="size-4" />
                   {TRUST_ON_MAC}
@@ -516,7 +658,11 @@ export function ProtocolNewThreadPage({
       <PageHeader title="New thread" />
       <div className="flex min-h-0 flex-1 flex-col">
         <NewThreadPrompt />
-        <div data-slot="new-thread-composer" className={composerColumn}>
+        <div
+          ref={composerSlot}
+          data-slot="new-thread-composer"
+          className={composerColumn}
+        >
           <ComposerShell
             field={renderField}
             onSubmit={submit}
