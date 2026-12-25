@@ -622,7 +622,7 @@ export function buildTranscript(
     },
   }))
 
-  // A run of agents is one segment with one run of the model, and no
+  // A run of tiller is one segment with one run of the model, and no
   // session event of its own: its messages are steers.
   const placed = sessionItems<TranscriptItem>({
     segment: { id: run.id, view, items: [] },

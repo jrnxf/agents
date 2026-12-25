@@ -770,7 +770,7 @@ Added on 2026-12-05, after M2 gave the platform its public webhook path. The own
 ```ts
 triggers: [
   manual({ input: { label: "Task", required: true } }),
-  issueLabel({ label: "ready-for-builder", repository: "jrnxf/agents" }),
+  issueLabel({ label: "ready-for-builder", repository: "jrnxf/tiller" }),
 ],
 ```
 

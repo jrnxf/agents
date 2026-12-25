@@ -300,7 +300,7 @@ function computerName(): Promise<string> {
   })
 }
 
-/** The name of this device on the hub: "Agents on <computer name>". */
+/** The name of this device on the hub: "tiller on <computer name>". */
 async function deviceName(): Promise<string> {
   // The hub takes 100 characters, and no control or format character.
   const computer = (await computerName())

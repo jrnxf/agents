@@ -31,7 +31,7 @@ import { signIn, type SignedIn } from "@/tests/support/sign-in"
 import type { Notification } from "../notify/channel"
 import type { ApiError } from "./api-types"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 
 let postgres: TestPostgres
 let db: Db

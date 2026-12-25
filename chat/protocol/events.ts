@@ -3,7 +3,7 @@
 // platform/runtime makes them from SDK messages. They are plain JSON, so the
 // event log, the SSE stream, the fake runner and the browser can share them.
 // This file imports nothing from the platform (the chat-wall lint rule), so
-// no app that imports the protocol door needs the SDK or agents code.
+// no app that imports the protocol door needs the SDK or tiller code.
 //
 // Left out on purpose:
 // - Tool input deltas (input_json_delta), except the command of a Bash

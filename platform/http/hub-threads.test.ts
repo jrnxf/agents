@@ -45,7 +45,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   const config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   const registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),
@@ -888,7 +888,7 @@ test("a quiet stream ends past its age, and the reader goes on from its cursor",
   const aged = startServer({
     config: loadConfig({
       DATABASE_URL: postgres.url,
-      PUBLIC_ORIGIN: "https://agents.example.com",
+      PUBLIC_ORIGIN: "https://tiller.example.com",
     }),
     deps: {
       registry: await loadRegistry(

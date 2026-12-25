@@ -1,7 +1,7 @@
 {
   "$schema": "https://ui.shadcn.com/schema/registry.json",
   "name": "agents",
-  "homepage": "https://github.com/jrnxf/agents",
+  "homepage": "https://github.com/jrnxf/tiller",
   "items": [
     {
       "name": "chat-elements",

@@ -1,5 +1,5 @@
 // The bug: an edit of the run profile of this repository breaks a rule of
-// the loader, so the approval page refuses it, and each run on jrnxf/agents
+// the loader, so the approval page refuses it, and each run on jrnxf/tiller
 // falls back to the platform defaults, no Postgres and no check.
 
 import { expect, test } from "bun:test"

@@ -31,7 +31,7 @@ import type { Registry } from "@/platform/registry"
 
 const baseEnv = {
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: "https://agents.example.com",
+  PUBLIC_ORIGIN: "https://tiller.example.com",
 }
 const withPush = loadConfig({
   ...baseEnv,

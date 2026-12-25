@@ -42,7 +42,7 @@ import type {
 const GIB = 1024 ** 3
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-  PUBLIC_ORIGIN: "https://agents.example.com",
+  PUBLIC_ORIGIN: "https://tiller.example.com",
   SANDBOX_MEMORY_TOTAL_MB: "10240",
   SANDBOX_KEEP_DAYS: "3",
 })

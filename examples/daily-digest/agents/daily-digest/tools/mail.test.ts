@@ -46,7 +46,7 @@ function config(overrides: Partial<MailConfig> = {}): MailConfig {
 function makeTool(overrides: Partial<MailConfig> = {}) {
   return createMailSendTool({
     config: () => config(overrides),
-    publicOrigin: () => "https://agents.example.com",
+    publicOrigin: () => "https://tiller.example.com",
     now: () => new Date("2025-11-29T07:00:00Z"),
     insecure: true,
   })
@@ -108,13 +108,13 @@ describe("mail.send", () => {
     expect(raw).toContain("2025-11-29 · 07:00 UTC")
     expect(raw).toContain("+ New ferry route opens")
     expect(raw).toContain("- Library hours change")
-    expect(raw).toContain("Open the run: https://agents.example.com/runs/run-1")
+    expect(raw).toContain("Open the run: https://tiller.example.com/runs/run-1")
     // The HTML part.
     expect(raw).toContain("<html")
     expect(raw).toContain("## matters most")
     expect(raw).toContain("It cuts the trip to the island in half.")
     expect(raw).toContain("news.example.org")
-    expect(raw).toContain('href="https://agents.example.com/runs/run-1"')
+    expect(raw).toContain('href="https://tiller.example.com/runs/run-1"')
     expect(result).toEqual({
       sent: true,
       messageId: mailMessageId("run-1", "toolu_01", "agents@example.com"),

@@ -49,7 +49,7 @@ export function createClient(origin: string, token?: string): ServiceClient {
   // stays on the error, so readEvents does not try a 4xx again.
   function notAgents(response: Response, what: string): ServiceError {
     return new ServiceError(
-      `${origin} does not answer as an agents service (status ${response.status}, ${what}). Name the service with --url or AGENTS_URL.`,
+      `${origin} does not answer as a tiller service (status ${response.status}, ${what}). Name the service with --url or AGENTS_URL.`,
       response.status,
     )
   }

@@ -1,6 +1,6 @@
 # daily digest
 
-A full project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/agents). Each morning the agent reads a list of RSS and Atom feeds, picks the items it did not send before, and mails one digest. It uses the plan pool, the store, two tools of its own, a mail template and a result schema. Copy this folder to start a project that does more than [the starter](../starter).
+A full project that runs one agent on [tiller](https://github.com/jrnxf/tiller). Each morning the agent reads a list of RSS and Atom feeds, picks the items it did not send before, and mails one digest. It uses the plan pool, the store, two tools of its own, a mail template and a result schema. Copy this folder to start a project that does more than [the starter](../starter).
 
 ## What is here
 
@@ -23,4 +23,4 @@ A full project that runs one agent on [@jrnxf/agents](https://github.com/jrnxf/a
 
 A run with no new item sends no mail. Its result says "No new items, no digest sent".
 
-[Agents](https://github.com/jrnxf/agents/blob/main/docs/agents.md) explains each field of `defineAgent`.
+[Agents](https://github.com/jrnxf/tiller/blob/main/docs/agents.md) explains each field of `defineAgent`.

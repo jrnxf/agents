@@ -675,7 +675,7 @@ describe("the query of the newest samples", () => {
 })
 
 describe("GET /api/usage", () => {
-  const origin = "https://agents.example.com"
+  const origin = "https://tiller.example.com"
   let own: Db
   let executor: Executor
   let server: HttpServer
