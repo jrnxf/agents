@@ -2320,6 +2320,12 @@ describe("a git folder that another thread can write", () => {
       ],
       () => "remote.origin.pushurl",
     ],
+    // Git takes any character but a newline in a quoted subsection.
+    [
+      "a remote under any subsection",
+      (writable) => [["remote.x\u2028y.url", join(writable, "bare.git")]],
+      () => "remote.x\u2028y.url",
+    ],
     [
       "an insteadOf to a file:// folder",
       (writable) => [
