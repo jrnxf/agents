@@ -902,7 +902,7 @@ function legacyRemotes(
  * there too: a command can leave that work tree before its words run (`cd
  * ..`, `cd ~`, `cd {.,}{.,}`), and
  * git writes no command to the config of a submodule. False when git fails,
- * or when a command holds a path that the rule cannot know.
+ * or when the config holds a path that the rule cannot read (`ConfigPaths`).
  */
 function ownConfig(
   base: string,
@@ -1076,8 +1076,8 @@ function ownWay(
  * the config of the git folder that it takes. `inside` holds the folders
  * where the git folder of a submodule must be, or null for the repository
  * of the mark. Each path that it reads in the temp folder is refused
- * (`walk`). False when git fails, or when a command holds a path that the
- * rule cannot know.
+ * (`walk`). False when git fails, or when a config holds a path that the
+ * rule cannot read (`ConfigPaths`).
  */
 function ownGit(
   real: string,
