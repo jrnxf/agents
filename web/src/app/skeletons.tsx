@@ -9,7 +9,8 @@ import { nowLabel } from "@/api/home-view"
 import {
   type FootFaces,
   footFaces,
-  readFootFaces,
+  footKey,
+  keptFootFaces,
   type StartAgent,
   textAgents,
 } from "@/api/new-thread-view"
@@ -49,7 +50,6 @@ import {
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
-import type { ApiAgentEntry } from "@platform/http/api-types"
 import type { ReactNode } from "react"
 
 /** Gives the skeleton the height that the section had at this width on the last visit. */
@@ -338,29 +338,6 @@ const NEW_THREAD_BARS = {
 }
 
 /**
- * The faces of the foot that the composer had at rest on the last visit,
- * or null: none kept, a broken value, or an agent that the composer will
- * not open on (one that the cached agents lack, or not the agent of
- * Settings). The agents are not in yet, so a kept agent that the service
- * removed still draws.
- */
-function keptFaces(
-  agents: readonly ApiAgentEntry[] | undefined,
-  wantedAgent: string | undefined,
-): FootFaces | null {
-  const faces = readFootFaces(recall(COMPOSER_FOOT))
-  if (faces === null) return null
-  if (wantedAgent !== undefined && wantedAgent !== faces.agent) return null
-  if (
-    agents !== undefined &&
-    !textAgents(agents).some((agent) => agent.id === faces.agent)
-  ) {
-    return null
-  }
-  return faces
-}
-
-/**
  * The new thread page while the agents load: the hero, the box of the
  * composer with its foot, and one row of chips. The foot draws the faces
  * that the composer had at rest on the last visit, at their real widths.
@@ -369,13 +346,28 @@ function keptFaces(
  * of its last run from the runs that the loader read, so a long name wraps
  * the foot here as it does in the real composer.
  */
-export function NewThreadSkeleton({ agent }: { agent?: StartAgent }) {
+export function NewThreadSkeleton({
+  agent,
+  url,
+}: {
+  agent?: StartAgent
+  /** The agent of the URL. */
+  url: string | undefined
+}) {
   const client = useQueryClient()
   const wanted = useWantedDefaults()
   let faces: FootFaces | null
   if (agent === undefined) {
+    // The agents are not in yet on a cold load, so a kept agent that the
+    // service removed still draws.
     const agents = client.getQueryData(agentsQuery.queryKey)?.agents
-    faces = keptFaces(agents, wanted.agent)
+    faces = keptFootFaces(
+      recall(COMPOSER_FOOT),
+      footKey(url, wanted),
+      agents === undefined
+        ? undefined
+        : textAgents(agents).map((entry) => entry.id),
+    )
   } else {
     const runs = client.getQueryData(recentQuery(agent.id).queryKey)?.runs ?? []
     // A repository that the last list did not have draws as no pick.

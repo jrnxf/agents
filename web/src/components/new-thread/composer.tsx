@@ -10,6 +10,8 @@ import { sizeLabel } from "@/api/attachments"
 import {
   type FootFaces,
   footFaces,
+  type FootKey,
+  footKey,
   openingAgent,
   repositoryMode,
   type StartAgent,
@@ -91,12 +93,16 @@ function useRestingBox(
 export const COMPOSER_FOOT = "new-thread-composer-foot"
 
 /**
- * Remembers the faces of the foot while the composer is at rest. Only faces
- * that differ from the ones this tab last wrote or read are written.
+ * Remembers the faces of the foot while the composer is at rest, with the
+ * key they hold under. Only a value that differs from the one this tab last
+ * wrote or read is written.
  */
-function useRestingFaces(faces: FootFaces | null, resting: boolean) {
+function useRestingFaces(
+  kept: { key: FootKey; faces: FootFaces } | null,
+  resting: boolean,
+) {
   const written = React.useRef<string>(undefined)
-  const text = faces === null ? null : JSON.stringify(faces)
+  const text = kept === null ? null : JSON.stringify(kept)
   React.useEffect(() => {
     if (!resting || text === null) return
     written.current ??= JSON.stringify(recall(COMPOSER_FOOT))
@@ -252,7 +258,12 @@ export function NewThreadComposer({
     !start.isError
   useRestingBox(field, resting)
   useRestingFaces(
-    agent === undefined ? null : footFaces(agent, wanted, repository),
+    agent === undefined
+      ? null
+      : {
+          key: footKey(wantedAgent, wanted),
+          faces: footFaces(agent, wanted, repository),
+        },
     resting,
   )
   useHeldBox(field, listLate)
@@ -297,6 +308,9 @@ export function NewThreadComposer({
       onSuccess: async ({ run }) => {
         setLeaving(true)
         rememberStart({ agent: agent.id, model, effort: auto ? null : effort })
+        // The repository picked here is now the last one of the agent, so
+        // the kept faces may name an old one.
+        if (repoPicked) remember(COMPOSER_FOOT, null)
         // The thread page reads the run first. It loads here, so the page
         // opens with no skeleton and the motion plays on the real page.
         await client.prefetchQuery(runQuery(run.chain))

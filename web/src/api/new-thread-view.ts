@@ -139,10 +139,57 @@ const isEffortFace = (value: unknown): value is EffortFace =>
   typeof value.label === "string"
 
 /**
- * The faces that the browser kept, or null when the value is not one: an
- * older shape, or an edit by hand. The skeleton then draws plain bars.
+ * What the composer opened on, kept with its faces: the agent of the URL,
+ * and the agent, model and effort that Settings or "Last used" named.
+ * Faces kept under other values are stale.
  */
-export function readFootFaces(value: unknown): FootFaces | null {
+export type FootKey = {
+  url: string | null
+  agent: string | null
+  model: string | null
+  effort: string | null
+}
+
+export function footKey(
+  url: string | undefined,
+  wanted: {
+    agent: string | undefined
+    model: string | undefined
+    effort: Effort | undefined
+  },
+): FootKey {
+  return {
+    url: url ?? null,
+    agent: wanted.agent ?? null,
+    model: wanted.model ?? null,
+    effort: wanted.effort ?? null,
+  }
+}
+
+const KEY_FIELDS = ["url", "agent", "model", "effort"] as const
+
+/**
+ * The faces that the browser kept, when they still hold. Null for a value
+ * that is not one (an older shape, an edit by hand), for faces kept under
+ * another key (a start changed "Last used", Settings changed, or the URL
+ * names another agent), and for an agent that the cached agents lack. The
+ * skeleton then draws plain bars.
+ */
+export function keptFootFaces(
+  value: unknown,
+  key: FootKey,
+  agentIds: readonly string[] | undefined,
+): FootFaces | null {
+  if (!isRecord(value) || !isRecord(value.key)) return null
+  const kept = value.key
+  if (KEY_FIELDS.some((field) => kept[field] !== key[field])) return null
+  const faces = readFootFaces(value.faces)
+  if (faces === null) return null
+  if (agentIds !== undefined && !agentIds.includes(faces.agent)) return null
+  return faces
+}
+
+function readFootFaces(value: unknown): FootFaces | null {
   if (!isRecord(value)) return null
   const { agent, repository, model, effort } = value
   if (typeof agent !== "string" || agent === "") return null
