@@ -85,7 +85,7 @@ Read the README of that repository first, then follow its "Install" section step
 Rules:
 - Use Bun 1.4.5 or later and PostgreSQL 17. Check what I have first.
 - Ask me before you install a system package (Bun, PostgreSQL) or run `sudo`.
-- Install the app with `bun add --exact @jrnxf/tiller@next`.
+- Install the app from the `.tgz` file of the latest GitHub release of that repository, as the README shows. The app is not on npm.
 - Start my project from `examples/starter`. Ask me where to put it.
 - Run the app only as `./node_modules/.bin/tiller`. Never run `bunx tiller`, which is a different package.
 - Never print, log or commit a secret. Never ask me for one in chat.
@@ -117,16 +117,16 @@ Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and
 
 Your agents live in a project of your own. Start it from [examples/starter](examples/starter), which has one agent, its test and a CI workflow. [examples/daily-digest](examples/daily-digest) is a fuller project with its own tools, a mail and tests.
 
-Copy the starter, then install the app from npm:
+Copy the starter, then install the app from the `.tgz` file of a [GitHub release](https://github.com/jrnxf/tiller/releases). The app is not on npm. Put the version of the latest release in both places of the URL. The first release with this file name is `0.1.0-pre.36`.
 
 ```sh
 git clone https://github.com/jrnxf/tiller
-cp -r agents/examples/starter my-agents
+cp -r tiller/examples/starter my-agents
 cd my-agents
-bun add --exact @jrnxf/tiller@next
+bun add @jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v<version>/jrnxf-tiller-<version>.tgz
 ```
 
-`bun.lock` keeps the hash of the package, so CI installs the same copy. To update, run `bun add --exact @jrnxf/tiller@next` again.
+`bun.lock` keeps the hash of the file, so CI installs the same copy. To update, run `bun add` again with the URL of the new release. Issue 05 of the tiller identifiers spec replaces this pin with a config folder.
 
 Check the project. The last command prints `hello`, the id of each agent it found.
 

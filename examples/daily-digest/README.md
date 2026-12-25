@@ -14,7 +14,7 @@ A full project that runs one agent on [tiller](https://github.com/jrnxf/tiller).
 
 ## Start
 
-1. Install the packages: `bun install`. Until `@jrnxf/tiller` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball. After a new pack with the same version, run `bun install --force`. A plain `bun install` keeps the old copy, because the name of the tarball is the same.
+1. Install the packages: `bun install`. `package.json` installs `@jrnxf/tiller` from the `.tgz` file of a [GitHub release](https://github.com/jrnxf/tiller/releases), because the app is not on npm. To update, run `bun add @jrnxf/tiller@<URL of the new .tgz file>`. Issue 05 of the tiller identifiers spec replaces this pin with a config folder.
 2. Check the agent: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `daily-digest`. The tests start a throwaway PostgreSQL 17, so they need `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`.
 3. Copy `.env.example` to `.env`. Set a PostgreSQL 17 database, a plan token from `claude setup-token` and the six mail variables.
 4. Start the service: `bun run start`.

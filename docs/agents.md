@@ -8,7 +8,7 @@ This page explains how to write an agent for `@jrnxf/tiller`. An agent is one fo
 
 Your project needs these parts:
 
-- `package.json` with `@jrnxf/tiller` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from npm with `bun add --exact @jrnxf/tiller@next`.
+- `package.json` with `@jrnxf/tiller` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from the `.tgz` file of a GitHub release, with the version of the latest release in both places of the URL: `bun add @jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v<version>/jrnxf-tiller-<version>.tgz`. The app is not on npm. The first release with this file name is `0.1.0-pre.36`. Issue 05 of the tiller identifiers spec replaces this pin with a config folder.
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
 - `agents/`: one folder for each agent.
 - `skills/` (optional): the skills that agents with a workspace can load, one folder for each, as `skills/<name>/SKILL.md` and its support files. See the `skills` field of [Workspace](#workspace).

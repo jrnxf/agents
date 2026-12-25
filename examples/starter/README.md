@@ -10,7 +10,7 @@ A small project that runs one agent on [tiller](https://github.com/jrnxf/tiller)
 
 ## Start
 
-1. Install the packages: `bun install`. Commit the `bun.lock` that it writes. Until `@jrnxf/tiller` is on npm, pack it from a clone of the app (`bun pm pack`) and set the dependency to `file:` and the path of that tarball. After a new pack with the same version, run `bun install --force`. A plain `bun install` keeps the old copy, because the name of the tarball is the same.
+1. Install the packages: `bun install`. Commit the `bun.lock` that it writes. `package.json` installs `@jrnxf/tiller` from the `.tgz` file of a [GitHub release](https://github.com/jrnxf/tiller/releases), because the app is not on npm. To update, run `bun add @jrnxf/tiller@<URL of the new .tgz file>`. Issue 05 of the tiller identifiers spec replaces this pin with a config folder.
 2. Check the agents: `bun run typecheck`, `bun run test` and `bun run check`. The last one prints `hello`.
 3. Copy `.env.example` to `.env`, and set a PostgreSQL 17 database and a plan token from `claude setup-token`.
 4. Start the service: `bun run start`. It applies the migrations, then serves the console at `PUBLIC_ORIGIN`.

@@ -9,7 +9,7 @@
       "title": "Chat elements",
       "description": "The AI Elements that the chat parts build on: conversation, message, prompt input, queue, tool, reasoning and thinking, with the theme tokens of the chat.",
       "dependencies": [
-        "@jrnxf/tiller",
+        "@jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v0.1.0-pre.36/jrnxf-tiller-0.1.0-pre.36.tgz",
         "lucide-react",
         "remark-breaks",
         "streamdown"
@@ -217,7 +217,7 @@
       "title": "Chat transcript",
       "description": "The transcript of a chat session: turns, steps, tool calls, messages, code, diff and terminal blocks, markers and the approval card. It takes the state of the chat client as props.",
       "dependencies": [
-        "@jrnxf/tiller",
+        "@jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v0.1.0-pre.36/jrnxf-tiller-0.1.0-pre.36.tgz",
         "@tanstack/react-pacer",
         "lucide-react"
       ],
@@ -331,7 +331,10 @@
       "type": "registry:block",
       "title": "Chat composer",
       "description": "The composer shell of a chat session: the text box, the attachments slot, the send and cancel buttons, and the queue of messages that wait.",
-      "dependencies": ["@jrnxf/tiller", "lucide-react"],
+      "dependencies": [
+        "@jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v0.1.0-pre.36/jrnxf-tiller-0.1.0-pre.36.tgz",
+        "lucide-react"
+      ],
       "registryDependencies": [
         "@tiller/chat-elements",
         "button",
