@@ -383,9 +383,13 @@ function addCommand(
   }
   // A word is free only when each simple command is git: a command before
   // it can change what `git` runs. Where git keeps the `!`, no word is free.
-  const all = commandsOf(bang ? text.slice(1) : command)
+  const body = bang ? text.slice(1) : command
+  const all = commandsOf(body)
   const gitOnly =
-    (!bang || drops) && all.every((parts) => parts[0]?.word === "git")
+    bang &&
+    drops &&
+    wordsOf(body).join("\0") === wordsOf(body, true).join("\0") &&
+    all.every((parts) => parts[0]?.word === "git")
   for (const parts of all) {
     const free = gitOnly ? gitArgs(parts) : new Set<number>()
     const words: string[] = []
