@@ -1547,8 +1547,10 @@ export type AllRunsFilter = {
 export type AllRunsCursor = { ms: number; id: string }
 
 // Runs of one millisecond are told apart by id, so a page never cuts between
-// two of them and loses one.
-const stamp = sql`date_trunc('milliseconds', ${runs.createdAt})`
+// two of them and loses one. The zone argument makes the call immutable, so
+// `runs_created_ms_idx` holds it and the newest page reads no sort. A cut
+// to the millisecond is the same in each zone.
+const stamp = sql`date_trunc('milliseconds', ${runs.createdAt}, 'UTC')`
 
 function allRunsWhere(filter: AllRunsFilter): SQL | undefined {
   return and(
