@@ -2204,6 +2204,11 @@ describe("a git folder that another thread can write", () => {
       "a program",
       (writable) => ["core.fsmonitor", join(writable, "monitor.sh")],
     ],
+    // Git takes any character but a newline in a quoted subsection.
+    [
+      "a program under a key with any subsection",
+      (writable) => ["filter.x\u2028y.clean", join(writable, "clean.sh")],
+    ],
     [
       "a hooks path through a link in the folder",
       (writable) => {

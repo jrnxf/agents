@@ -82,19 +82,20 @@ const COMMAND_KEY = new RegExp(
       "svn(-remote\\..+)?\\.authorsprog",
     ].join("|") +
     ")$",
+  "s",
 )
 
 /**
  * The keys whose value runs as a shell command only when it starts with
  * `!`: an alias, and the update mode of a submodule.
  */
-const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/s
 
 /**
  * The keys whose value is a remote address: an `ext::` address is a command
  * that git runs (git-remote-ext(1)).
  */
-const URL_KEY = /^remote\..+\.(url|pushurl)$/
+const URL_KEY = /^remote\..+\.(url|pushurl)$/s
 
 /** The prefix of an address of the `ext` transport. */
 const EXT = "ext::"
@@ -259,7 +260,7 @@ function folderOf(path: string): string {
  * when it is not the name of a remote.
  */
 const REMOTE_KEY =
-  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/
+  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/s
 
 /**
  * The path of the local repository that a remote address names, or null
@@ -342,7 +343,7 @@ export function configPaths(
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
-    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/is.exec(named)?.[1]
     const ext = base?.startsWith(EXT)
       ? base
       : URL_KEY.test(key) && value.startsWith(EXT)
@@ -382,7 +383,7 @@ export function configPaths(
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
     // a `/` runs as a path from the work tree, which the rule does not read.
-    if (/^remote\..+\.vcs$/.test(key) && value.includes("/")) {
+    if (/^remote\..+\.vcs$/s.test(key) && value.includes("/")) {
       unsafe = true
       commands = true
       continue
@@ -392,7 +393,7 @@ export function configPaths(
     // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`
     // through a link) can differ at the agent's git call, so the rule cannot
     // know that the file stays out.
-    if (/^includeif\..+\.path$/.test(key)) {
+    if (/^includeif\..+\.path$/s.test(key)) {
       unsafe = true
       continue
     }
