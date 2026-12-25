@@ -8,7 +8,7 @@
 // the text of `git config` is pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
 
-import { ownerTool, trustedPath } from "../system/tools"
+import { ownerTool, trustedFile, trustedPath } from "../system/tools"
 
 /**
  * The paths of the config of one repository, as git names them: each one is
@@ -214,7 +214,10 @@ const TOOLS: readonly Tool[] = [
     later: /^(--skip|--|%f)$/,
   },
   {
-    program: (word) => word.endsWith("/git-crypt") && !word.includes("%"),
+    program: (word) =>
+      word.endsWith("/git-crypt") &&
+      !word.includes("%") &&
+      trustedFile(word) !== null,
     second: {
       "filter.smudge": "smudge",
       "filter.clean": "clean",
@@ -378,14 +381,13 @@ function addCommand(
  * plain words (`literalWords`), the program of a tool, the word that the
  * tool writes for this key, and then only words that the tool writes, with
  * no quote. git-lfs names no path: the shell finds it on the `PATH`. The
- * path of git-crypt is one word, also with a space in it. A `~/` counts as
- * the home folder only with no quote before it. False for each other
- * command: a shell setting.
+ * path of git-crypt is one word, also with a space in it, and must be a
+ * file that no agent can write (`trustedFile`): its real path is the one to
+ * check. False for each other command: a shell setting.
  */
 function commandPaths(
   key: string,
   command: string,
-  home: string,
   programs: Set<string>,
 ): boolean {
   const [program, second, ...later] = literalWords(command) ?? []
@@ -403,11 +405,7 @@ function commandPaths(
   )
   if (!plain) return false
   if (program.word.includes("/")) {
-    programs.add(
-      program.raw.startsWith("~/")
-        ? expandHome(program.word, home)
-        : program.word,
-    )
+    programs.add(trustedFile(program.word) ?? program.word)
   }
   return true
 }
@@ -611,7 +609,7 @@ export function configPaths(
       // Git reads a switch value of `core.fsmonitor` and runs nothing.
       if (key === "core.fsmonitor" && SWITCH.test(value)) continue
       const mine = new Set<string>()
-      if (!commandPaths(key, value, home, mine)) {
+      if (!commandPaths(key, value, mine)) {
         asks.push({ key: named, file, value })
         // The paths that the reader finds keep their check, for each
         // command that it read before: an alias with no `!` is not one.

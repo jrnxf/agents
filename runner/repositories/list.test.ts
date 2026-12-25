@@ -903,7 +903,8 @@ describe("the trust mark", () => {
     git(folder, "config", "include.path", included)
     git(folder, "config", "filter.x.clean", `"${program}" clean`)
     writeFileSync(join(folder, ".git", "config.worktree"), "")
-    expect(trusted()).toBe("trusted")
+    // A program in the temp folder is a shell setting.
+    expect(trusted()).toBe("commands")
     opened("the hooks folder of the config", hooks, 0o777)
     opened("a hook of the hooks folder", join(hooks, "pre-commit"), 0o666)
     opened("the folder above the hooks folder", away, 0o777)
@@ -913,7 +914,7 @@ describe("the trust mark", () => {
     // can write: another user can make it.
     const open = tempFolder("runner-trust-open-")
     git(folder, "config", "--add", "include.path", join(open, "later.cfg"))
-    expect(trusted()).toBe("trusted")
+    expect(trusted()).toBe("commands")
     opened("the folder of a missing included file", open, 0o777)
     opened(
       "the worktree config",
@@ -1563,7 +1564,7 @@ describe("the trust mark", () => {
       // A mark from before the rule. The folder is trusted while the temp
       // folder is elsewhere.
       store.putRepository({ folder, repository: null, trust: true })
-      expect(repositories.trusted(folder).kind).toBe("trusted")
+      expect(repositories.trusted(folder).kind).toEqual(passed)
       const before = process.env.TMPDIR
       process.env.TMPDIR = temp
       try {
@@ -2496,7 +2497,7 @@ describe("a git folder that another thread can write", () => {
         git(folder, "config", key, value)
         const { store, repositories } = marked(folder)
         addThread(store, folder)
-        expect(repositories.trusted(folder).kind).toBe("trusted")
+        expect(repositories.trusted(folder).kind).toEqual(passed)
 
         addThread(store, writable)
         expect(repositories.trusted(folder)).toEqual({
@@ -3158,7 +3159,7 @@ console.log(${own(many)}, ${own(piped)})`
     expect(results).toEqual(
       results.map(([label, , , folder, writable], at) => [
         label,
-        "trusted",
+        passed,
         {
           kind: "exposed",
           folder,

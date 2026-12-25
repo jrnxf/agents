@@ -1,7 +1,11 @@
 // The parse of the paths that a git config names (runner spec 5.11), on the
 // fixed text of `git config --includes --show-origin --null --list`.
-import { expect, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import * as tools from "../system/tools"
 import { configPaths } from "./git-config"
 
 // Bug: the rule read no path of the config, so an included file or a hooks
@@ -390,28 +394,34 @@ test("each known tool value passes", () => {
       String.raw`/opt/my\ tools/git-crypt clean`,
       ["/opt/my tools/git-crypt"],
     ],
-    ["filter.git-crypt.clean", "~/bin/git-crypt clean", ["/h/bin/git-crypt"]],
-    // In quotes, `~` is a folder of the working folder.
-    ["filter.git-crypt.clean", `"~/bin/git-crypt" clean`, ["~/bin/git-crypt"]],
   ]
-  for (const [key, value, programs] of known) {
-    const { asks, unsafe, commands, ...paths } = read(key, value)
-    expect({
-      key,
-      value,
-      programs: paths.programs,
-      asks,
-      unsafe,
-      commands,
-    }).toEqual({
-      key,
-      value,
-      programs,
-      asks: [],
-      unsafe: false,
-      commands: true,
-    })
-  }
+  trusting(() => {
+    for (const [key, value, programs] of known) {
+      const { asks, unsafe, commands, ...paths } = read(key, value)
+      expect({
+        key,
+        value,
+        programs: paths.programs,
+        asks,
+        unsafe,
+        commands,
+      }).toEqual({
+        key,
+        value,
+        programs,
+        asks: [],
+        unsafe: false,
+        commands: true,
+      })
+    }
+    // The path of git-crypt is absolute.
+    for (const value of ["~/bin/git-crypt clean", `"~/bin/git-crypt" clean`]) {
+      const key = "filter.git-crypt.clean"
+      expect(read(key, value).asks).toEqual([
+        { key, file: "/r/.git/config", value },
+      ])
+    }
+  })
   // Git reads a boolean or a whole number of `core.fsmonitor` as a switch.
   for (const value of ["true", "false", "YES", "off", "0", "1"]) {
     const { asks, commands, programs } = read("core.fsmonitor", value)
@@ -522,16 +532,18 @@ test("each other command is a shell setting", () => {
     ["credential.helper", "cache"],
     ["core.sshcommand", "ssh -oProxyCommand=helper"],
   ]
-  for (const [key = "", value = ""] of cases) {
-    const { asks, unsafe, commands } = read(key, value)
-    expect({ key, value, asks, unsafe, commands }).toEqual({
-      key,
-      value,
-      asks: [{ key, file: "/r/.git/config", value }],
-      unsafe: false,
-      commands: true,
-    })
-  }
+  trusting(() => {
+    for (const [key = "", value = ""] of cases) {
+      const { asks, unsafe, commands } = read(key, value)
+      expect({ key, value, asks, unsafe, commands }).toEqual({
+        key,
+        value,
+        asks: [{ key, file: "/r/.git/config", value }],
+        unsafe: false,
+        commands: true,
+      })
+    }
+  })
   // A submodule update with no `!` runs no command.
   expect(read("submodule.lib.update", "rebase").asks).toEqual([])
 })
@@ -544,8 +556,7 @@ function readOne(key: string, value: string) {
   )
 }
 
-// Bug: git-lfs runs a program of these keys, and the check did not count
-// them as commands.
+// Bug: the check did not count these keys as commands.
 test("the lfs keys count as shell settings", () => {
   for (const key of [
     "lfs.extension.x.clean",
@@ -562,13 +573,65 @@ test("the lfs keys count as shell settings", () => {
   }
 })
 
-// Bug: git reads a number of `core.fsmonitor` past the range of a switch as
-// a program, and the check read it as a switch.
+// Bug: the check read this value of `core.fsmonitor` as a switch.
 test("a large fsmonitor number is a command", () => {
   const value = "2147483648"
   const { asks, commands } = readOne("core.fsmonitor", value)
   expect({ asks, commands }).toEqual({
     asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
     commands: true,
+  })
+})
+
+/** The module of the trusted tools, as the config check imports it. */
+const TOOLS_PATH = join(import.meta.dir, "..", "system", "tools.ts")
+const realTools = { ...tools }
+
+/**
+ * Runs `check` with each absolute path as a trusted file (`trustedFile`):
+ * a fixed text names programs that are not on the disk.
+ */
+function trusting(check: () => void) {
+  void mock.module(TOOLS_PATH, () => ({
+    ...realTools,
+    trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+  }))
+  try {
+    check()
+  } finally {
+    void mock.module(TOOLS_PATH, () => realTools)
+  }
+}
+
+// Bug: the check took a git-crypt program in any folder.
+test("a git-crypt program inside a git folder is refused", () => {
+  const folder = mkdtempSync(join(tmpdir(), "git-config-"))
+  try {
+    const program = join(folder, ".git", "git-crypt")
+    mkdirSync(join(folder, ".git"))
+    writeFileSync(program, "#!/bin/sh\n", { mode: 0o755 })
+    const key = "filter.git-crypt.clean"
+    const value = `"${program}" clean`
+    const { asks, commands } = readOne(key, value)
+    expect({ asks, commands }).toEqual({
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
+// Bug: the check took a first word that is not a path as the git-crypt
+// program.
+test("an assignment word as the program is a shell setting", () => {
+  trusting(() => {
+    const key = "filter.git-crypt.clean"
+    const value = "NAME=/usr/local/bin/git-crypt clean"
+    const { asks, commands } = readOne(key, value)
+    expect({ asks, commands }).toEqual({
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
   })
 })
