@@ -400,7 +400,7 @@ describe("the server on the Unix socket", () => {
   }
 
   // A runner started from a terminal that goes away, or by a parent that
-  // stops reading, died at its next log line with EPIPE.
+  // stops reading, died with EPIPE soon after a log line.
   test("a runner whose stdout closes goes on, and stops cleanly", async () => {
     const { socket, env } = scriptedRunner()
     const log = join(env.AGENTS_RUNNER_LOGS, LOG_FILE)
@@ -412,16 +412,21 @@ describe("the server on the Unix socket", () => {
     cleanups.push(() => child.kill("SIGKILL"))
     // Closed before the runner writes its first line.
     await child.stdout.cancel()
-    const serves = () =>
-      existsSync(log) && readFileSync(log, "utf8").includes("The runner serves")
-    while (!serves() && child.exitCode === null) await Bun.sleep(20)
+    const text = () => (existsSync(log) ? readFileSync(log, "utf8") : "")
+    const failed = "stdout failed (EPIPE)"
+    const ready = () =>
+      text().includes("The runner serves") && text().includes(failed)
+    while (!ready() && child.exitCode === null) await Bun.sleep(20)
     expect(child.exitCode).toBeNull()
+    expect(text()).toContain(failed)
     const info = await fetch("http://runner/v1/info", {
       unix: socket,
     } as RequestInit)
     expect(info.status).toBe(200)
     child.kill("SIGTERM")
     expect(await child.exited).toBe(0)
+    // The stop lines after the failure do not try stdout again.
+    expect(text().split(failed).length - 1).toBe(1)
   }, 20_000)
 
   test("a thread of an unknown provider cannot start a Claude turn", async () => {
