@@ -184,6 +184,7 @@ function fakePairing(
 const core: LineCore = {
   id: "runner-1",
   command: () => Promise.reject(new Error("no command in this test")),
+  refuseFirst: () => null,
   state: () => null,
   follow: () => null,
   threads: () => [],
@@ -620,6 +621,15 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
         : { id: log.id, entries: log.entries.slice(after, after + limit) }
     },
     attachments,
+    // A thread whose id starts with "00000000" is one that the Mac does not hold.
+    refuseFirst: (command) =>
+      command.thread.startsWith("00000000")
+        ? {
+            command: command.id,
+            state: "refused",
+            reason: { code: "thread_unknown", message: "none" },
+          }
+        : null,
     command: async (command) => {
       const named =
         command.type === "message.send" ? command.draft.attachments : []
@@ -775,6 +785,35 @@ test("a message from the phone with an image is refused by the Mac", async () =>
       receipt: { command, state: "accepted" },
     })
     expect(asked).toEqual([`Bearer ${PAIRED.credential}`])
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: a phone message with a large file to a thread that is gone on the
+// Mac downloaded the whole file, and only then did the Mac refuse it.
+test("a message to a thread that the Mac does not hold fetches no file", async () => {
+  const asked: string[] = []
+  const files = startFileLine((request) => {
+    asked.push(new URL(request.url).pathname)
+    return new Response("the bytes of a video")
+  })
+  try {
+    await settle()
+    await files.welcome()
+    const thread = `00000000${crypto.randomUUID().slice(8)}`
+    const command = files.command(thread, [{ id: "b".repeat(64), bytes: 20 }])
+
+    expect(await files.receipt(command)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: {
+        command,
+        state: "refused",
+        reason: { code: "thread_unknown", message: "none" },
+      },
+    })
+    expect(asked).toEqual([])
   } finally {
     await files.stop()
   }
