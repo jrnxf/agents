@@ -383,7 +383,11 @@ test("the push texts of a runner thread", () => {
         stateSince: now - HOUR,
         lastAt: now - HOUR,
       }),
-      { key: "stop:log-1:3", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:3:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       "a host stop after a good turn",
@@ -399,7 +403,11 @@ test("the push texts of a runner thread", () => {
           at: now - HOUR,
         },
       }),
-      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:2:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       // A rename on a host with no provider writes an entry, but no new fact.
@@ -420,6 +428,46 @@ test("the push texts of a runner thread", () => {
         },
         { stopSeq: 2 },
       ),
+      {
+        key: `stop:log-1:2:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
+    ],
+    [
+      // The first stop pushed its key. A new stop with only a rename since
+      // has a new state time, so it is a new fact.
+      "a second stop after only a rename",
+      base(
+        [result("success"), { type: "thread.update", title: "Fix the login" }],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR / 2,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - HOUR,
+          },
+        },
+        { stopSeq: 2 },
+      ),
+      {
+        key: `stop:log-1:2:${now - HOUR / 2}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
+    ],
+    [
+      // A source that sends no state time keeps the key of the stop seq.
+      "a host stop from a source with no state time",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        lastAt: now - HOUR,
+      }),
       { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
     [
@@ -438,7 +486,11 @@ test("the push texts of a runner thread", () => {
         },
         { seq: 5 },
       ),
-      { key: "stop:log-1:5", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:5:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       // A runner start with no provider marks each thread failed, now.
@@ -521,7 +573,11 @@ test("the push texts of a runner thread", () => {
           cancelled: true,
         },
       }),
-      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:2:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       // The owner denied a card, so the turn did not fail: the stop made the
@@ -540,7 +596,11 @@ test("the push texts of a runner thread", () => {
         },
         lastCardAnswer: { answer: "deny", toolName: "Bash" },
       }),
-      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:2:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       // A limit stopped the turn, so it did not fail: the stop made the state.
@@ -558,7 +618,11 @@ test("the push texts of a runner thread", () => {
         },
         limit: { window: "five_hour", resetsAt: null },
       }),
-      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+      {
+        key: `stop:log-1:2:${now - HOUR}`,
+        title: "Fix the login",
+        body: "Failed",
+      },
     ],
     [
       "a thread with no title",
@@ -738,10 +802,8 @@ test("a stop after a new turn pushes Failed again", async () => {
       "ack",
       (a) => a.thread === thread.summary.id && a.seq === turn,
     )
-    Object.assign(thread.summary, {
-      lastAt: Date.now(),
-      stateSince: Date.now(),
-    })
+    const second = Date.now()
+    Object.assign(thread.summary, { lastAt: second, stateSince: second })
     append(runner, thread, [], { state: "failed", needsYou: true })
     // The second stop claims a new key. Wait 2s at most, so that a test that
     // fails stops its watch before the next test starts.
@@ -756,8 +818,8 @@ test("a stop after a new turn pushes Failed again", async () => {
       keys = rows.map((row) => String(row.key))
     }
     expect(keys).toEqual([
-      `stop:${thread.log.id}:2`,
-      `stop:${thread.log.id}:${turn}`,
+      `stop:${thread.log.id}:2:${recent}`,
+      `stop:${thread.log.id}:${turn}:${second}`,
     ])
     await fake.waitFor(() => failed() === 2)
     expect(fake.sent.map(pushOf)).toEqual(["Restop: Failed", "Restop: Failed"])

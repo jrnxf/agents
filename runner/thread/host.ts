@@ -2587,7 +2587,17 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           if (!closed) {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
+            // The next start that fails again keeps the time of this stop. It
+            // is set before the halt, so a hub copy during the halt reads it.
+            if (stateMark?.name !== "failed") {
+              stateMark = { name: "failed", since: store.now() }
+            }
             await halt()
+            try {
+              markStored = store.setStateMark(thread, stateMark)
+            } catch {
+              // The mark is lost, and the check error below still throws.
+            }
           }
           throw error
         } finally {
