@@ -176,7 +176,9 @@ export function PlanBlock({ plan }: { plan: string }) {
       <div
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region
         tabIndex={0}
-        className="max-h-96 scroll-fade-y overflow-auto px-2.5 py-2.5 text-sm"
+        role="region"
+        aria-label="Plan"
+        className="max-h-96 scroll-fade-y overflow-auto px-2.5 py-2.5 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <MarkdownText text={plan} className="[&_h1]:text-sm [&_h2]:text-sm" />
       </div>

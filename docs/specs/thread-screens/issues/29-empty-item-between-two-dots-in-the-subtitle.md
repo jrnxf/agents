@@ -1,6 +1,6 @@
 # At 195px the phone header subtitle shows an empty item between two dots
 
-Status: open. Found in the review of PR 868. Not built.
+Status: built in the branch `t3/run-details-ui-fine-tune`. Found in the review of PR 868. When the title column is under 10rem, the name and its dot hide and the mark stays.
 
 Spec: [the screens of a thread](../spec.md), section 5.12, the phone.
 

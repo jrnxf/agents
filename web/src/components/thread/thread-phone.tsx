@@ -67,7 +67,7 @@ export function PhoneHeader({
       className="grid h-12 shrink-0 grid-cols-[44px_minmax(0,1fr)_44px] items-center px-2"
     >
       <BackButton />
-      <div className="flex min-w-0 flex-col items-center text-center">
+      <div className="@container/phone-title flex min-w-0 flex-col items-center text-center">
         {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- 15px, the title of the round 12 phone header, between two steps of the scale */}
         <h1 className="w-full truncate text-[15px]/[19px] font-semibold">
           {title}
@@ -146,8 +146,15 @@ export function PlaceLine({
             repository={repository}
             className="size-3.5"
           />
-          <span className="min-w-0 truncate">{label}</span>
-          <span aria-hidden>·</span>
+          {/* Under 10rem the name gets a few pixels at most, and the line
+              reads "GA · · This Mac": an empty item between two dots. So the
+              name and its dot go, and the mark stays. */}
+          <span className="min-w-0 truncate @max-[10rem]/phone-title:hidden">
+            {label}
+          </span>
+          <span aria-hidden className="@max-[10rem]/phone-title:hidden">
+            ·
+          </span>
         </>
       )}
       {rest}

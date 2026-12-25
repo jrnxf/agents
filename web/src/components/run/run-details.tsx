@@ -149,14 +149,19 @@ export function RunFactsTrigger({
         />
       }
     >
-      <span className="flex min-w-0 items-center gap-3.5 overflow-clip">
-        <Fact className="shrink-0">
-          <ClockIcon aria-hidden className={iconClass} />
-          <span data-slot="run-state" className="font-medium text-foreground">
-            {head.short}
-          </span>
-          {head.clock !== null && <span className="num">{head.clock}</span>}
-        </Fact>
+      {/* The state never clips: a cut glyph of the clock reads as another
+          character. */}
+      <Fact className="shrink-0">
+        <ClockIcon aria-hidden className={iconClass} />
+        <span data-slot="run-state" className="font-medium text-foreground">
+          {head.short}
+        </span>
+        {head.clock !== null && <span className="num">{head.clock}</span>}
+      </Fact>
+      {/* A fact that does not fit wraps to a second line that the box hides,
+          so each fact shows whole or not at all. The margin goes with it, and
+          the -ml-1.5 takes back the gap of the button. */}
+      <span className="-ml-1.5 flex h-4 min-w-0 flex-wrap items-center overflow-hidden *:ml-3.5">
         {model !== null && (
           <Fact>
             <SparkleIcon
