@@ -111,6 +111,18 @@ test("a refused install with a linked data path leaves no new folder", async () 
   expect(readdirSync(join(target, "data"))).toEqual(["kept"])
 })
 
+test("a refused install removes no folder above the first one it made", async () => {
+  const home = tempHome("nested")
+  const target = join(home, 'a"b')
+  mkdirSync(join(target, "inner"), { recursive: true })
+  symlinkSync(target, join(home, "link"))
+  const { unit } = setup(home, {
+    AGENTS_RUNNER_DATA: join(home, "link", "inner", "new", "data"),
+  })
+  await expect(unit.install()).rejects.toThrow(/a systemd unit cannot hold it/)
+  expect(readdirSync(join(target, "inner"))).toEqual([])
+})
+
 test("a bad logs path tells the owner to set AGENTS_RUNNER_LOGS", async () => {
   // Bug: the refusal always said "Set AGENTS_RUNNER_DATA", also for the
   // logs path, so the owner set the wrong variable and failed again.

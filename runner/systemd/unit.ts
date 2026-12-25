@@ -266,7 +266,7 @@ export function makeUserUnit(options: UserUnitOptions): UserUnit {
     const made = await mkdir(data, { recursive: true, mode: 0o700 })
     // The unit names the real path, so a link on the way to the data
     // folder that changes later cannot point systemd at another binary.
-    // A refusal removes the folders that this mkdir made.
+    // A refusal removes the empty folders that this mkdir made.
     let real: string
     try {
       real = unitSafe(await realpath(data))
