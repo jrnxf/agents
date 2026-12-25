@@ -15,8 +15,11 @@ import { ownerTool, trustedPath } from "../system/tools"
  * absolute, or relative to the folder where git runs. A relative path keeps
  * its `..` parts, because a `..` after a link goes to the folder above the
  * target of the link. `unsafe` is true when a command holds a word whose
- * path the rule cannot know before the shell runs it: a `$`, a `$(`, a
- * backtick, a `~name`, a `${IFS}` or a backslash at the end of a line,
+ * path the rule cannot know before the shell runs it: a `$` other than
+ * `$#` and `$?`, which can make a `/` with no `/` in sight
+ * (`${PWD%${PWD#?}}`, `set -- ~; x$1`, a `$'\x2f'` of bash, and the
+ * work-tree file that git gives a diff program as `$1`), a backtick, a
+ * `~name` or a backslash at the end of a line,
  * when the config holds an `includeIf`, whose file git may take later, and
  * when an include path or `core.hooksPath` starts with `~name`, `%(` or
  * `:(`, which git expands or strips to a path that the rule does not know,
@@ -206,17 +209,20 @@ function pathsOf(word: string): string[] {
 /**
  * Adds the paths that the command `command` names to `programs` (`addPrograms`).
  * False when the rule cannot know them: a backslash at the end of a line
- * joins two lines into one word, `$IFS` splits a word where the rule does
- * not, and the output of a command (`$(...)` or a backtick) can be any
- * path.
+ * joins two lines into one word, the output of a backtick can be any path,
+ * and a `$` other than `$#` and `$?` (which are only digits) can make a
+ * path with no `/` in sight: `$(...)`, `${IFS}`, `${PWD%${PWD#?}}` (a `/`
+ * under dash too), a `$'\x2f'` of bash, and a positional parameter, which
+ * the command can set from `~` and which git fills with a work-tree file
+ * for a diff program.
  */
 function addCommand(
   command: string,
   home: string,
   programs: Set<string>,
 ): boolean {
-  if (/\\\r?\n/.test(command) || /\$\{?IFS\b/.test(command)) return false
-  if (/\$\(|`/.test(command)) return false
+  if (/\\\r?\n/.test(command) || /`/.test(command)) return false
+  if (/\$(?![#?])/.test(command)) return false
   return addPrograms(wordsOf(command), home, programs)
 }
 
