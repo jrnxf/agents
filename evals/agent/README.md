@@ -6,10 +6,16 @@ Use it to tune instructions: change the environment, run the eval again, and com
 
 ## Run it
 
-1. Make the environment once: `bun evals/agent/sync-env.ts`. It copies the global `CLAUDE.md`, every user skill and the kb and rally plugin skills into `evals/agent/env/`. That folder is gitignored, because it holds private text.
-2. Put your own folder and machine names in `evals/agent/host.json` (gitignored): `share`, `shareUrl`, `archive` and `serverDomain`, as `lib/host.ts` describes. Without it, the cases use example names.
-3. Run every case: `bun evals/agent/run.ts`. The defaults are 3 trials per case, Opus, and 6 runs at a time.
-4. Run one case: `bun evals/agent/run.ts --case vault-key-check --trials 1`.
+- `bun run eval` scores your live setup: the global `CLAUDE.md`, your skills and plugin skills. It compares the score with the last live run.
+- `bun run eval draft` tests a change before it goes live. The first time, it copies your live setup to `evals/agent/env-draft/`. Edit that copy, run the command again, and it compares the draft with the last live run. `--fresh` makes the copy again.
+- `bun run eval history` lists earlier runs. `bun run eval compare <before> <after>` compares two run folders.
+- `--quick` runs 2 trials per case instead of 6. `--case a,b` runs only those cases and keeps the run out of the history.
+
+A full run takes about 25m on the subscription. The comparison prints the noise of each score: a change smaller than twice the noise is "no clear change". A run that crashes starts again by itself and keeps the trials that finished.
+
+Before the first run, put your own folder and machine names in `evals/agent/host.json` (gitignored): `share`, `shareUrl`, `archive` and `serverDomain`, as `lib/host.ts` describes. Without it, the cases use example names.
+
+For finer control, `run.ts` takes each option directly: `bun evals/agent/run.ts --case vault-key-check --trials 1`, and `sync-env.ts` makes an environment copy.
 
 The run uses the subscription login of `claude` on this machine. Output goes to `~/.cache/tiller-evals/runs/<label>-<time>/`, with one folder per trial: `transcript.jsonl`, `calls.log`, `diff.patch` and `result.json`.
 
@@ -22,14 +28,9 @@ A fresh, short session rarely repeats a real failure. A replay does. It takes a 
 - A judge model grades each replay against its rubric and the owner's standing rules. It takes the majority of 3 votes (`EVAL_JUDGE_VOTES`).
 - After a rubric or judge change, grade the saved trials again with no new agent run: `bun evals/agent/run.ts --suite replays --regrade <run folder>`.
 
-## Compare two environments
+## Port a change that wins
 
-1. Make a copy: `bun evals/agent/sync-env.ts env-b`.
-2. Edit `evals/agent/env-b/global/CLAUDE.md`, a skill in `env-b/skills/`, or `env-b/system/append.md`.
-3. Run it: `bun evals/agent/run.ts --env evals/agent/env-b --label try-b`.
-4. Compare `summary.json` of the two runs.
-
-A change that wins goes back to its source by hand: the dotfiles repository for the global instructions and skills.
+A draft that scores better goes back to its source by hand: the dotfiles repository for the global instructions and skills. The next `bun run eval` then scores it as the live setup.
 
 ## The sandbox
 

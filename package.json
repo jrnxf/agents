@@ -87,6 +87,7 @@
   },
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
+    "eval": "bun evals/agent/eval.ts",
     "tape": "bun scripts/tape.ts",
     "replay": "bun e2e/replay.ts",
     "shape": "bun e2e/shape.ts",

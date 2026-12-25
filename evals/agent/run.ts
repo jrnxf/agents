@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
@@ -145,6 +146,15 @@ async function runTrial(c: EvalCase, trial: number): Promise<Result> {
   const repo = join(ws, "repo")
   const fakeHome = join(ws, "home")
   const bin = join(ws, "bin")
+  // A rerun into the same --out folder keeps each trial that finished, and
+  // starts again any trial that a crash cut short.
+  const saved = join(ws, "result.json")
+  if (existsSync(saved))
+    return JSON.parse(readFileSync(saved, "utf8")) as Result
+  if (existsSync(ws)) {
+    Bun.spawnSync(["chmod", "-R", "u+w", ws])
+    rmSync(ws, { recursive: true, force: true })
+  }
   for (const d of [repo, bin, join(fakeHome, host.share), join(ws, "nas")])
     mkdirSync(d, { recursive: true })
 
