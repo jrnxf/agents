@@ -776,7 +776,7 @@ export function startRunner(options: RunnerOptions): Runner {
         const failedAt = performance.now()
         void agentStopped.then(async () => {
           if (stopped) return
-          if (!store.threads().some((row) => row.id === thread)) {
+          if (store.thread(thread) === null) {
             // No host opens to tell its streams, so they end here.
             for (const source of followers.get(thread) ?? []) source.gone()
             unhold(thread)
@@ -811,7 +811,7 @@ export function startRunner(options: RunnerOptions): Runner {
     hosts.set(thread, host)
     for (const source of followers.get(thread) ?? []) source.rebind(host)
     show(thread)
-    const place = store.threads().find((row) => row.id === thread)?.place ?? {}
+    const place = store.thread(thread)?.place ?? {}
     // The rule is the first job of the lane: a command waits behind it.
     const settle = () => {
       countTurns()

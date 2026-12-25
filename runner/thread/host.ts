@@ -70,6 +70,7 @@ import {
   RESTART_SUBTYPE,
   restartResult,
   restartRule,
+  type LogFacts,
   type TurnEnd,
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
@@ -989,6 +990,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
+  /**
+   * What the restart rule needs of the log that the host read as it
+   * opened, and the last seq that it covers. The rule runs first in the
+   * lane, so a start with many threads reads each log once. The rule reads
+   * the log again when it has a newer entry.
+   */
+  let openedLog: { id: string; seq: number; facts: LogFacts } | null =
+    log === null
+      ? null
+      : {
+          id: log.id,
+          seq: log.entries.at(-1)?.seq ?? 0,
+          facts: readLog(log.entries),
+        }
   facts.seenSeq = store.seenSeq(thread) ?? 0
   /** The state name and the time it began (protocol 5.17). */
   let stateMark: StateMark | null = store.stateMark(thread)
@@ -2504,6 +2519,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return (end?.events ?? []).map((event) => append(end?.turn, event))
   }
 
+  /** What the restart rule needs of the log now. */
+  function restartFacts(): LogFacts {
+    const opened = openedLog
+    openedLog = null
+    const head = store.head(thread)
+    if (
+      opened !== null &&
+      opened.id === head?.id &&
+      opened.seq === head.lastSeq
+    ) {
+      return opened.facts
+    }
+    return readLog(store.log(thread)?.entries ?? [])
+  }
+
   async function recover({ resumeCutTurn }: { resumeCutTurn: boolean }) {
     // The agent process left from before ends first, so a resume never runs
     // a second agent on the session of the first one.
@@ -2511,16 +2541,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (leftover?.process) await endIfSame(processes, leftover.process)
     agent = null
 
-    const entries = store.log(thread)?.entries ?? []
+    const logFacts = restartFacts()
     const data = (leftover?.data ?? null) as DriverData | null
-    const recoveries =
-      store.threads().find((row) => row.id === thread)?.recoveries ?? 0
+    const recoveries = store.thread(thread)?.recoveries ?? 0
     // A folder with no mark now waits for the owner, as a turn does when
     // the provider is gone: the resume would start a session there.
     const distrust =
       resumeCutTurn && unavailable === undefined ? untrusted() : null
     const plan = restartRule({
-      ...readLog(entries),
+      ...logFacts,
       recoveries,
       resumeCutTurn:
         resumeCutTurn && unavailable === undefined && distrust === null,

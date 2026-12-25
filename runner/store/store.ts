@@ -279,6 +279,8 @@ export type Store = {
   queue(thread: string): SavedQueue | null
   driver(thread: string): SavedDriver | null
   threads(): StoredThread[]
+  /** The row of one thread, or null when the store holds no such thread. */
+  thread(thread: string): StoredThread | null
   /** The pull request rows of a thread, or of each thread, oldest link first. */
   pullRequests(thread?: string): StoredPullRequest[]
   /**
@@ -672,6 +674,19 @@ function runnerRow(orm: BunSQLiteDatabase, now: () => number): string {
     },
     { behavior: "immediate" },
   )
+}
+
+function storedThread(row: typeof threads.$inferSelect): StoredThread {
+  return {
+    id: row.id,
+    logId: row.logId,
+    provider: row.provider,
+    place: JSON.parse(row.place) as ThreadPlace,
+    lastSeq: row.lastSeq,
+    archived: row.archived,
+    recoveries: row.recoveries,
+    seenSeq: row.seenSeq,
+  }
 }
 
 function pullRequestOf(
@@ -1231,16 +1246,12 @@ export function openStore(options: StoreOptions): Store {
       const rows = run(() =>
         orm.select().from(threads).orderBy(asc(threads.id)).all(),
       )
-      return rows.map((row) => ({
-        id: row.id,
-        logId: row.logId,
-        provider: row.provider,
-        place: JSON.parse(row.place) as ThreadPlace,
-        lastSeq: row.lastSeq,
-        archived: row.archived,
-        recoveries: row.recoveries,
-        seenSeq: row.seenSeq,
-      }))
+      return rows.map(storedThread)
+    },
+
+    thread(thread) {
+      const row = threadRow(thread)
+      return row === undefined ? null : storedThread(row)
     },
 
     pullRequests(thread) {
