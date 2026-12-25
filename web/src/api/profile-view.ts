@@ -160,8 +160,8 @@ export function fileViews(profile: RepositoryProfileResponse): FileView[] {
   const approved = profile.approved?.files ?? null
   if (profile.status === "removed" && approved !== null) {
     const views = [
-      fileView(`.agents/${approved.fileName}`, null, approved.profile),
-      fileView(".agents/Containerfile", null, approved.containerfile),
+      fileView(`.tiller/${approved.fileName}`, null, approved.profile),
+      fileView(".tiller/Containerfile", null, approved.containerfile),
     ]
     return views.filter((view): view is FileView => view !== null)
   }
