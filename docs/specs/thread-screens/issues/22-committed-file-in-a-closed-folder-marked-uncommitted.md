@@ -1,0 +1,49 @@
+# A committed file in a closed folder shows as uncommitted
+
+Status: open. Found in the security re-check of PR 826 (fix round 1), and left by its round 3 on purpose, because the fix is outside that round.
+
+Spec: [the screens of a thread](../spec.md), section 5.7. In the branch view, a grey dot marks a file that is not committed.
+
+## What happens
+
+1. An agent commits a new file in a folder, such as `sub/evil.sh`.
+2. The agent sets the folder to mode 644 or 000.
+3. The uncommitted view lists the file as "not counted". That is wrong, because the change is committed.
+4. After PR 826, the branch view lists the file too, from a diff of two commits (`runner/thread/changes.ts:978-985`). The branch view marks a row as not committed when the uncommitted view has the same path (`runner/thread/changes.ts:1129-1142`). So the branch row also gets the grey "not committed" dot.
+
+The owner sees "not committed" for a file that a push will send.
+
+## A likely cause (read, not measured)
+
+The uncommitted view compares the work tree with `HEAD`. Git cannot search the closed folder, so it lists the committed file as deleted. The runner then turns a deleted row in a folder that it cannot search into an uncounted row with no `deleted` mark. So the row comes from the closed folder, not from a change.
+
+## What to do
+
+1. Confirm the cause with the steps above.
+2. Pick a mark that tells the owner the truth, such as "folder not readable", for a row that the runner cannot compare. Keep the row: a commit can change the file. Do not show "not committed" for it in the branch view.
+3. Say in the pull request what comparable products show for a path that git cannot read, or say that no data exists.
+
+## Acceptance check
+
+- With the steps above, the branch view shows the file with no "not committed" dot.
+- The uncommitted view does not say the file has an uncommitted change. It still shows a row for the closed folder, with the new mark.
+
+## Tests
+
+One runner test, bug name "a committed file in a closed folder gets the not committed mark". It skips as root, as the other closed-folder tests do.
+
+## Dependencies
+
+None. PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark.
+
+<!--
+Sources of each fact:
+- The uncommitted view shows the committed file in a closed folder (mode 644 or 000) as "not counted", and that is wrong: measured by the PR 826 re-check (fix round 1).
+- Round 3 left it, and the branch row also gets the uncommitted mark: the PR 826 round 3 writer's note (b), on head fb40ec87 (writer's report, method not given: unknown whether measured or read).
+- The branch row gets uncommitted when the uncommitted view has the path: read, runner/thread/changes.ts:1129-1142 on origin/main 16bfeec55.
+- The branch view adds committed paths from a diff of two commits: read, runner/thread/changes.ts:978-985 on origin/main 16bfeec55.
+- A deleted row in a folder the runner cannot search becomes uncounted with no deleted mark: read, uncountUnsearchable at runner/thread/changes.ts:1031-1065 on origin/main 16bfeec55.
+- That git lists the committed file as deleted in the closed folder: not measured (the likely cause).
+- The grey dot marks a file that is not committed: read, docs/specs/thread-screens/spec.md:293 on origin/main 16bfeec55.
+- The closed-folder tests skip as root: read, runner/thread/changes.test.ts:206-253 (skipIf at :210) on origin/main 16bfeec55.
+-->
