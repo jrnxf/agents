@@ -285,7 +285,8 @@ export function NewThreadComposer({
 
   if (agent === undefined) return null
 
-  function send(name: string | null) {
+  // A pick that sends at once runs before the render that sets repoPicked.
+  function send(name: string | null, handPicked = repoPicked) {
     if (agent === undefined || pending) return
     const body: StartRunRequest & { modelPickId?: string } = {
       agentId: agent.id,
@@ -310,7 +311,7 @@ export function NewThreadComposer({
         rememberStart({ agent: agent.id, model, effort: auto ? null : effort })
         // The repository picked here is now the last one of the agent, so
         // the kept faces may name an old one.
-        if (repoPicked) remember(COMPOSER_FOOT, null)
+        if (handPicked) remember(COMPOSER_FOOT, null)
         // The thread page reads the run first. It loads here, so the page
         // opens with no skeleton and the motion plays on the real page.
         await client.prefetchQuery(runQuery(run.chain))
@@ -446,7 +447,7 @@ export function NewThreadComposer({
               if (start.isError) start.reset()
               if (asked !== null) {
                 setAsked(null)
-                send(name)
+                send(name, true)
               }
             }}
           />
