@@ -507,6 +507,12 @@ test.each([
   ["core.pager", "!git log x/y", "x/y"],
   ["alias.x", "!git status #'\nPATH=x\n#'\ngit log origin/main", "origin/main"],
   ["gpg.program", "git log x/y", "x/y"],
+  ["alias.x", "!>git >log x/y", "x/y"],
+  [
+    "alias.x",
+    "!git log <<E\ngit x'\nE\nPATH=x\ngit log <<git\n'\ngit\ngit log origin/main",
+    "origin/main",
+  ],
 ])(
   "%s = %s can run a file of the work tree, so it counts",
   (key, value, path) => {
