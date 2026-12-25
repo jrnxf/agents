@@ -677,7 +677,8 @@ const optionRefusal: Refusal = {
 
 const untrustedRefusal: Refusal = {
   code: REFUSAL.folderUntrusted,
-  message: "Trust this folder on the Mac first.",
+  message:
+    "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
 }
 
 const missingRefusal: Refusal = {
