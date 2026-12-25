@@ -136,7 +136,22 @@ export type RunnerOptions = {
   sweepMs?: number
   /** The check of an ACP agent. A test passes a fake one. */
   checkAcpAgent?: CheckAcpAgent
+  /**
+   * The longest time that a thread keeps its state from before a failed
+   * step while it opens again. `REOPEN_HOLD_MS` by default. A test makes it
+   * short.
+   */
+  reopenHoldMs?: number
 }
+
+/**
+ * The longest time that a thread keeps its state from before a failed step
+ * while it opens again (runner spec rule 3). It is the time that the launch
+ * agent gives a stop of the runner (`ExitTimeOut`, 30s), which closes each
+ * host by the same stop as a failed step. A stop and restart check that
+ * take longer in total show the failure.
+ */
+export const REOPEN_HOLD_MS = 30_000
 
 export type Runner = {
   /** The id of the runner, from the store (runner spec 5.2). */
@@ -420,6 +435,21 @@ export function startRunner(options: RunnerOptions): Runner {
   const hosts = new Map<string, ThreadHost>()
   /** The threads whose queue starts now after a failed step opened them. */
   const reopenStarts = new Set<string>()
+  /**
+   * The state and the turn of each thread from before a failed step, while
+   * the thread opens again. The list shows them until the new host settles,
+   * so a turn that resumes never shows as failed. The timer shows the
+   * failure when the stop takes too long.
+   */
+  const held = new Map<
+    string,
+    {
+      state: ThreadSummary["state"]
+      turn: string | null
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+  const reopenHoldMs = options.reopenHoldMs ?? REOPEN_HOLD_MS
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
@@ -498,8 +528,10 @@ export function startRunner(options: RunnerOptions): Runner {
     if (host.deleting) return null
     const facts = host.facts()
     if (facts.seq === 0) return null
-    const state = host.closed ? "failed" : host.state().state
-    const turn = host.closed ? null : host.turn()
+    const hold = held.get(host.thread)
+    const state = hold?.state ?? (host.closed ? "failed" : host.state().state)
+    const turn =
+      hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
     return {
       id: host.thread,
@@ -579,6 +611,34 @@ export function startRunner(options: RunnerOptions): Runner {
     return pullRequests === undefined ? {} : { pullRequests }
   }
 
+  /**
+   * Keeps the state of a thread from before a failed step, until the new
+   * host settles or the time runs out. A second failure before then keeps
+   * the first hold.
+   */
+  function hold(thread: string) {
+    if (held.has(thread)) return
+    const before = list.summaries().find((one) => one.id === thread)
+    if (before === undefined) return
+    const timer = setTimeout(() => {
+      held.delete(thread)
+      show(thread)
+    }, reopenHoldMs)
+    held.set(thread, {
+      state: before.state,
+      turn: before.turn ?? null,
+      timer,
+    })
+  }
+
+  /** Ends the hold of a thread: the list shows its host as it is. */
+  function unhold(thread: string) {
+    const kept = held.get(thread)
+    if (kept === undefined) return
+    clearTimeout(kept.timer)
+    held.delete(thread)
+  }
+
   /** Puts the summary of a thread in the list, or takes it out. */
   function show(thread: string) {
     if (stopped) return
@@ -647,7 +707,14 @@ export function startRunner(options: RunnerOptions): Runner {
       },
       onFail({ stopped: agentStopped, recovering, resume }) {
         countTurns()
-        if (hosts.get(thread) === host) show(thread)
+        // The thread opens again next and resumes its turn, so the list
+        // keeps the state from before the failure. A failure inside the
+        // restart check leaves the thread stopped, and a failed delete
+        // resumes no turn: both show at once.
+        if (hosts.get(thread) === host) {
+          if (!recovering && resume) hold(thread)
+          show(thread)
+        }
         // A failed step starts the thread again from the store, as after a
         // crash, once the agent of the failed host stopped. A failed create
         // left no thread to start. A failure inside the restart check
@@ -659,7 +726,11 @@ export function startRunner(options: RunnerOptions): Runner {
         const start = !reopenStarts.has(thread)
         void agentStopped.then(async () => {
           if (stopped) return
-          if (!store.threads().some((row) => row.id === thread)) return
+          if (!store.threads().some((row) => row.id === thread)) {
+            unhold(thread)
+            show(thread)
+            return
+          }
           await open(thread, { resume })
           const again = hosts.get(thread)
           if (!start || stopped || store.settings().paused) return
@@ -687,7 +758,9 @@ export function startRunner(options: RunnerOptions): Runner {
     // The rule is the first job of the lane: a command waits behind it.
     const settle = () => {
       countTurns()
-      if (hosts.get(thread) === host) show(thread)
+      if (hosts.get(thread) !== host) return
+      unhold(thread)
+      show(thread)
     }
     return host
       .recover({
@@ -980,7 +1053,10 @@ export function startRunner(options: RunnerOptions): Runner {
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)
-      return host === undefined || host.closed ? null : host.state()
+      if (host === undefined || host.closed) return null
+      const state = host.state()
+      const kept = held.get(thread)
+      return kept === undefined ? state : { ...state, state: kept.state }
     },
     follow(thread, cursor, tail) {
       const host = hosts.get(thread)
@@ -1120,6 +1196,8 @@ export function startRunner(options: RunnerOptions): Runner {
         sweepStop.abort()
         watch?.stop()
         watchers.clear()
+        for (const kept of held.values()) clearTimeout(kept.timer)
+        held.clear()
         const open = [...hosts.values()]
         hosts.clear()
         for (const turn of turns.values()) turn.abort.abort()

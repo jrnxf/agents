@@ -3,7 +3,10 @@
 // what the Dock tile plug-in draws (desktop/dock-tile), so the main process
 // also writes the choice to the user defaults of the app, where the plug-in
 // reads it, and posts a notification so that the plug-in draws it at once.
-// Finder and Launchpad keep the icon of the bundle. The choice lives in the
+// Finder, Launchpad and Spotlight show the custom icon of the `.app`, which
+// the main process sets as Get Info does. macOS 26 restyles the icon of the
+// bundle in its Dark, Clear and Tinted icon styles, but not a custom icon.
+// The choice lives in the
 // localStorage of the window, as the theme does. So the main process keeps
 // a copy in a file of its own, and sets the Dock again at each start, before
 // the window shows.
@@ -12,8 +15,9 @@
 // (desktop/assets/dock, made from the SVG beside each one).
 
 import { app, nativeImage, systemPreferences, type NativeImage } from "electron"
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { execFile } from "node:child_process"
+import { existsSync, readFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 
 import { APP_ICONS, DEFAULT_APP_ICON, type AppIcon } from "../contract"
 import { APP_ID } from "../identity"
@@ -77,6 +81,58 @@ function showIcon(icon: AppIcon): void {
   tellDockTile(icon)
 }
 
+/** The `.app` of a packaged build, or null in a dev run. */
+function appBundle(): string | null {
+  if (!app.isPackaged || app.dock === undefined) return null
+  // The executable is <name>.app/Contents/MacOS/<name>.
+  const bundle = resolve(app.getPath("exe"), "..", "..", "..")
+  return bundle.endsWith(".app") ? bundle : null
+}
+
+// Sets the custom icon of a file, as Get Info does. The paths come as
+// arguments, never in the script text.
+const SET_ICON = `ObjC.import("AppKit")
+function run(argv) {
+  const image = $.NSImage.alloc.initWithContentsOfFile(argv[0])
+  return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(image, argv[1], 0)
+}`
+
+/**
+ * Sets the custom icon of the `.app`, for Finder, Launchpad and Spotlight.
+ * Always an explicit icon, the default too: the Dock caches the icon of
+ * the bundle, so a removed custom icon can stay on its tile. With
+ * `onlyIfMissing`, it sets the icon only when the bundle has none, as after
+ * an update, which replaces the bundle. A failure keeps the old icon.
+ */
+function stampBundle(icon: AppIcon, onlyIfMissing: boolean): void {
+  const bundle = appBundle()
+  if (bundle === null) return
+  // The file that holds a custom icon of a folder.
+  if (onlyIfMissing && existsSync(join(bundle, "Icon\r"))) return
+  // osascript cannot read inside the asar archive, so it reads the tile of
+  // the Dock tile plug-in, a plain file.
+  const image = join(
+    bundle,
+    "Contents",
+    "PlugIns",
+    "DockTile.docktileplugin",
+    "Contents",
+    "Resources",
+    `${icon}.png`,
+  )
+  execFile(
+    "/usr/bin/osascript",
+    ["-l", "JavaScript", "-e", SET_ICON, image, bundle],
+    (error, stdout) => {
+      if (error !== null || stdout.trim() !== "true") {
+        console.warn(
+          `[app-icon] could not set the icon of the app: ${String(error ?? stdout)}`,
+        )
+      }
+    },
+  )
+}
+
 /**
  * Sets the Dock tile again. A new Dock tile, after the app leaves the menu
  * bar, starts with the icon of the bundle (tray.ts).
@@ -128,7 +184,10 @@ async function setAppIcon(context: ShellContext, icon: unknown): Promise<void> {
   if (icon !== current) {
     // The hidden check must not change the Dock of the Mac it runs on.
     if (context.hidden) current = icon
-    else showIcon(icon)
+    else {
+      showIcon(icon)
+      stampBundle(icon, false)
+    }
   }
   await writeAppIcon(context.dataDir, icon)
 }
@@ -139,6 +198,8 @@ export const appIconFeature: Feature = {
   start(context) {
     current = readAppIcon(context.dataDir)
     saved = current
-    if (!context.hidden) showAppIconAgain()
+    if (context.hidden) return
+    showAppIconAgain()
+    stampBundle(current, true)
   },
 }

@@ -1,7 +1,9 @@
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { cn as cnTables } from "cn/vite"
+import { FontaineTransform } from "fontaine"
 import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { resolve } from "node:path"
 import { defineConfig, type ProxyOptions } from "vite"
 
@@ -47,6 +49,18 @@ export default defineConfig({
     cnTables({ full: true, css: "src/index.css", out: "src/lib/cn-tables.ts" }),
     react(),
     tailwindcss(),
+    // Adds a fallback face for each Geist font, sized from the font file to
+    // the metrics of Arial (Liberation Sans on Linux), so text keeps its
+    // place when the font arrives late. The face list of index.css names it.
+    FontaineTransform.vite({
+      fallbacks: {
+        "Geist Variable": ["Arial", "Liberation Sans"],
+        "Geist Mono Variable": ["Courier New", "Liberation Mono"],
+      },
+      fallbackName: (name) => `${name} Fallback`,
+      // index.css names each font by its package path.
+      resolvePath: (path) => createRequire(import.meta.filename).resolve(path),
+    }),
     preloadFonts(),
     precompress(),
   ],
