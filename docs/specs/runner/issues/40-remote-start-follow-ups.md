@@ -62,7 +62,7 @@ None. Runner issue 39 changes the same notice text. The one that lands second re
 
 <!--
 Sources of each fact:
-- The three texts name "a file under /etc/systemd/logind.conf.d/" with no .conf rule: read, web/src/components/machines/ssh-machine-sheet.tsx:395, docs/specs/desktop-shell/spec.md:690 and docs/specs/runner/spec.md:737 on origin/main 16bfeec55.
+- The three texts name a file under /etc/systemd/logind.conf.d/ with no .conf rule (the sheet says "a file under", both specs say "a drop-in file under"): read, web/src/components/machines/ssh-machine-sheet.tsx:395, docs/specs/desktop-shell/spec.md:690 and docs/specs/runner/spec.md:737 on origin/main 16bfeec55.
 - logind reads only *.conf files in logind.conf.d: read, logind.conf(5) on man7.org (the SYNOPSIS lists /etc/systemd/logind.conf.d/*.conf).
 - The notice is in desktop shell section 5.26: read, docs/specs/desktop-shell/spec.md:690 sits under the 5.26 heading (:682) on origin/main 16bfeec55.
 - One wait for the whole command: read, runner/remote/start.ts:347-349 on origin/main 16bfeec55.

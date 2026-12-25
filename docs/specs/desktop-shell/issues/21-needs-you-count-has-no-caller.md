@@ -34,8 +34,8 @@ The pull request names what comparable products do, or says that no data exists.
 None. PR 835 (merged) added the `removed` profile state to the same sidebar read.
 
 <!--
-- A waiting profile shows in the run transcript and on the repository profile page: read, web/src/api/transcript.ts:78 and :586-592, and web/src/routes/repository-profile.tsx:100-114, on origin/main 16bfeec55.
 Sources of each fact:
+- A waiting profile shows in the run transcript and on the repository profile page: read, web/src/api/transcript.ts:78 and :586-592, and web/src/routes/repository-profile.tsx:100-114, on origin/main 16bfeec55.
 - useNeedsYouCount adds data.profiles.length to the needs-you total: read, web/src/api/queries.ts:337-341 on origin/main 16bfeec55.
 - No caller: read, `git grep useNeedsYouCount -- web chat desktop` on origin/main 16bfeec55 finds only its definition. The PR 835 writer reported the same.
 - The thread sidebar never lists profile rows in any state, and it was so before PR 835: the PR 835 writer's report (method not given: unknown whether measured or read).

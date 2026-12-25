@@ -39,7 +39,7 @@ One runner test, bug name "a marked folder that another user can write asks the 
 
 ## Dependencies
 
-Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It does not change `canHoldMark`, the `untrusted` kind or its text. Open PR 853 rewrites both texts that this issue quotes: the `FolderTooWide` text (`list.ts:45`) and the refusal text of the thread host (`host.ts:680`). If PR 853 lands first, the quotes in "What happens" and the acceptance check change to its texts. The one that lands second rebases on the other.
+Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It does not change `canHoldMark`, the `untrusted` kind or its text. Open PR 853 rewrites both texts that this issue quotes: the `FolderTooWide` text (`list.ts:45`) and the refusal text of the thread host (`host.ts:680`). If PR 853 lands first, the quotes in "What happens", in item 5 of "What to do" and in the acceptance check change to its texts. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:
