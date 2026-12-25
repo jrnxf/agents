@@ -605,13 +605,17 @@ type ListItem =
       rows: readonly string[]
     }
 
-/** The height of an item before the list measures it. */
-function estimateOf(item: ListItem | undefined, index: number): number {
+/**
+ * The height of an item before the list measures it. Each group header has
+ * the gap over it, the first one too (the list moves up by the gap), so a
+ * header that moves to the top keeps the height that the list measured.
+ */
+function estimateOf(item: ListItem | undefined): number {
   if (item === undefined) return 52
   // A node draws its row and each child row under an open fold: an estimate
   // of one row puts the end of the list short until the user scrolls by it.
   if (item.kind === "node") return 52 * Math.max(1, item.rows.length)
-  return index === 0 ? 28 : 36
+  return 36
 }
 
 /** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
@@ -874,7 +878,7 @@ export function ThinSidebar({
     if (node !== null) setListTop(node.offsetTop)
   }, [])
   const estimateSize = React.useCallback(
-    (index: number) => estimateOf(items[index], index),
+    (index: number) => estimateOf(items[index]),
     [items],
   )
   const getItemKey = React.useCallback(
@@ -961,7 +965,7 @@ export function ThinSidebar({
           const last = virtualizer.measurementsCache[flashItem.last]
           if (first === undefined || last === undefined) return null
           // The gap over a group header is not part of the group.
-          const top = first.start + (flashIndex === 0 ? 0 : 8)
+          const top = first.start + 8
           return { top: top - listTop, height: last.end - top }
         })()
 
@@ -1051,7 +1055,7 @@ export function ThinSidebar({
           <div
             ref={listRef}
             data-slot="thread-list"
-            className="relative h-(--list-height) shrink-0"
+            className="relative -mt-2 h-(--list-height) shrink-0"
             style={
               {
                 "--list-height": `${virtualizer.getTotalSize()}px`,
@@ -1091,9 +1095,7 @@ export function ThinSidebar({
                   }}
                   className={cn(
                     "absolute top-0 left-0 flex w-full translate-y-(--item-y) flex-col gap-0.5",
-                    item.kind === "node"
-                      ? "pt-0.5"
-                      : virtual.index > 0 && "pt-2",
+                    item.kind === "node" ? "pt-0.5" : "pt-2",
                   )}
                   style={
                     {
