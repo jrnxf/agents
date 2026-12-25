@@ -254,13 +254,13 @@ export function NotificationsSetting() {
     (saved.blocked === null || typeof saved.blocked === "string")
   const shown = settled || !fits ? line : saved
   React.useEffect(() => {
-    if (!settled || key.isError) return
+    if (!settled || key.isError || devices.isError) return
     remember(NOTIFICATIONS_LINE, {
       blocked,
       warning: noDeviceNow,
       error,
     } satisfies Line)
-  }, [settled, blocked, noDeviceNow, error, key.isError])
+  }, [settled, blocked, noDeviceNow, error, key.isError, devices.isError])
   const noDevice = shown.warning
   const warning = noDevice ? (
     <span
