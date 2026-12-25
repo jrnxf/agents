@@ -6,7 +6,7 @@ Spec: [the screens of a thread](../spec.md), sections 5.13 and 5.14. Runner: [th
 
 ## Why
 
-Runner issue 12 makes the runner refuse `thread.create` in a folder with no trust mark, with `folder_untrusted` ("Trust this folder on the Mac first."). It adds `POST /v1/repositories` with `{folder, trust}`, on the socket only. That is the only way to set a mark (runner rule 9).
+Runner issue 12 makes the runner refuse `thread.create` in a folder with no trust mark, with `folder_untrusted`. It adds `POST /v1/repositories` with `{folder, trust}`, on the socket only. That is the only way to set a mark (runner rule 9).
 
 The app does not call that path yet:
 
