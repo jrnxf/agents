@@ -3,18 +3,22 @@
 // after the page showed it", "an approval leaves the profile in Needs you",
 // and "the owner approves a profile whose memory is over the pool, so its
 // runs never start", "an older read of the head replaces a newer one",
-// "a repository that the App lost stays in Needs you forever", and "an
-// approved profile that no longer fits the pool is not in Needs you".
+// "a repository that the App lost stays in Needs you forever", "an
+// approved profile that no longer fits the pool is not in Needs you", and
+// "after the profile files are deleted, the page says that runs use the
+// default sandbox, but runs keep the approved profile, and Needs you stays
+// empty".
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
 
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { recordProfileHead, waitingProfiles } from "../db/profile-heads"
-import { getApprovedProfile } from "../db/profiles"
+import { getApprovedProfile, getProfile } from "../db/profiles"
 import { LostRepositoryError } from "../repo/mirror"
 import { createProfileHeads, ProfileApprovalError } from "./heads"
 import { PROFILE_DIR } from "./load"
+import { currentRunProfile } from "./run"
 import {
   POSTGRES_START_TIMEOUT_MS,
   startPostgres,
@@ -61,11 +65,16 @@ function branch() {
     state.commit = commit.repeat(40)
     state.files.set(`${PROFILE_DIR}/profile.jsonc`, profile)
   }
+  /** A commit that deletes the profile files. */
+  function remove(commit: string) {
+    state.commit = commit.repeat(40)
+    state.files.clear()
+  }
   /** The GitHub App loses the repository. */
   function lose() {
     state.lost = true
   }
-  return { mirrors, push, lose }
+  return { mirrors, push, remove, lose }
 }
 
 async function failureOf(work: Promise<unknown>): Promise<unknown> {
@@ -181,4 +190,77 @@ test("an older read of the head never replaces a newer one", async () => {
   expect(
     (await waitingProfiles(db)).map((row) => row.repository),
   ).not.toContain("example/race")
+})
+
+test("a deleted profile keeps its approval and waits in Needs you until the owner approves the removal", async () => {
+  const { mirrors, push, remove } = branch()
+  const heads = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  push("1", '{ "version": 1, "limits": { "memoryMb": 8192 } }')
+  const shown = await heads.view("example/removed")
+  await heads.approve("example/removed", shown.head?.hash ?? "")
+  const hash = shown.head?.hash ?? ""
+
+  remove("2")
+  const page = await heads.view("example/removed")
+
+  expect(page.status).toBe("removed")
+  expect(page.approved?.hash).toBe(hash)
+  expect((await currentRunProfile(db, "example/removed")).hash).toBe(hash)
+  const need = (await heads.waiting()).find(
+    (row) => row.repository === "example/removed",
+  )
+  expect(need?.state).toBe("removed")
+
+  const after = await heads.remove("example/removed", hash)
+
+  expect(after.status).toBe("none")
+  expect(after.approved).toBeNull()
+  expect((await currentRunProfile(db, "example/removed")).hash).toBeNull()
+  expect((await heads.waiting()).map((row) => row.repository)).not.toContain(
+    "example/removed",
+  )
+  // A workspace that names the hash still finds its profile.
+  expect(await getProfile(db, "example/removed", hash)).not.toBeNull()
+})
+
+test("approve removal refuses when the files come back or the approval is not the one shown", async () => {
+  const { mirrors, push, remove } = branch()
+  const heads = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  push("3", '{ "version": 1, "limits": { "memoryMb": 8192 } }')
+  const first = await heads.view("example/back")
+  await heads.approve("example/back", first.head?.hash ?? "")
+  const hash = first.head?.hash ?? ""
+  remove("4")
+  await heads.view("example/back")
+
+  // The files come back while the owner reads the page.
+  push("5", '{ "version": 1, "limits": { "memoryMb": 8192 } }')
+  const back = await failureOf(heads.remove("example/back", hash))
+
+  expect((back as ProfileApprovalError).code).toBe("changed")
+  expect((await getApprovedProfile(db, "example/back"))?.hash).toBe(hash)
+
+  // The page showed another approval than the current one.
+  remove("6")
+  const other = await failureOf(heads.remove("example/back", "0".repeat(64)))
+
+  expect((other as ProfileApprovalError).code).toBe("changed")
+  expect((await getApprovedProfile(db, "example/back"))?.hash).toBe(hash)
+})
+
+test("approve removal in one repository keeps the same profile approved in another", async () => {
+  const { mirrors, push, remove } = branch()
+  const heads = createProfileHeads({ db, mirrors, poolMb: 16_384 })
+  // The same files in two repositories have the same hash.
+  push("7", '{ "version": 1, "limits": { "memoryMb": 6144 } }')
+  const shown = await heads.view("example/one")
+  const hash = shown.head?.hash ?? ""
+  await heads.approve("example/one", hash)
+  await heads.approve("example/two", hash)
+
+  remove("8")
+  await heads.remove("example/one", hash)
+
+  expect(await getApprovedProfile(db, "example/one")).toBeNull()
+  expect((await getApprovedProfile(db, "example/two"))?.hash).toBe(hash)
 })

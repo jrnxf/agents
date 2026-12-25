@@ -72,6 +72,33 @@ export async function approveProfile(
   })
 }
 
+/**
+ * Ends the current approval of a repository, so its runs use the platform
+ * defaults: the owner approved the removal of its profile files. Only when
+ * the current approval still has this hash, the hash that the page showed:
+ * one statement compares and deletes, so a newer approval is never lost.
+ * The `profiles` rows stay, as workspaces name them. True when the approval
+ * ended.
+ */
+export async function clearApprovedProfile(
+  db: Db,
+  repository: string,
+  hash: string,
+): Promise<boolean> {
+  const rows = await run(
+    db.orm
+      .delete(repositoryProfiles)
+      .where(
+        and(
+          eq(repositoryProfiles.repository, repositoryKey(repository)),
+          eq(repositoryProfiles.hash, hash),
+        ),
+      )
+      .returning({ hash: repositoryProfiles.hash }),
+  )
+  return rows.length > 0
+}
+
 /** The current approved profile of a repository, or null for none. */
 export async function getApprovedProfile(
   db: Db,

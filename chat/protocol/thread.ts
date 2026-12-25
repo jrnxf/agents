@@ -417,6 +417,12 @@ export const threadSummarySchema = z.looseObject({
    * (spec 5.17). A source that does not say leaves it out.
    */
   stateSince: z.number().optional(),
+  /**
+   * Why a `failed` thread cannot run: its provider is gone (spec 5.17). No
+   * turn failed. A source that does not say, or a thread that failed in a
+   * turn or by a host stop, leaves it out.
+   */
+  reason: z.string().optional(),
   /** The latest event of the log (spec 5.17). Null: the log holds none. */
   latestEvent: latestEventSchema.nullable().optional(),
   /** The last `result` of the log. Null: the log holds none. */

@@ -186,13 +186,17 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     if (result !== undefined && lastTurnFailedIn(summary, result)) {
       return push(result, PUSH_TEXT.failed)
     }
-    // A host stop writes no entry, and nor does a provider that is gone.
+    // A provider that is gone is a fact of the Mac, not of a turn: a runner
+    // start marks each recent thread failed at once. The lists show the
+    // failed state, and the phone gets no push (spec 5.11).
+    if (summary.reason !== undefined) return null
+    // A host stop writes no entry.
     // The fact is the failed state after the newest entry that is not a
     // `thread.update`: a rename or a model change on a stopped host writes
     // one, and is no new fact. Its age is from the time that the state took
     // its name, when the source sends that time. A runner start marks each
-    // thread failed when its provider is gone or its restart check fails,
-    // so a stop pushes only for a thread with an entry in the last 24h.
+    // thread failed when its restart check fails, so a stop pushes only for
+    // a thread with an entry in the last 24h.
     const { stateSince, lastAt } = summary
     return lastAt === null ||
       now - lastAt > PUSH_MAX_AGE_MS ||

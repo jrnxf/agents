@@ -33,6 +33,7 @@ import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow } from "../thread/follow"
 import {
   HostStopped,
+  PAUSED_REASON,
   UnknownProvider,
   makeThreadHost,
   type MakeDriver,
@@ -162,6 +163,13 @@ export type Runner = {
   readonly ready: Promise<void>
   /** Does one command of a thread, after the restart rule of that thread. */
   command(command: Command): Promise<Receipt>
+  /**
+   * The refusal of `command` that needs no work and no file, or null: a
+   * message over the limit, or a thread that the runner does not hold. The
+   * hub line asks it before it fetches the files of the command, and
+   * `command` gives the same refusal.
+   */
+  refuseFirst(command: Command): Receipt | null
   /** The state of a thread, or null. */
   state(thread: string): ThreadState | null
   /**
@@ -531,7 +539,15 @@ export function startRunner(options: RunnerOptions): Runner {
     const facts = host.facts()
     if (facts.seq === 0) return null
     const hold = held.get(host.thread)
-    const state = hold?.state ?? (host.closed ? "failed" : host.state().state)
+    const running = hold === undefined && !host.closed ? host.state() : null
+    const state = hold?.state ?? running?.state ?? "failed"
+    // Why a failed thread cannot run: its provider is gone (protocol 5.17).
+    // The text of a pause is no such reason: a message waits, and the
+    // thread can run when new runs start again.
+    const reason =
+      state === "failed" && running?.reason !== PAUSED_REASON
+        ? running?.reason
+        : undefined
     const turn =
       hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
@@ -551,6 +567,7 @@ export function startRunner(options: RunnerOptions): Runner {
       seq: facts.seq,
       seenSeq: facts.seenSeq,
       stateSince: facts.stateSince,
+      ...(reason === undefined ? {} : { reason }),
       latestEvent: facts.latestEvent,
       lastResult: facts.lastResult,
       lastCardAnswer: facts.lastCardAnswer,
@@ -941,11 +958,8 @@ export function startRunner(options: RunnerOptions): Runner {
       }
       return receipt
     }
-    // A deleted thread keeps the receipt of its delete (protocol rule 6).
-    const gone = store
-      .receipts(thread)
-      .find((one) => one.command.id === command.id)
-    if (gone !== undefined) return gone.receipt
+    const kept = keptReceipt(command)
+    if (kept !== null) return kept
     if (command.type !== "thread.create") return unknown(command)
     if (command.parent !== undefined && !live(command.parent)) {
       return {
@@ -979,6 +993,28 @@ export function startRunner(options: RunnerOptions): Runner {
     } finally {
       countTurns()
     }
+  }
+
+  /**
+   * The receipt that a command to a thread with no host got before, or
+   * null. A deleted thread keeps the receipt of its delete (protocol rule
+   * 6).
+   */
+  function keptReceipt(command: Command): Receipt | null {
+    const kept = store
+      .receipts(command.thread)
+      .find((one) => one.command.id === command.id)
+    return kept === undefined ? null : kept.receipt
+  }
+
+  function refuseFirst(command: Command): Receipt | null {
+    if (stopped) return null
+    const tooLarge = refuseLargeMessage(command)
+    if (tooLarge !== null) return tooLarge
+    if (hosts.has(command.thread)) return null
+    const kept = keptReceipt(command)
+    if (kept !== null) return kept
+    return command.type === "thread.create" ? null : unknown(command)
   }
 
   function live(thread: string): boolean {
@@ -1052,6 +1088,7 @@ export function startRunner(options: RunnerOptions): Runner {
     attachments,
     acpAgents,
     command,
+    refuseFirst,
     threads: (filter) => list.summaries(filter),
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
