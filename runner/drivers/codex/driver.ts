@@ -146,6 +146,13 @@ export type CodexDriverOptions = {
    * issue 33). Read at each process start. Absent: true.
    */
   inside?: () => boolean
+  /**
+   * True when the thread has no folder, so Codex runs in the home folder.
+   * The auto mode then takes the read-only sandbox: workspace-write would let
+   * its agent write each file in the home folder but the `.git`, `.codex` and
+   * `.agents` at its top (runner issue 29, case 2). Absent: false.
+   */
+  folderless?: boolean
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -279,13 +286,15 @@ async function removeTemp(temp: Temp) {
   await rm(path, { recursive: true, force: true }).catch(() => undefined)
 }
 
+const readOnlyPreset: Preset = {
+  sandbox: "read-only",
+  approvalPolicy: "on-request",
+  sandboxPolicy: { type: "readOnly", networkAccess: false },
+}
+
 /** The sandbox and the approval policy of each mode (spec section 5.2). */
 const presets: Partial<Record<string, Preset>> = {
-  "read-only": {
-    sandbox: "read-only",
-    approvalPolicy: "on-request",
-    sandboxPolicy: { type: "readOnly", networkAccess: false },
-  },
+  "read-only": readOnlyPreset,
   auto: autoPreset,
   "full-access": {
     sandbox: "danger-full-access",
@@ -294,8 +303,13 @@ const presets: Partial<Record<string, Preset>> = {
   },
 }
 
-function presetOf(mode: string) {
-  return presets[mode] ?? autoPreset
+/**
+ * A thread with no folder runs in the home folder, so the auto mode gives it
+ * the read-only sandbox (runner issue 29, case 2).
+ */
+function presetOf(mode: string, folderless: boolean) {
+  const preset = presets[mode] ?? autoPreset
+  return folderless && preset === autoPreset ? readOnlyPreset : preset
 }
 
 /** The time limit of a tool call, above the longest `thread.wait` of 60m. */
@@ -1049,7 +1063,7 @@ export function makeCodexDriver(
       const refused = await checkCodex(rpc)
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
-      const preset = presetOf(mode)
+      const preset = presetOf(mode, config.folderless === true)
       // Both are read at each process start, as Codex reads its config.
       const untrusted =
         (config.inside?.() ?? true) || ownerUntrusts(config.cwd, env)
@@ -1111,7 +1125,7 @@ export function makeCodexDriver(
       }
       const { model, effort, mode } = turn.options
       const applied = p.applied
-      const preset = presetOf(mode)
+      const preset = presetOf(mode, config.folderless === true)
       turn.requested = true
       const answer = await p.rpc.read(
         "turn/start",
