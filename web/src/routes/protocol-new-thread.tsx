@@ -374,7 +374,10 @@ export function ProtocolNewThreadPage({
     threadsQuery.data === undefined ||
     providersQuery.data === undefined
   const failed =
-    down || providersQuery.isError || infoQuery.isError || threadsQuery.isError
+    down ||
+    failedSoFar(providersQuery) ||
+    failedSoFar(infoQuery) ||
+    failedSoFar(threadsQuery)
   const unreachable = failed && missing ? RUNNER_DOWN : null
   const navigate = useNavigate()
   const saved = React.useSyncExternalStore(settings.subscribe, settings.read)
@@ -816,5 +819,20 @@ function TrustDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+/**
+ * The read failed. A read again resets a query with no data to pending, so a
+ * query with no data keys on a past error: the error line stays through each
+ * read again, and the box keeps its height.
+ */
+function failedSoFar(query: {
+  isError: boolean
+  data: unknown
+  errorUpdateCount: number
+}): boolean {
+  return (
+    query.isError || (query.data === undefined && query.errorUpdateCount > 0)
   )
 }
