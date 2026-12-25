@@ -1,0 +1,105 @@
+// The own folder of a Claude thread with no folder (runner issue 29, case
+// 2). Such a thread runs in an empty folder of its own, inside the sandbox
+// of Claude Code, and its agent writes only in that folder. The folder is
+// `<parent of the data folder>/homes/<thread>`: in the data folder, the
+// deny rule of runner spec 5.9 would block each write of the agent.
+//
+// The runner makes and removes the folder outside the sandbox. So, as for
+// the copies of runner spec 5.9, it follows no link that it did not make: a
+// link or a file in place of a folder stops the start, and a remove takes
+// such an entry away, never what a link names.
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { lstat, realpath, rm } from "node:fs/promises"
+import { dirname, join } from "node:path"
+
+/** The folder of the own folders of the threads, beside the data folder. */
+export const HOMES_FOLDER = "homes"
+
+// The thread names a folder: only a uuid does (protocol, `thread`).
+const THREAD = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** The own folder of a thread, for the real path of the data folder. */
+export function threadHomeOf(dataFolder: string, thread: string): string {
+  if (!THREAD.test(thread)) throw new Error(`"${thread}" is not a thread id.`)
+  return join(dirname(dataFolder), HOMES_FOLDER, thread)
+}
+
+/** The runner cannot make the own folder of a thread, or it is not its own. */
+export class ThreadHomeRefused extends Error {
+  constructor(path: string, cause: string) {
+    super(
+      `The folder ${path} of a thread with no folder ${cause}. Remove it, and start the thread again.`,
+    )
+    this.name = "ThreadHomeRefused"
+  }
+}
+
+function codeOf(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException).code
+}
+
+/**
+ * Makes the own folder of a thread, mode 0700, and gives its path. It
+ * throws `ThreadHomeRefused` when the folder, or `homes` above it, is a
+ * link, is not a folder, belongs to another user, or has another real path.
+ * A folder that is there already stays, with what the agent left in it, so
+ * a resume finds its files.
+ */
+export function makeThreadHome(dataFolder: string, thread: string): string {
+  const home = threadHomeOf(dataFolder, thread)
+  const uid = process.getuid?.()
+  for (const path of [dirname(home), home]) {
+    try {
+      // No `recursive`: the parent of the data folder is there, and a link
+      // at the path itself gives EEXIST, not a folder in its target.
+      mkdirSync(path, { mode: 0o700 })
+    } catch (error) {
+      if (codeOf(error) !== "EEXIST") throw error
+    }
+    const stat = lstatSync(path)
+    if (!stat.isDirectory())
+      throw new ThreadHomeRefused(path, "is a link or a file, not a folder")
+    if (uid !== undefined && stat.uid !== uid) {
+      throw new ThreadHomeRefused(path, "belongs to another user")
+    }
+    if ((stat.mode & 0o777) !== 0o700) chmodSync(path, 0o700)
+  }
+  // A link above `homes` makes it a folder somewhere else.
+  const expected = join(realpathSync(dirname(dataFolder)), HOMES_FOLDER, thread)
+  if (realpathSync(home) !== expected) {
+    throw new ThreadHomeRefused(home, `has the real path ${realpathSync(home)}`)
+  }
+  return home
+}
+
+/**
+ * Removes the own folder of a deleted thread, with each entry in it. A link
+ * or a file in its place goes as the entry alone, never what a link names,
+ * and a folder at another real path stays. A thread with a folder has none,
+ * and a thread id that is not a uuid names none.
+ */
+export async function removeThreadHome(
+  dataFolder: string,
+  thread: string,
+): Promise<void> {
+  if (!THREAD.test(thread)) return
+  const home = threadHomeOf(dataFolder, thread)
+  let isFolder: boolean
+  try {
+    isFolder = (await lstat(home)).isDirectory()
+  } catch (error) {
+    const code = codeOf(error)
+    if (code === "ENOENT" || code === "ENOTDIR") return
+    throw error
+  }
+  // `rm` with no `recursive` takes a link away, never what it names.
+  if (!isFolder) return rm(home, { force: true })
+  const expected = join(
+    await realpath(dirname(dataFolder)),
+    HOMES_FOLDER,
+    thread,
+  )
+  if ((await realpath(home)) !== expected) return
+  // `rm` removes a link inside the folder, never what it names.
+  await rm(home, { recursive: true, force: true, maxRetries: 3 })
+}

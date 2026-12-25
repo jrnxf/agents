@@ -145,16 +145,23 @@ export type ClaudeDriverOptions = {
   /**
    * Loads the project and local settings of the folder: its hooks, its MCP
    * servers and its permission rules. False for a thread with no folder,
-   * which runs in the home folder with no trust mark (runner spec 5.11), so
-   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
-   * a folder whose mark the owner took back. Read at each query start.
+   * which runs in its own folder with no trust mark (runner spec 5.11), and
+   * for a folder whose mark the owner took back. Read at each query start.
    */
   projectSettings: () => boolean
   /**
-   * The folder the thread belongs to. A thread with no folder runs in the
-   * home folder, and its commands are not commands of a repository.
+   * The folder the thread belongs to. A thread with no folder runs in its
+   * own folder, and its commands are not commands of a repository.
    */
   folder?: string
+  /**
+   * The thread has no folder, so `cwd` is its own empty folder
+   * (`./thread-home.ts`). Each query then turns on the sandbox of Claude
+   * Code for each Bash command, with no way out of it, and refuses each
+   * write of a file tool outside `cwd` and the copies, in every mode (runner
+   * issue 29, case 2). Where the sandbox cannot start, the turn fails.
+   */
+  folderless?: boolean
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /**
@@ -402,14 +409,49 @@ const proxyTail = '" cannot be parsed as a URL.'
 // bounds keep a long line linear: the open `\S*@` took 8s on 200k characters.
 const bareUser = /(^|[\s"'(=,;<[])([^\s:/@"'=]{1,1024}):(?!\/\/)\S{0,1024}@/g
 
+// The error result of Claude Code when a sandbox that the settings require
+// cannot start (claude 2.1.332, `startup_failure_reason`
+// `sandbox_required_unavailable`): `Sandbox required but unavailable:
+// <cause>. Set sandbox.failIfUnavailable=false to allow unsandboxed
+// execution.` The SDK throws it with the reason as `startupFailureReason`.
+const sandboxHead = "Sandbox required but unavailable"
+const sandboxTail =
+  ". Set sandbox.failIfUnavailable=false to allow unsandboxed execution."
+
 /**
  * The first line of a failure of Claude Code or the SDK, with no secret:
- * the owner reads it in the thread and can share it.
+ * the owner reads it in the thread and can share it. The runner asks for
+ * the sandbox only for a thread with no folder (`folderless`), so a sandbox
+ * that cannot start gets a text that says what to do.
  */
 function causeOf(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
   const line = hideProxyUser(text.split("\n")[0] ?? text)
-  return scrubSecrets(line, process.env).replace(bareUser, "$1$2:[redacted]@")
+  const safe = scrubSecrets(line, process.env).replace(
+    bareUser,
+    "$1$2:[redacted]@",
+  )
+  if (!sandboxUnavailable(error)) return safe
+  return `This thread has no folder, so it runs in a sandbox, and the sandbox cannot start here: ${sandboxCause(safe)}. Start the thread in a folder.`
+}
+
+function sandboxUnavailable(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "startupFailureReason" in error &&
+    error.startupFailureReason === "sandbox_required_unavailable"
+  )
+}
+
+/** The cause that Claude Code gives, with no head and no advice to turn it off. */
+function sandboxCause(line: string): string {
+  const at = line.indexOf(sandboxHead)
+  let cause = at < 0 ? line : line.slice(at + sandboxHead.length)
+  const end = cause.lastIndexOf(sandboxTail)
+  if (end >= 0) cause = cause.slice(0, end)
+  cause = cause.replace(/^:\s*/, "").replace(/\.$/, "").trim()
+  return cause === "" ? "Claude Code gave no cause" : cause
 }
 
 /**
@@ -1311,7 +1353,21 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
       // Claude Code adds it to the write rules of the Bash sandbox. The
       // flag settings join the settings of the owner, so their rules stay.
-      settings: { permissions: { deny } },
+      settings: config.folderless
+        ? {
+            // A thread with no folder (issue 29, case 2): each Bash command
+            // runs in the sandbox, which lets it write only in `cwd` and
+            // the copies, and cannot leave it. A file tool writes only
+            // there too, in every mode. Where the sandbox cannot start,
+            // Claude Code refuses to start (`failIfUnavailable`).
+            permissions: { deny, blockWritesOutsideWorkingDirectories: true },
+            sandbox: {
+              enabled: true,
+              failIfUnavailable: true,
+              allowUnsandboxedCommands: false,
+            },
+          }
+        : { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3). A
       // thread with no folder loads the user settings only (spec 5.11).

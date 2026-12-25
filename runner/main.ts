@@ -39,6 +39,7 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
+import { makeThreadHome, threadHomeOf } from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
   isCodexData,
@@ -286,12 +287,27 @@ async function makeDriver(
     if (provider !== "claude") throw new UnknownProvider(provider)
     const claude = claudeProvider()
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
+    // A thread with no folder runs in an empty folder of its own, inside
+    // the sandbox of Claude Code, with no write outside that folder, and
+    // loads no project or local settings (runner spec 5.11, issue 29). The
+    // folder is made now, and made or checked again before each query, so a
+    // failure ends the turn with its cause.
+    const folderless = place.folder === undefined
+    const cwd = place.folder ?? threadHomeOf(folder, thread)
+    const makeHome = () => {
+      if (folderless) makeThreadHome(folder, thread)
+    }
+    try {
+      makeHome()
+    } catch {
+      // The first query names the cause.
+    }
     return makeClaudeDriver({
       sink,
-      // A thread with no folder runs in the home folder with no trust mark,
-      // so it loads no project or local settings there (runner spec 5.11).
-      // A folder loads them only while a mark covers it.
-      cwd: place.folder ?? homedir(),
+      // A folder loads its project and local settings only while a mark
+      // covers it.
+      cwd,
+      folderless,
       projectSettings: trusted,
       ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
@@ -301,9 +317,11 @@ async function makeDriver(
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
-      ...(cli === null
-        ? {}
-        : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
+      ...(cli === null ? {} : { pathToClaudeCodeExecutable: cli.path }),
+      beforeQuery: async () => {
+        makeHome()
+        await cli?.restore()
+      },
       options: () => claudeThreadOptions(settings()),
       ownerMode: () => settings().ownerMode ?? "",
       ...(data !== null && isClaudeData(data) ? { data } : {}),

@@ -17,6 +17,7 @@ import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { ownerCommit } from "../github/commit"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
@@ -999,6 +1000,16 @@ export function startRunner(options: RunnerOptions): Runner {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
         discard(host)
+        // The own folder of a Claude thread with no folder goes with it,
+        // with no link followed (runner issue 29, case 2).
+        await removeThreadHome(options.folder, thread).catch(
+          (error: unknown) => {
+            console.error(
+              `The own folder of the thread ${thread} stays.`,
+              error,
+            )
+          },
+        )
         countTurns()
         show(thread)
         // The children stay. The turn of each one that runs stops.
