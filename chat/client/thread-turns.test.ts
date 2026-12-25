@@ -1567,3 +1567,50 @@ describe("the child steps", () => {
     ])
   })
 })
+
+describe("the batched load", () => {
+  // A long thread loads its replay in batches (one dispatch of many frames).
+  test("a thread that loads in batches shows the same log as one frame at a time", () => {
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Fix the build") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 1 * s, 2 * s),
+      ...say("a", 2, "The build passes.", 3 * s),
+      { turn: "a", at: 5 * s, body: result("success") },
+      { turn: "b", at: 6 * s, body: message("Now the lint") },
+      { turn: "b", at: 6 * s, body: runStart() },
+      ...bash("b", 3, "bun lint", 7 * s),
+    ]
+    const events = lines.map(({ turn, at, body }, index) => ({
+      type: "event" as const,
+      cursor: `log:${index + 1}`,
+      event: entry(body, index + 1, at, turn),
+    }))
+    // A frame sent again, a delta and a live frame between the events.
+    const frames = [
+      { type: "gap" as const, before: "log:0", turns: 2 },
+      ...events.slice(0, 6),
+      events[4],
+      ...events.slice(6, 11),
+      { type: "delta" as const, kind: "text" as const, step: 2, text: "The" },
+      { type: "live" as const },
+      ...events.slice(11),
+    ].filter((frame) => frame !== undefined)
+    const one = frames.reduce(
+      (log, frame) => reduceThreadLog(log, { type: "frame", frame, at: 9 * s }),
+      initialThreadLog(),
+    )
+    for (const size of [1, 3, frames.length]) {
+      let log = initialThreadLog()
+      for (let i = 0; i < frames.length; i += size) {
+        log = reduceThreadLog(log, {
+          type: "frames",
+          frames: frames
+            .slice(i, i + size)
+            .map((frame) => ({ frame, at: 9 * s })),
+        })
+      }
+      expect(log).toEqual(one)
+    }
+  })
+})
