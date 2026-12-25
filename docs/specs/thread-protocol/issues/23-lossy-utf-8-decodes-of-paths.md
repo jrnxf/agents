@@ -34,7 +34,7 @@ One runner test, bug name "a .gitmodules path that is not UTF-8 names another fo
 
 ## Dependencies
 
-None. Open PR 850 reads the names of the changes view as bytes. It does not change the three reads of this issue. Check each item again after it lands.
+Open PR 850 reads the names of the changes view as bytes. It does not change the three reads of this issue. Check each item again after it lands.
 
 <!--
 Sources of each fact:

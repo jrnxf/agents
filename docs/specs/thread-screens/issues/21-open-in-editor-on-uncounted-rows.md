@@ -27,7 +27,7 @@ No new test file. The check is the hidden Electron check (`bun run test:desktop`
 
 ## Dependencies
 
-None. PR 826 (merged) added the uncounted row for a folder that the runner cannot search. If thread screens issue 22 lands first, hide the button by its new mark.
+PR 826 (merged) added the uncounted row for a folder that the runner cannot search. If thread screens issue 22 lands first, hide the button by its new mark.
 
 <!--
 Sources of each fact:

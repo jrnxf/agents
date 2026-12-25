@@ -34,7 +34,7 @@ One runner test, bug name "a committed file in a closed folder gets the not comm
 
 ## Dependencies
 
-None. PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark.
+PR 826 (merged) added the commit diff of the branch view. Thread screens issue 21 hides "Open in the editor" on the same rows. If this issue lands first, that issue can use the new mark.
 
 <!--
 Sources of each fact:

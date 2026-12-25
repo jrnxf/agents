@@ -39,7 +39,7 @@ One runner test, bug name "a read that throws keeps the old list with no sign of
 
 ## Dependencies
 
-None. PR 826 (merged) added the lstat check in `unreadable()` and the commit diff of the branch view in the same reader. Thread protocol issue 22 changes the same file.
+PR 826 (merged) added the lstat check in `unreadable()` and the commit diff of the branch view in the same reader. Thread protocol issue 22 changes the same file.
 
 <!--
 Sources of each fact:

@@ -35,7 +35,7 @@ One runner test, bug name "an E2BIG from long filter driver names blames hooks".
 
 ## Dependencies
 
-None. Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`).
+Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`).
 
 <!--
 Sources of each fact:
