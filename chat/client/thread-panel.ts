@@ -328,6 +328,8 @@ export type ChangedFile = {
   uncounted: boolean
   /** The branch view only: the file has changes that are not committed. */
   uncommitted: boolean
+  /** The name is not valid UTF-8: `path` is the name as git quotes it. */
+  unreadable: boolean
 }
 
 /**
@@ -377,6 +379,7 @@ function fileOf(file: PlaceFile): ChangedFile {
     binary: file.binary === true,
     uncounted: file.uncounted === true,
     uncommitted: file.uncommitted === true,
+    unreadable: file.unreadable === true,
   }
 }
 

@@ -486,6 +486,11 @@ export type PlaceFile = {
    * A file of the branch view with no mark is all committed.
    */
   uncommitted?: true
+  /**
+   * The name is not valid UTF-8, and `path` is the name as git quotes it
+   * (`"n\376"`, as `core.quotePath=true` prints it).
+   */
+  unreadable?: true
 }
 
 /**
