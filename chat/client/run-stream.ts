@@ -578,6 +578,9 @@ export function callPhase(step: StreamStep): CallPhase {
 // shows the name of the agent definition (spec 12). A name that is not an SDK
 // name, as of a tool of the SDK itself, stays as it is.
 function definitionToolName(sdkName: string): string {
+  // fromSdkName throws for a name with no SDK prefix, and the error and its
+  // stack cost more than the rest of the event in a long replay.
+  if (!sdkName.startsWith("mcp__")) return sdkName
   try {
     return fromSdkName(sdkName)
   } catch {
@@ -592,7 +595,10 @@ function indexOfStep(
   toolUseId?: string,
 ): number {
   if (step !== null) {
-    const byNumber = steps.findIndex((s) => s.step === step)
+    // From the end: an event is of a recent step, and a number names one
+    // step of a view (step.start keeps the first). A search from the start
+    // made a long turn quadratic.
+    const byNumber = steps.findLastIndex((s) => s.step === step)
     if (byNumber !== -1) return byNumber
   }
   return toolUseId === undefined
