@@ -28,7 +28,12 @@ export type KeptRunFace = {
   box: KeptBox | null
 }
 
-/** The key of the thread page of a chat: it shows the tip of the chat. */
+/**
+ * The key of the thread page of a chat: it shows the tip of the chat. The
+ * skeleton reads it by the thread id of the link, and the run page writes it
+ * by the chain. The two match for every link in the app. A hand-typed link to
+ * a later run of the chain gets the default skeleton.
+ */
 export function threadFaceKey(chain: string): string {
   return `thread:${chain}`
 }
@@ -235,11 +240,17 @@ export function useKeptFace({
     clearTimeout(timer.current)
     timer.current = setTimeout(flush, SAVE_DELAY)
   }, [keyList, composer, placeholder, skills, header, box, rest, flush])
-  // A full load of another page ends this one with no unmount.
+  // A full load of another page ends this one with no unmount. A browser can
+  // also discard a hidden tab with no pagehide, so a hidden page saves too.
   React.useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush()
+    }
     window.addEventListener("pagehide", flush)
+    document.addEventListener("visibilitychange", hidden)
     return () => {
       window.removeEventListener("pagehide", flush)
+      document.removeEventListener("visibilitychange", hidden)
       flush()
     }
   }, [flush])

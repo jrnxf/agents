@@ -37,7 +37,7 @@
 // a timeout, a missing part or an error in the page. A page error stops the
 // check at once and prints its stack.
 
-import { TRUST_KEY } from "@jrnxf/agents/chat/client"
+import { TRUST_KEY } from "@jrnxf/tiller/chat/client"
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
 import { mkdir, writeFile } from "node:fs/promises"
