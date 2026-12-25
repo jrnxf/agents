@@ -11,7 +11,12 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { reduceCredentials } from "../credential-view"
 import { initialLiveRuns, parseLiveFrame, reduceLiveRuns } from "../live-frames"
 import { followLive } from "../live-stream"
-import { CLOSE_AFTER_MS, createStreamHub, encodeMessage } from "./hub"
+import {
+  CLOSE_AFTER_MS,
+  CLOSE_REQUEST_MS,
+  createStreamHub,
+  encodeMessage,
+} from "./hub"
 
 import type { ApiCredentialPause, ApiLiveRun } from "@platform/http/api-types"
 
@@ -377,7 +382,7 @@ test("after a max-age end one new request resumes from the cursor, and a gap cha
 
 // The bug: the tail streams of closed tabs hold their connections for good,
 // and fill the cap.
-test("a tab that leaves frees its tail, and the last one closes the request", async () => {
+test("the last tab to leave closes the request soon, and a tab inside 5s resumes from the cache", async () => {
   const service = fakeService()
   const hub = createStreamHub({ fetch: service.fetch, origin: ORIGIN })
   const thread = summary("Waits for you").id
@@ -397,9 +402,9 @@ test("a tab that leaves frees its tail, and the last one closes the request", as
   }
   const first = follow()
   await until(() => service.requests.length === 1, "the tail request")
-  const [upstream] = service.requests
-  expect(upstream?.url.pathname).toBe(`/v1/threads/${thread}/events`)
-  upstream?.send("live", { type: "live" })
+  const [tail] = service.requests
+  expect(tail?.url.pathname).toBe(`/v1/threads/${thread}/events`)
+  tail?.send("live", { type: "live" })
   await until(() => first.cards === 1, "the first card")
   const second = follow()
   await until(() => second.cards === 1, "the late card")
@@ -408,10 +413,37 @@ test("a tab that leaves frees its tail, and the last one closes the request", as
   jest.useFakeTimers()
   first.leave()
   jest.advanceTimersByTime(CLOSE_AFTER_MS)
-  expect(upstream?.closed).toBe(false)
+  expect(tail?.closed).toBe(false)
   second.leave()
-  jest.advanceTimersByTime(CLOSE_AFTER_MS - 1)
-  expect(upstream?.closed).toBe(false)
+  jest.advanceTimersByTime(CLOSE_REQUEST_MS - 1)
+  expect(tail?.closed).toBe(false)
   jest.advanceTimersByTime(1)
-  expect(upstream?.closed).toBe(true)
+  expect(tail?.closed).toBe(true)
+
+  // The list request closes as soon, but its cache and its cursor stay.
+  const reader = listTab(hub.fetch)
+  await until(() => service.requests.length === 2, "the list request")
+  const [, list] = service.requests
+  list?.send("thread", { summary: summary("Fix the login form") }, "c1")
+  list?.send("thread", { summary: summary("Write the docs") }, "c2")
+  list?.send("live", { type: "live" })
+  await until(() => reader.cursor === "c2", "the reader at c2")
+  reader.leave()
+  jest.advanceTimersByTime(CLOSE_REQUEST_MS)
+  expect(list?.closed).toBe(true)
+
+  jest.advanceTimersByTime(1000 - CLOSE_REQUEST_MS)
+  const back = listTab(hub.fetch)
+  await until(() => back.live, "the tab inside 5s at live")
+  expect(titles(back)).toEqual(["Fix the login form", "Write the docs"])
+  expect(service.requests).toHaveLength(3)
+  expect(service.requests[2]?.cursor).toBe("c2")
+  back.leave()
+
+  // With no tab for 5s, the cache and the cursor are gone.
+  jest.advanceTimersByTime(CLOSE_AFTER_MS)
+  const late = listTab(hub.fetch)
+  await until(() => service.requests.length === 4, "the request after 5s")
+  expect(service.requests[3]?.cursor).toBeNull()
+  late.leave()
 })

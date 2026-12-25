@@ -9,9 +9,10 @@
 //   tab must not get the state of a sign-in that the service refused.
 // - An asker that joins an open request first gets the catch-up of the
 //   replay cache (./replay), then each new message.
-// - The request closes `CLOSE_AFTER_MS` after its last asker leaves, and the
-//   cache goes with it. After a request ends, the cache stays as long, so
-//   the next request resumes from its cursor.
+// - The request closes `CLOSE_REQUEST_MS` after its last asker leaves, so
+//   it frees its connection at once. The cache and the cursor stay until
+//   `CLOSE_AFTER_MS`, so an asker that comes back in that time gets the
+//   catch-up, and the next request resumes from the cursor.
 import {
   sseMessages,
   type Fetch,
@@ -21,7 +22,13 @@ import {
 import { replayCache, type ReplayCache } from "./replay"
 import { routeOf, type StreamRoute } from "./routes"
 
-/** How long a key keeps its request and its cache with no asker. */
+/**
+ * How long a key keeps its request with no asker: long enough for the
+ * StrictMode remount of a hook to join it again.
+ */
+export const CLOSE_REQUEST_MS = 100
+
+/** How long a key keeps its cache and its cursor with no asker. */
 export const CLOSE_AFTER_MS = 5000
 
 type Asker = {
@@ -85,12 +92,20 @@ export function createStreamHub(options: {
     request?.abort()
   }
 
-  // With no asker, the key closes its request and drops its cache later.
+  // With no asker, the key closes its request soon, and drops its cache and
+  // its cursor later. A new asker clears whichever timer waits.
   function linger(entry: Entry) {
     clearTimeout(entry.timer)
     entry.timer = setTimeout(() => {
-      if (entry.askers.size === 0) drop(entry)
-    }, CLOSE_AFTER_MS)
+      if (entry.askers.size > 0) return
+      const request = entry.request
+      entry.request = null
+      entry.open = false
+      request?.abort()
+      entry.timer = setTimeout(() => {
+        if (entry.askers.size === 0) drop(entry)
+      }, CLOSE_AFTER_MS - CLOSE_REQUEST_MS)
+    }, CLOSE_REQUEST_MS)
   }
 
   function leave(entry: Entry, asker: Asker, reason: unknown) {
