@@ -2,6 +2,7 @@
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -1156,6 +1157,40 @@ describe("the commands of the place", () => {
       { path: "req.txt", added: 1, removed: 0 },
     ])
   })
+
+  // The bug: a filter driver name that is not valid UTF-8 skipped the filter guard.
+  test.skipIf(process.platform === "darwin")(
+    "a read refuses a filter driver name that is not UTF-8, and runs no filter",
+    async () => {
+      const folder = repository()
+      const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+      folders.push(marks)
+      const marker = join(marks, "ran")
+      appendFileSync(
+        join(folder, ".git/config"),
+        Buffer.concat([
+          Buffer.from('[filter "x'),
+          Buffer.from([0xfe]),
+          Buffer.from(`"]\n\tclean = touch '${marker}' && cat\n`),
+        ]),
+      )
+      writeFileSync(
+        join(folder, ".gitattributes"),
+        Buffer.concat([
+          Buffer.from("a.txt filter=x"),
+          Buffer.from([0xfe]),
+          Buffer.from("\n"),
+        ]),
+      )
+      writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+
+      await expect(readChanges(folder)).rejects.toThrow("not UTF-8")
+      expect(existsSync(marker)).toBe(false)
+      // The driver works: a plain git call runs it.
+      git(folder, "hash-object", "a.txt")
+      expect(existsSync(marker)).toBe(true)
+    },
+  )
 
   // The bug: a read of a partial clone fetches a missing object, and the
   // fetch runs the upload-pack command of the config of the place.
