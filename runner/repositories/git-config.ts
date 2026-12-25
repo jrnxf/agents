@@ -481,6 +481,8 @@ function gitEnv(more: Record<string, string> = {}): Record<string, string> {
   }
 }
 
+const UTF8 = new TextDecoder("utf-8", { fatal: true })
+
 /**
  * The output of one git call in the folder `folder`, or its error when git
  * fails or runs too long. The git is the owner's (`ownerTool`), as for each
@@ -498,15 +500,16 @@ function git(
       ["-c", "core.fsmonitor=false", ...args],
       {
         cwd: folder,
-        encoding: "utf8",
         env: gitEnv(more),
         // A FIFO at a config path blocks the read. A check that waits longer
         // fails closed.
         timeout: 2_000,
       },
     )
-    if (run.status === 0) return { ok: true, out: run.stdout }
-    return { ok: false, err: run.stderr ?? "" }
+    // A path that is not valid UTF-8 fails the call: a lossy read would put
+    // a stand-in in each bad byte, and the check would find nothing there.
+    if (run.status === 0) return { ok: true, out: UTF8.decode(run.stdout) }
+    return { ok: false, err: run.stderr?.toString("utf8") ?? "" }
   } catch {
     return { ok: false, err: "" }
   }

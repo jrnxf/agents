@@ -347,7 +347,7 @@ describe("the child thread tools", () => {
       prompt: "Go.",
     })
     expect(started.error).toBe(
-      "The runner refused it: Trust this folder on the Mac first.",
+      "The runner refused it: This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
     )
     expect(s.runner.threads()).toHaveLength(1)
   })
