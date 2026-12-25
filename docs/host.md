@@ -2,7 +2,7 @@
 
 This page lists what a Linux server must provide to run agents all the time. The page calls that server the host. It also covers the install, the start, the update, the backups, the logs and the setup for [GitHub events](#github-events).
 
-The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/tiller`, a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `tiller` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
+The host runs your project, not this repository. Your project is a folder with a `package.json` that depends on `@jrnxf/tiller` by the URL of a GitHub release file (see "Update by hand"), a `bun.lock`, and your agent files in `agents/`. Start it from [examples/starter](../examples/starter). The `tiller` command of the package runs in the folder of your project and loads `./agents`. This page names no machine.
 
 Contents:
 
@@ -323,7 +323,7 @@ SIGTERM stops the queue, then stops the live runs. A live run stays in `running`
 
 ## Update
 
-An update is a new commit of your project: a change of an agent, or a new version of `@jrnxf/tiller` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
+An update is a new commit of your project: a change of an agent, or the URL of a new release file of `@jrnxf/tiller` in its `package.json` and `bun.lock`. The deploy lives in your project, not in this repository. Never deploy a branch that is not merged.
 
 A safe shape for the deploy:
 
@@ -337,10 +337,10 @@ A safe shape for the deploy:
 
 A host with no automation can update by hand. Take a [backup](#backups) before each update: a migration does not go back.
 
-In your project, on your own machine, move to the new version and check it. Name the version, because the starter pins an exact one.
+In your project, on your own machine, move to the new version and check it. The app is not on npm: install the `.tgz` file of the new [GitHub release](https://github.com/jrnxf/tiller/releases), with its version twice in the URL.
 
 ```
-bun add @jrnxf/tiller@<new version>
+bun add @jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v<new version>/jrnxf-tiller-<new version>.tgz
 bun run typecheck
 bun test
 ./node_modules/.bin/tiller check
