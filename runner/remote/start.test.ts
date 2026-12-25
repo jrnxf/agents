@@ -21,10 +21,12 @@ import * as tools from "../system/tools"
 import {
   processStart,
   readRunFile,
+  readServed,
   RUN_FILE,
   startRunner,
   stopRunner,
   writeRunFile,
+  writeServed,
 } from "./start"
 
 const MAIN = join(import.meta.dir, "..", "main.ts")
@@ -297,6 +299,90 @@ test("start does not start a second runner while a process holds the socket", as
   expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
   expect(existsSync(spawned)).toBe(false)
   expect(readRunFile(data)).toBeNull()
+})
+
+// A newer runner may have migrated the store. An older runner on it fails at
+// each start, uses up the start limit, and the host is down for every Mac.
+test("start of a runner older than the served version refuses, and starts nothing", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  writeServed(folder, "0.1.0-pre.10")
+  const spawned = join(folder, "spawned")
+  const options = {
+    folder,
+    command: ["sh", "-c", `touch '${spawned}'`],
+    execPath: process.execPath,
+    startWaitMs: 2000,
+  }
+  // pre.9 is below pre.10, which a compare of the text gets wrong.
+  expect(await startRunner({ ...options, version: "0.1.0-pre.9" })).toEqual({
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "newer",
+    version: "0.1.0-pre.10",
+    error: expect.stringContaining("0.1.0-pre.10"),
+  })
+  expect(existsSync(spawned)).toBe(false)
+  // The runner of the served version starts.
+  await startRunner({ ...options, version: "0.1.0-pre.10" })
+  expect(existsSync(spawned)).toBe(true)
+})
+
+// The app decides from `order` whether to update the runner on the host or
+// to say that it is older itself. A compare of the text gets pre.9 and
+// pre.10 wrong, and a run file of an older runner has no version.
+test("start beside a live runner of another binary gives the version of its run file and the order", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const socket = join(folder, SOCKET_FILE)
+  const server = Bun.serve({
+    unix: socket,
+    fetch: () => Response.json({ id: "r1" }),
+  })
+  cleanups.push(() => void server.stop(true))
+  // The live runner of the run file: a process of another binary.
+  const other = Bun.spawn(["sleep", "60"], {
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  cleanups.push(() => kill(other.pid))
+  const startedAt = await processStart(other.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  const run = {
+    pid: other.pid,
+    startedAt,
+    build: "b",
+    binary: "/bin/sleep",
+    socket,
+  }
+  const options = {
+    folder,
+    command: [],
+    execPath: process.execPath,
+    version: "0.1.0-pre.10",
+  }
+  const lines = []
+  for (const version of ["0.1.0-pre.9", "0.1.0-pre.11", undefined]) {
+    writeRunFile(folder, { ...run, version })
+    lines.push(await startRunner(options))
+  }
+  expect(lines).toMatchObject([
+    { status: "up", stale: true, id: "r1", version: "0.1.0-pre.9", order: -1 },
+    { status: "up", stale: true, version: "0.1.0-pre.11", order: 1 },
+    { status: "up", stale: true, version: null, order: null },
+  ])
+}, 20_000)
+
+test("the served-version file only goes up", () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  writeServed(folder, "0.1.0-pre.10")
+  // An older runner that starts by hand or as a service does not lower it.
+  writeServed(folder, "0.1.0-pre.9")
+  expect(readServed(folder)).toBe("0.1.0-pre.10")
+  writeServed(folder, "0.1.0-pre.11")
+  expect(readServed(folder)).toBe("0.1.0-pre.11")
 })
 
 test("a stale or planted run file gets no signal", async () => {
