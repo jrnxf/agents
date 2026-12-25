@@ -87,18 +87,26 @@ function MachinesMeta() {
   )
 }
 
-/** The number of rows of the Repositories screen. */
+/**
+ * The number of rows of the Repositories screen. It waits for the thread
+ * list and the marks: a count of one of them is false ("0" while the marks
+ * load), and then jumps. The meta sits at the end of a row of fixed height,
+ * so nothing moves when it comes.
+ */
 function RepositoriesMeta() {
   const snapshot = useThreadListSnapshot()
   const { data: marks } = useQuery({
     ...repositoryMarksQuery,
     enabled: readsHost,
   })
+  if (!snapshot.loaded) return null
+  // With no host there are no marks to wait for. A failed read of the marks
+  // shows no count either: a count without them may be false.
+  if (readsHost && marks === undefined) return null
   const count = repositoryRows(
     snapshot.groups,
     (marks ?? []).map((mark) => mark.repository),
   ).length
-  if (!snapshot.loaded) return null
   return <span className={metaText}>{count}</span>
 }
 

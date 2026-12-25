@@ -222,6 +222,9 @@ export function NotificationsSetting() {
   })
 
   const publicKey = key.data?.publicKey
+  // The key read failed. The state of this browser waits for the key, so
+  // without a reason the switch stays off and disabled.
+  const keyFailed = key.isError && publicKey === undefined
   // Why the switch cannot act, if it cannot.
   const blocked =
     publicKey === null
@@ -230,9 +233,11 @@ export function NotificationsSetting() {
         ? "This browser cannot take them. On an iPhone, add the app to the Home Screen first."
         : denied
           ? "Blocked. Allow them in the settings of the browser."
-          : subscription.data?.kind === "unavailable"
-            ? "They could not start. Reload the page to try again."
-            : null
+          : keyFailed
+            ? "The service did not answer. Reload the page to try again."
+            : subscription.data?.kind === "unavailable"
+              ? "They could not start. Reload the page to try again."
+              : null
 
   // A failed count, or a failed refetch that keeps the old data, shows no
   // warning: the warning must not be a guess.
