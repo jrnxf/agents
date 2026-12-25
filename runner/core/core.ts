@@ -767,7 +767,13 @@ export function startRunner(options: RunnerOptions): Runner {
     const settle = () => {
       countTurns()
       if (hosts.get(thread) !== host) return
-      if (failedAt !== undefined) {
+      // A failed restart check halts the host, so a closed host did not
+      // open again.
+      if (failedAt !== undefined && host.closed) {
+        console.log(
+          `The thread ${thread} did not open again after its failed step: the restart check failed.`,
+        )
+      } else if (failedAt !== undefined) {
         const now = performance.now()
         console.log(
           `The thread ${thread} opened again ${Math.round(now - failedAt)}ms after its failed step: the stop took ${Math.round(stoppedAt - failedAt)}ms and the restart check ${Math.round(now - stoppedAt)}ms (hold ${reopenHoldMs}ms).`,

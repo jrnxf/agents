@@ -1973,8 +1973,12 @@ describe("the runner core", () => {
     await breakReceipts(h)
     let stopped = (): void => undefined
     const hang = new Promise<void>((resolve) => (stopped = resolve))
+    // The cancel of each resume, read inside the restart rule of its host.
+    const cancels: (boolean | undefined)[] = []
     h.wrap = (fake) => ({
-      ...beforeResume(fake, () => undefined),
+      ...beforeResume(fake, () =>
+        cancels.push(h.runner.state(h.thread)?.can.cancel),
+      ),
       async stop(turn) {
         await hang
         await fake.stop(turn)
@@ -1983,6 +1987,7 @@ describe("the runner core", () => {
     const runner = await h.start()
     await runner.ready
     await driver(h).held()
+    cancels.length = 0
     try {
       await expect(runner.command(send(h, "b"))).rejects.toThrow("crash")
       const state = runner.state(h.thread)
@@ -1998,6 +2003,8 @@ describe("the runner core", () => {
       () => runner.state(h.thread)?.can.cancel === true,
       "Stop shows again for the resumed turn",
     )
+    // The new host recovers: still no Stop.
+    expect(cancels).toEqual([false])
   })
 
   // Bug: the hold hides a failure of the resumed turn, so the owner gets
