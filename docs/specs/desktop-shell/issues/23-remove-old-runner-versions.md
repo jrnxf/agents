@@ -1,0 +1,39 @@
+# The remote install keeps every old runner version
+
+Status: open. Found in the review of PR 816. Not built.
+
+Spec: [the desktop shell](../spec.md), section 5.26, a machine over SSH (the install).
+
+## What happens
+
+The install script puts the runner binary of each app version in its own folder: `$HOME/.tiller/runner/versions/<version>/tiller-runner` (`desktop/main/remote/install.ts:195-196`). It never removes the folder of an older version. So each app update adds one more folder on each remote machine.
+
+The review of PR 816 put each binary at about 200 MB. Not measured here.
+
+## Why
+
+The disk of a small home server or a VPS fills over time with binaries that no runner uses.
+
+## What to do
+
+After a new version starts and answers, remove each folder under `versions/` except the new version and the one before it. Keep the previous version, so a step back works with no download. Never remove the folder of a runner that still runs.
+
+## Acceptance check
+
+- After three installs of three versions, the host holds two version folders: the newest and the one before it.
+- A runner that runs from an older folder keeps its folder until it stops.
+- `bun preflight` passes, and `bun run test:desktop` passes.
+
+## Tests
+
+One test of the install script in `desktop/main/remote/install.test.ts`, bug name "each install keeps every old runner version on the host".
+
+## Dependencies
+
+None.
+
+<!--
+Sources of each fact:
+- The versions folder and no removal: read, desktop/main/remote/install.ts:6, :190-230 and :281 on origin/main 78884c641.
+- About 200 MB each: from the review of PR 816. Not measured here.
+-->
