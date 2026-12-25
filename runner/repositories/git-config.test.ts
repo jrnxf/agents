@@ -338,6 +338,11 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(
     programs("core.editor", "sh -c 'true;/srv/w/a.sh'").programs,
   ).toContain("/srv/w/a.sh")
+  // A shell that runs a word again also removes its quotes and backslashes.
+  expect(
+    programs("core.editor", `sh -c "'/srv/w/a'" '"/srv/w/b"' '\\/srv/w/c'`)
+      .programs,
+  ).toEqual(expect.arrayContaining(["/srv/w/a", "/srv/w/b", "/srv/w/c"]))
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")

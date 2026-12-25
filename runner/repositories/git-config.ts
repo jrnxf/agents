@@ -177,10 +177,10 @@ function addPrograms(
   depth = 0,
 ): boolean {
   for (const word of words) {
-    // A word with a blank or a shell operator is split again, and its own
-    // words get the check of a `$`: `sh -c './bin/x "$@"' --` runs
-    // `./bin/x`. As one word it is a path that no shell expands.
-    const split = /[ \t\n;&|()<>]/.test(word)
+    // A word with a blank, a shell operator, a quote or a backslash is split
+    // again, and its own words get the check of a `$`: `sh -c './bin/x "$@"'
+    // --` runs `./bin/x`. As one word it is a path that no shell expands.
+    const split = /[ \t\n;&|()<>'"\\]/.test(word)
     if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
