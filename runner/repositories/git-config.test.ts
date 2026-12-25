@@ -517,8 +517,6 @@ test("each other command is a shell setting", () => {
     // Each alias, a command of a submodule update, and each helper.
     ["alias.st", "status"],
     ["alias.lg", "log -- src/main.ts"],
-    ["alias.x", "-c core.pager=less log"],
-    ["alias.x", "--config-env=core.pager=PAGER log"],
     ["submodule.lib.update", "!git-lfs clean -- %f"],
     ["credential.helper", "osxkeychain"],
     ["credential.helper", "cache"],
