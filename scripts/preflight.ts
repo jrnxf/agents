@@ -2,36 +2,36 @@
 // A check in `serial` runs after the parallel ones, one at a time: the package
 // check and the browser tests each build the app and start their own servers.
 //
-//   bun preflight [--group static|tests|browser]
+//   bun preflight [--group checks|tests|browser]
 //
 // With no --group it runs every check. CI runs each group in its own job, at
 // the same time (.github/workflows/ci.yml), so every check has a group.
 import process from "node:process"
 import { parseArgs } from "node:util"
 
-const groups = ["static", "tests", "browser"] as const
+const groups = ["checks", "tests", "browser"] as const
 type Group = (typeof groups)[number]
 type Check = { label: string; cmd: string[]; group: Group }
 
 const allParallel: Check[] = [
-  { label: "lint", cmd: ["bun", "run", "lint"], group: "static" },
-  { label: "format", cmd: ["bun", "run", "format:check"], group: "static" },
-  { label: "typecheck", cmd: ["bun", "run", "typecheck"], group: "static" },
+  { label: "lint", cmd: ["bun", "run", "lint"], group: "checks" },
+  { label: "format", cmd: ["bun", "run", "format:check"], group: "checks" },
+  { label: "typecheck", cmd: ["bun", "run", "typecheck"], group: "checks" },
   { label: "tests", cmd: ["bun", "run", "test"], group: "tests" },
   {
     label: "registry",
     cmd: ["bun", "run", "registry:build"],
-    group: "static",
+    group: "checks",
   },
   {
     label: "old names",
     cmd: ["bun", "run", "scripts/old-names.ts"],
-    group: "static",
+    group: "checks",
   },
 ]
 
 const allSerial: Check[] = [
-  { label: "pack", cmd: ["bun", "run", "pack:check"], group: "tests" },
+  { label: "pack", cmd: ["bun", "run", "pack:check"], group: "checks" },
   {
     label: "browser tests",
     cmd: ["bun", "run", "test:e2e"],
