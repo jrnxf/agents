@@ -19,15 +19,11 @@ const plain: FootKey = { url: null, agent: null, model: null, effort: null }
 // shows.
 describe("keptFootFaces", () => {
   test("faces kept before a start on another model do not draw after it", () => {
-    const kept = { key: plain, faces }
-    expect(keptFootFaces(kept, plain, undefined)).toEqual(faces)
-    // The start set "Last used" to Sonnet 5.5 at High.
-    const after = {
-      ...plain,
-      agent: "ask-agent",
-      model: "claude-sonnet-5-5",
-      effort: "high",
-    }
+    const before = { ...plain, agent: "ask-agent" }
+    const kept = { key: before, faces }
+    expect(keptFootFaces(kept, before, undefined)).toEqual(faces)
+    // The start on the same agent set "Last used" to Sonnet 5.5 at High.
+    const after = { ...before, model: "claude-sonnet-5-5", effort: "high" }
     expect(keptFootFaces(kept, after, undefined)).toBeNull()
   })
 
