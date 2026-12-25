@@ -897,11 +897,11 @@
    after the window corner, so the corner never covers its text. */
 @media (width >= 48rem) {
   :root:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-    padding-left: 104px;
+    padding-left: 112px;
   }
 }
 :root[data-shell]:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-  padding-left: 176px;
+  padding-left: 184px;
 }
 /* With the sidebar hidden (⌘B), the top bar of the screen holds the
    traffic lights: the space under the window corner starts at 88px. */
