@@ -444,21 +444,20 @@ export function EffortPicker({
   routed: ApiModelPick | null
   onChange: (effort: Effort) => void
 }) {
-  if (agent.efforts.length === 0) return null
-  if (auto) {
+  const face = effortShown(agent.efforts, value, auto, routed)
+  if (face === null) return null
+  if (face.fixed) {
     return (
       <span
         data-slot="effort-picker"
         title="The router picks the effort too"
         className={fixedLabel}
       >
-        {routed !== null && !routed.fallback
-          ? effortName(routed.effort)
-          : "Auto"}
+        {face.label}
       </span>
     )
   }
-  const shown = value === null ? "Default" : effortName(value)
+  const shown = face.label
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
