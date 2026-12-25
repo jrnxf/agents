@@ -214,6 +214,26 @@ test("a command with a path that the shell makes is unsafe", () => {
     // The output of a command, with no `/` in sight.
     ["core.editor", "$(printf x)"],
     ["core.pager", "sh -c 'exec `printf x`'"],
+    // A path that bash makes from $'...' (\x2f is /).
+    ["alias.x", "!$'x\\x2fy'"],
+    // A `/` that a parameter expansion makes, under dash too.
+    ["alias.x", "!x${PWD%${PWD#?}}y"],
+    ["alias.x", "!x${PWD:0:1}y"],
+    ["alias.x", "!printf -v p 'x\\57y'; $p"],
+    // A named variable in a word with no `/`.
+    ["core.pager", "less $LESSOPTS"],
+    // A positional parameter that holds a path: one that the command sets
+    // from `~`, and the work-tree file that git gives a diff program.
+    ["alias.x", "!set -- ~; x$1"],
+    ["alias.x", '!set -- ~; "x$@"'],
+    ["core.editor", "set -- ~; x$1"],
+    ["diff.external", "set -- ~; x$1"],
+    ["diff.external", "$1"],
+    ["diff.external", "$5"],
+    ["diff.d.command", "$1"],
+    // Any positional parameter, also one that only reads an argument.
+    ["credential.helper", '!f() { test "$1" = get; }; f'],
+    ["alias.st", "!git status $1"],
     // A file that git includes only when a condition holds.
     ["includeIf.onbranch:main.path", "/srv/w/branch.cfg"],
     ["includeIf.hasconfig:remote.*.url:https://example.com/**.path", "r.cfg"],
@@ -245,15 +265,10 @@ test("a command with a path that the shell makes is unsafe", () => {
       unsafe: true,
     })
   }
-  // A `$` in a word with no path, and a plain `~/`, are safe.
-  expect(unsafe("core.pager", "less $LESSOPTS")).toBe(false)
+  // A plain `~/` is safe.
   expect(unsafe("core.editor", "~/bin/edit")).toBe(false)
-  expect(unsafe("alias.st", "status $1")).toBe(false)
   expect(unsafe("include.path", "~/more.cfg")).toBe(false)
   expect(unsafe("core.hooksPath", "~/hooks")).toBe(false)
-  expect(unsafe("credential.helper", '!f() { test "$1" = get; }; f')).toBe(
-    false,
-  )
   // A config holds a command when a key that git runs has a value: an alias
   // runs only with a `!`.
   const commands = (key: string, value: string) =>
@@ -288,7 +303,8 @@ test("a command with a path that the shell makes is unsafe", () => {
 // Bug: the rule did not read `hook.<name>.command` (git runs it as a hook)
 // or the hook of `git gc`, nor the path after an option letter
 // (`env -S/srv/x`), so git ran a script that another user could write.
-// Then it refused a common alias, `!sh -c './bin/x "$@"' --`.
+// Then it refused a common alias, `!sh -c './bin/x "$@"' --`. Now the `$@`
+// in it is refused, as a positional parameter can hold a path.
 test("a hook of the config, a path after an option letter, and a quoted script count", () => {
   const programs = (key: string, value: string) =>
     configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
@@ -308,7 +324,7 @@ test("a hook of the config, a path after an option letter, and a quoted script c
     "/h/bin/edit",
   )
   expect(programs("core.editor", "env -S~bob/edit").unsafe).toBe(true)
-  const alias = programs("alias.x", "!sh -c './bin/x \"$@\"' --")
+  const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
   expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)

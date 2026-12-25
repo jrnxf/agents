@@ -3170,9 +3170,44 @@ test("a stored thread of an unknown provider stops the runner start", async () =
   await runner.ready
   expect(runner.threads()[0]?.state).toBe("failed")
   expect(runner.state(h.thread)?.reason).toContain("fake")
+  // The hub reads the reason from the summary: no turn failed (spec 5.11).
+  expect(runner.threads()[0]?.reason).toContain("fake")
   h.make = null
   const another = { thread: crypto.randomUUID() }
   expect((await runner.command(create(another, "ok"))).state).toBe("accepted")
+})
+
+// Bug: a failed thread whose message waits for "Take new runs" gave its
+// summary the pause text as `reason`, which the hub reads as a provider
+// that is gone, so it pushed nothing.
+test("a failed thread with a message that waits for a pause has no summary reason", async () => {
+  const h = harness()
+  h.script = endsWith(failedResult)
+  const runner = await h.start()
+  await runner.command(create(h, "a"))
+  await stateIs(h, "failed")
+  runner.changeSettings({ paused: true })
+  expect((await runner.command(send(h, "b"))).state).toBe("accepted")
+  expect(runner.state(h.thread)?.reason).toBe(PAUSED_REASON)
+  expect(runner.threads()[0]?.state).toBe("failed")
+  expect(runner.threads()[0]?.reason).toBeUndefined()
+})
+
+// Bug: the hub line fetched the files of a message to a thread that the
+// runner does not hold, and only then did the runner refuse it.
+test("refuseFirst refuses an unknown thread and a large message, and lets a new thread through", async () => {
+  const h = harness()
+  const runner = await h.start()
+  const gone = { thread: crypto.randomUUID() }
+  expect(runner.refuseFirst(send(gone, "hi"))).toMatchObject({
+    state: "refused",
+    reason: { code: "thread_unknown" },
+  })
+  expect(runner.refuseFirst(send(gone, "x".repeat(70_000)))).toMatchObject({
+    state: "refused",
+    reason: { code: REFUSAL.messageTooLarge },
+  })
+  expect(runner.refuseFirst(create(h, "a"))).toBeNull()
 })
 
 // Bug: the host makes the driver of a stored thread only at the start of
