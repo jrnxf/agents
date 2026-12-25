@@ -305,7 +305,8 @@ const DEVICE_ROWS = "settings-device-rows"
 /** One skeleton row for each device of the last visit, or one row on a
  * first visit. So the list takes no new space when it loads. */
 function DeviceRowsSkeleton() {
-  const count = Math.max(1, recall<number>(DEVICE_ROWS) ?? 1)
+  const saved = recall<number>(DEVICE_ROWS) ?? 1
+  const count = Number.isInteger(saved) ? Math.min(Math.max(1, saved), 20) : 1
   return Array.from({ length: count }, (_, index) => (
     <DeviceRowSkeleton key={index} />
   ))

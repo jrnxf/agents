@@ -130,7 +130,8 @@ type RowsBox = { width: number; height: number; count: number }
  * visit. At the same width, it also takes the height of that list. */
 function RepositoryRowsSkeleton() {
   const saved = recall<RowsBox>(REPOSITORY_ROWS)
-  const count = saved?.count ?? 2
+  const savedCount = saved?.count ?? 2
+  const count = Number.isInteger(savedCount) ? Math.min(savedCount, 50) : 2
   if (count === 0) {
     return (
       <p aria-hidden className="py-3">

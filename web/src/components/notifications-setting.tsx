@@ -242,11 +242,17 @@ export function NotificationsSetting() {
   // While the key or the state loads, the row keeps its shape with a
   // disabled switch, so nothing shifts when the answer comes.
   const loading = key.isPending || (blocked === null && subscription.isPending)
-  const settled = !loading && (publicKey == null || !devices.isPending)
-  // Until every read answers, the row shows the line of the last visit. The
-  // line can then wrap to the same height, so the groups under it stay put.
+  const settled =
+    key.isError || (!loading && (publicKey == null || !devices.isPending))
+  // Until every read answers, the row shows the saved line, when its shape
+  // is right. The line then wraps to the same height, so nothing shifts.
   const line: Line = { blocked, warning: noDeviceNow, error }
-  const shown = settled ? line : (recall<Line>(NOTIFICATIONS_LINE) ?? line)
+  const saved = recall<Line>(NOTIFICATIONS_LINE)
+  const fits =
+    typeof saved?.warning === "boolean" &&
+    typeof saved.error === "boolean" &&
+    (saved.blocked === null || typeof saved.blocked === "string")
+  const shown = settled || !fits ? line : saved
   React.useEffect(() => {
     if (!settled) return
     remember(NOTIFICATIONS_LINE, {
@@ -258,7 +264,7 @@ export function NotificationsSetting() {
   const noDevice = shown.warning
   const warning = noDevice ? (
     <span
-      role="status"
+      role={settled ? "status" : undefined}
       data-slot="notifications-no-device"
       className="flex items-start gap-1.5 text-attn"
     >
@@ -282,7 +288,10 @@ export function NotificationsSetting() {
             {warning}
           </>
         ) : shown.error ? (
-          <span role="alert" className="text-destructive">
+          <span
+            role={settled ? "alert" : undefined}
+            className="text-destructive"
+          >
             The service did not take the subscription. Turn them on to try
             again.
           </span>
