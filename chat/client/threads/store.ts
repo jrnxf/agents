@@ -220,8 +220,6 @@ const MAX_RETRY_MS = 15_000
  * list must come back soon after the runner does (spec 5.5).
  */
 const MAX_RUNNER_RETRY_MS = 2000
-/** The longest delay of `setTimeout`: a longer one fires at once. */
-const MAX_TIMEOUT_MS = 2_147_483_647
 
 /**
  * A source gave its list once, or failed once: it holds no skeleton. A
@@ -377,10 +375,15 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     wakeTimer = null
     const at = nextWakeAt(snap.all, snap.marks, snap.now)
     if (at === null || listeners.size === 0) return
-    // A snooze can end weeks away: past the longest delay, the timer wakes
-    // the list early, and the next snapshot arms it again.
-    const delay = Math.max(0, at - now()) + 1
-    wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
+    // A timer can fire late: its delay may not count the time that the
+    // computer sleeps. So the timer checks the time at least once a second,
+    // and wakes the list only once `at` passed.
+    const check = () => {
+      const left = at - now()
+      if (left < 0) changed()
+      else wakeTimer = setTimeout(check, Math.min(left + 1, 1000))
+    }
+    wakeTimer = setTimeout(check, Math.min(Math.max(0, at - now()) + 1, 1000))
   }
 
   /**
