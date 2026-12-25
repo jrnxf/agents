@@ -117,6 +117,11 @@ export type ThreadViewState = {
    * again. The composer calls it at each send, and the panel at "Ask to fix".
    */
   toEnd: () => void
+  /**
+   * The provider of the thread, from its `thread.start` or else from its
+   * summary, or null when the view has neither.
+   */
+  provider: string | null
 }
 
 const ThreadViewContext = React.createContext<ThreadViewState | null>(null)
@@ -1230,9 +1235,13 @@ export function ThreadView({
     () => ({ log, info, now, turns, toEnd }),
     [log, info, now, turns, toEnd],
   )
+  // A tail holds no `thread.start` until its oldest page loads, so the
+  // summary gives the provider until then (thread protocol 5.13).
+  const start = threadStartOf(log.entries)
+  const provider = start?.provider ?? summary?.provider ?? null
   const slotState = React.useMemo(
-    () => ({ log, turns, toEnd }),
-    [log, turns, toEnd],
+    () => ({ log, turns, toEnd, provider }),
+    [log, turns, toEnd, provider],
   )
   const endScrollRef = React.useRef<(() => void) | null>(null)
   // A hit before the first entry of the log is in a page that has not
@@ -1255,7 +1264,6 @@ export function ThreadView({
     [openAt, jumpTurn, beforeLog],
   )
 
-  const start = threadStartOf(log.entries)
   // A tail holds no `thread.start` until its first page loads, and its
   // first message is not the first of the thread: the summary has the
   // title and the place (thread protocol 5.13). With no summary, a tail
