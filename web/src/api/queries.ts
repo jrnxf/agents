@@ -50,6 +50,7 @@ import type {
   PauseTicketResponse,
   ReminderResponse,
   RemindersResponse,
+  RemoveProfileRequest,
   RemoveSteerResponse,
   RepositoriesResponse,
   RepositoryImagesResponse,
@@ -1351,6 +1352,25 @@ export function useApproveProfile(repository: string) {
         `${profilePath(repository)}/approve`,
         { hash } satisfies ApproveProfileRequest,
       ),
+    onSuccess: (data) => client.setQueryData(keys.profile(repository), data),
+    // A refusal can come from a new head: the page shows it.
+    onError: () => refresh(client, keys.profile(repository)),
+    onSettled: () => refresh(client, keys.sidebar),
+  })
+}
+
+/**
+ * Approves the removal of the profile files of a repository (run profile
+ * spec 3.7): the approval with the hash that the page showed ends, and runs
+ * use the platform defaults.
+ */
+export function useRemoveProfile(repository: string) {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (hash: string) =>
+      api.post<RepositoryProfileResponse>(`${profilePath(repository)}/remove`, {
+        hash,
+      } satisfies RemoveProfileRequest),
     onSuccess: (data) => client.setQueryData(keys.profile(repository), data),
     // A refusal can come from a new head: the page shows it.
     onError: () => refresh(client, keys.profile(repository)),

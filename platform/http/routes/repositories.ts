@@ -173,6 +173,31 @@ export function repositoryRoutes(deps: {
         return json(body)
       },
     },
+    {
+      method: "POST",
+      path: "/api/repositories/:owner/:name/profile/remove",
+      async handler({ params, request }) {
+        const repository = repositoryParam(params)
+        const heads = profilesOrFail()
+        // The approved hash that the page showed, in the body of approve.
+        const { hash } = parseBody(approveBody, await readBody(request))
+        const body: RepositoryProfileResponse = await heads
+          .remove(repository, hash, request.signal)
+          .catch((error: unknown) => {
+            if (error instanceof ProfileApprovalError) {
+              throw new HttpError(
+                409,
+                error.code === "changed"
+                  ? "profile_changed"
+                  : "profile_refused",
+                error.message,
+              )
+            }
+            return readFailed(repository, error)
+          })
+        return json(body)
+      },
+    },
   ]
 }
 
