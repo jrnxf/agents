@@ -67,7 +67,7 @@ export function PhoneHeader({
       className="grid h-12 shrink-0 grid-cols-[44px_minmax(0,1fr)_44px] items-center px-2"
     >
       <BackButton />
-      <div className="flex min-w-0 flex-col items-center text-center">
+      <div className="@container/phone-title flex min-w-0 flex-col items-center text-center">
         {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- 15px, the title of the round 12 phone header, between two steps of the scale */}
         <h1 className="w-full truncate text-[15px]/[19px] font-semibold">
           {title}
@@ -146,8 +146,28 @@ export function PlaceLine({
             repository={repository}
             className="size-3.5"
           />
-          <span className="min-w-0 truncate">{label}</span>
-          <span aria-hidden>·</span>
+          {/* Under 10rem the name gets a few pixels at most, and the line
+              would read "GA · · This Mac": an empty item between two dots.
+              So the name and its dot go from sight, and the mark stays. A
+              screen reader still reads the name, as the mark is hidden from
+              it. Above 10rem the name gives way first, down to 2rem or its
+              own width, whichever is less: the hidden copy under it sets
+              that floor. Then the place truncates (its span in the caller
+              is min-w-0 truncate). A shrink of 999 left the place a part of
+              a pixel of the cut, enough for an ellipsis. 1000000 leaves it
+              none. */}
+          <span className="grid shrink-1000000 @max-[10rem]/phone-title:sr-only">
+            <span className="min-w-0 truncate">{label}</span>
+            <span
+              aria-hidden
+              className="invisible h-0 max-w-8 overflow-x-clip whitespace-nowrap"
+            >
+              {label}
+            </span>
+          </span>
+          <span aria-hidden className="@max-[10rem]/phone-title:hidden">
+            ·
+          </span>
         </>
       )}
       {rest}
