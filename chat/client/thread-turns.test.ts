@@ -880,7 +880,7 @@ describe("threadTurns", () => {
 
   // Bug: a thread that the runner could not restart showed the open call of
   // its cut turn as running until the restart.failed entry, 8h later.
-  test("a restart.failed entry after a cut turn stretches its open call", () => {
+  test("a restart.failed entry after a cut turn leaves the time of its open call", () => {
     const log = play([
       { turn: "a", at: 0, body: message("Run the tests") },
       { turn: "a", at: 0, body: runStart() },
