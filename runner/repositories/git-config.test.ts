@@ -561,3 +561,14 @@ test("the lfs keys count as shell settings", () => {
     })
   }
 })
+
+// Bug: git reads a number of `core.fsmonitor` past the range of a switch as
+// a program, and the check read it as a switch.
+test("a large fsmonitor number is a command", () => {
+  const value = "2147483648"
+  const { asks, commands } = readOne("core.fsmonitor", value)
+  expect({ asks, commands }).toEqual({
+    asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
+    commands: true,
+  })
+})
