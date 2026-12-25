@@ -23,6 +23,10 @@ export default defineConfig({
   retries: 0,
   forbidOnly: true,
   timeout: 30_000,
+  // A whole run that takes this long hangs: the slowest passing run in 60 days
+  // of agent sessions took 786s. With no limit, a run that lost its service
+  // kept its browsers and its slot until something outside stopped it.
+  globalTimeout: 20 * 60_000,
   // The final text of a run starts about eight seconds after the start.
   expect: { timeout: 15_000 },
   reporter: [["list"]],
