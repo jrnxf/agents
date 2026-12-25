@@ -17,6 +17,7 @@ import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { ownerCommit } from "../github/commit"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
@@ -999,6 +1000,19 @@ export function startRunner(options: RunnerOptions): Runner {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
         discard(host)
+        // The own folder of a Claude thread with no folder goes with it,
+        // with no link followed (runner issue 29, case 2). A delete whose
+        // rows stay keeps it, as it keeps the copies.
+        if (host.deleting) {
+          await removeThreadHome(options.folder, thread).catch(
+            (error: unknown) => {
+              console.error(
+                `The own folder of the thread ${thread} stays.`,
+                error,
+              )
+            },
+          )
+        }
         countTurns()
         show(thread)
         // The children stay. The turn of each one that runs stops.
@@ -1096,9 +1110,9 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   // chat.show (runner spec 5.10). A thread shows a file from the folder of
-  // its place and from the folder of its copies. The driver starts in the
-  // home folder when the place names none (runner/main.ts), and the home
-  // folder is no folder of the thread.
+  // its place and from the folder of its copies. When the place names none,
+  // a Codex or ACP driver starts in the home folder (runner/main.ts), and
+  // the home folder is no folder of the thread.
   const shows: ShowAccess = {
     async folders(thread) {
       const host = hosts.get(thread)

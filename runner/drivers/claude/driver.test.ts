@@ -21,15 +21,17 @@ import {
 import { describe, expect, test } from "bun:test"
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { driverContract, recordingSink, type DriverScenario } from "../contract"
@@ -46,6 +48,7 @@ import {
 import { fakeQuery, load, recordings, type Play } from "./fake-query"
 import { isReadBack } from "./input"
 import { denyLaterRun, readCheckoutDeny } from "./later-run"
+import { makeThreadHome, ThreadHomeRefused } from "./thread-home"
 
 import type {
   ApprovalReply,
@@ -1857,6 +1860,54 @@ describe("the Claude driver", () => {
     expect(fake.calls[0]?.options.settingSources).toEqual(["user"])
   })
 
+  // Bug: a Claude thread with no folder runs in the home folder, and its
+  // agent can write each file there (runner issue 29, case 2).
+  test("a Claude thread with no folder runs in its own folder with the sandbox and no write outside it", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "thread-home-")))
+    try {
+      const data = join(root, "runner")
+      mkdirSync(data, { mode: 0o700 })
+      const thread = "00000000-0000-4000-8000-0000000000aa"
+      const cwd = makeThreadHome(data, thread)
+      const record = recordingSink()
+      const fake = fakeQuery([{ messages: load("text") }])
+      const driver = makeClaudeDriver({
+        sink: record.sink,
+        cwd,
+        folderless: true,
+        projectSettings: () => false,
+        dataFolder: data,
+        options: () => ({ mode: "bypassPermissions" }),
+        query: fake.query,
+        now: () => 0,
+      })
+      await driver.start("turn-1", { id: "d1", text: "Say hi." })
+      await record.ended("turn-1")
+
+      const options = fake.calls[0]?.options
+      // An empty folder of its own, outside the data folder, whose deny
+      // rule would block each write.
+      expect(options?.cwd).toBe(join(root, "homes", thread))
+      expect(options?.cwd).not.toBe(homedir())
+      expect(readdirSync(cwd)).toEqual([])
+      expect(lstatSync(cwd).mode & 0o777).toBe(0o700)
+      expect(options?.settings).toMatchObject({
+        permissions: { blockWritesOutsideWorkingDirectories: true },
+        sandbox: {
+          enabled: true,
+          failIfUnavailable: true,
+          allowUnsandboxedCommands: false,
+        },
+      })
+      // A link in place of the folder is not followed.
+      rmSync(cwd, { recursive: true })
+      symlinkSync(root, cwd)
+      expect(() => makeThreadHome(data, thread)).toThrow(ThreadHomeRefused)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   // Bug: a resume after a restart starts a new session, so the agent has
   // lost the conversation of the thread.
   test("a resume starts a new session in place of the saved one", async () => {
@@ -2118,6 +2169,7 @@ describe("the deny rules of the checkout of the thread", () => {
       const deny =
         typeof settings === "object" ? settings.permissions?.deny : undefined
       expect(deny).toContain(`Edit(/${tree}/.git)`)
+      expect(settings).toEqual({ permissions: { deny: expect.any(Array) } })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
