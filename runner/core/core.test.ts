@@ -3876,6 +3876,59 @@ describe("the summary facts", () => {
     }
   })
 
+  // A disk error that fails the commit of the restart check can fail the
+  // write of the failed mark too. The host still stops, and the error of the
+  // commit throws, not the error of the mark.
+  test("a failed write of the failed mark still stops the host with the error of the check", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "runner-host-"))
+    folders.push(folder)
+    const store = openStore({ folder })
+    const thread = crypto.randomUUID()
+    const host = (from: Store) =>
+      makeThreadHost({
+        store: from,
+        repositories: makeRepositories(store),
+        thread,
+        processes: fakeProcesses().table,
+        makeDriver: ({ sink }) => makeFakeDriver({ sink, script: holdTurn }),
+      })
+    // Each commit and each write of the mark throws, as on a full disk.
+    const failing: Store = {
+      ...store,
+      setStateMark() {
+        throw new Error("disk full")
+      },
+      lane(id) {
+        const lane = store.lane(id)
+        return new Proxy(lane, {
+          get(target, key, receiver) {
+            if (key !== "commit") return Reflect.get(target, key, receiver)
+            return () => {
+              throw new Error("disk I/O error")
+            }
+          },
+        })
+      },
+    }
+    try {
+      const first = host(store)
+      await first.create(create({ thread }, "a"))
+      await first.close()
+
+      const one = host(failing)
+      try {
+        await expect(one.recover({ resumeCutTurn: false })).rejects.toThrow(
+          "disk I/O error",
+        )
+        expect(one.closed).toBe(true)
+      } finally {
+        await one.close()
+      }
+    } finally {
+      store.close()
+    }
+  })
+
   // Bug: a thread of an older runner had none of the facts of its log, so
   // its row could not show a failed turn or a limit with no stream.
   test("a thread from before the migration has no facts", async () => {
