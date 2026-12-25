@@ -326,9 +326,77 @@ describe("the owner commit", () => {
     for (const name of ["[id].tsx", "i.tsx", "d.tsx"]) {
       writeFileSync(join(folder, name), `${name}\n`)
     }
+    git(folder, "add", "i.tsx")
 
     expect(await commit(folder, ["[id].tsx"])).toBeNull()
     expect(committed(folder)).toEqual(["[id].tsx"])
+    expect(git(folder, "status", "--porcelain")).toBe("A  i.tsx\n?? d.tsx")
+  })
+
+  // Review of PR 850: the changes list quotes a name that starts with `"`,
+  // and `update-index` took the quoted text as the name.
+  test("a file named with a leading quote commits by its wire path", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, '"lead'), "lead\n")
+
+    expect(await commit(folder, [String.raw`"\"lead"`])).toBeNull()
+    expect(committed(folder)).toEqual([String.raw`"\"lead"`])
+
+    // check-attr sees the name, so its filter refuses it as for `x.bin`.
+    git(folder, "config", "filter.x.clean", "cat")
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    writeFileSync(join(folder, '"x.bin'), "secret\n")
+    const before = head(folder)
+    expect(await commit(folder, [String.raw`"\"x.bin"`])).toEqual({
+      code: "clean_filter",
+      message: String.raw`"\"x.bin" uses a git filter. Commit it from a terminal.`,
+    })
+    expect(head(folder)).toBe(before)
+  })
+
+  // Review of PR 850: a quoted path took escapes that git never writes,
+  // so `"a\000b"` committed `a` and `b`.
+  test("a quoted path that git would not write commits nothing", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a"), "a\n")
+    writeFileSync(join(folder, "b"), "b\n")
+    const before = head(folder)
+
+    for (const path of [String.raw`"a\000b"`, String.raw`"..\057secret"`]) {
+      expect(await commit(folder, [path])).toEqual({
+        code: "git_failed",
+        message: `A ticked path is not a name: ${path}.`,
+      })
+    }
+    expect(head(folder)).toBe(before)
+  })
+
+  test("a message shows each hidden character of a name as an escape", async () => {
+    const folder = repository()
+    git(folder, "config", "filter.x.clean", "cat")
+    writeFileSync(
+      join(folder, ".git", "info", "attributes"),
+      "*.bin filter=x\n",
+    )
+    writeFileSync(join(folder, "z\u202eyb.bin"), "secret\n")
+
+    expect(await commit(folder, ["z\u202eyb.bin"])).toEqual({
+      code: "clean_filter",
+      message: String.raw`z\u202eyb.bin uses a git filter. Commit it from a terminal.`,
+    })
+  })
+
+  // Review of PR 850: the reset after the commit took the quoted path as a
+  // pathspec, matched nothing, and left the old entry in the index.
+  test("a quoted name leaves a clean index after its commit", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a\tb"), "tab\n")
+
+    expect(await commit(folder, [String.raw`"a\tb"`])).toBeNull()
+    expect(git(folder, "status", "--porcelain")).toBe("")
   })
 
   test("an owner commit on the base branch or a detached HEAD commits", async () => {

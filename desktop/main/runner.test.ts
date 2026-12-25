@@ -155,9 +155,9 @@ test("an update of the app with the same runner restarts the runner", async () =
   const root = await folder()
   const bin = join(root, "data", "bin")
   await mkdir(bin, { recursive: true })
-  const bundled = join(root, "agents-runner")
+  const bundled = join(root, "tiller-runner")
   await writeFile(bundled, "the same runner")
-  await writeFile(join(bin, "agents-runner"), "the same runner")
+  await writeFile(join(bin, "tiller-runner"), "the same runner")
   const removed = removedFlag(root)
   const options = {
     bundled,
@@ -262,9 +262,9 @@ test("an update shows a wait and an update that do not happen", async () => {
   const root = await folder()
   const bin = join(root, "data", "bin")
   await mkdir(bin, { recursive: true })
-  const bundled = join(root, "agents-runner")
+  const bundled = join(root, "tiller-runner")
   await writeFile(bundled, "the new runner")
-  await writeFile(join(bin, "agents-runner"), "the old runner")
+  await writeFile(join(bin, "tiller-runner"), "the old runner")
   const removed = removedFlag(root)
   let loaded = false
   const agent = makeLaunchAgent({
@@ -287,7 +287,7 @@ test("an update shows a wait and an update that do not happen", async () => {
     },
   })
   await agent.install()
-  await writeFile(join(bin, "agents-runner"), "the old runner")
+  await writeFile(join(bin, "tiller-runner"), "the old runner")
 
   // No turn runs: the update goes on with no wait.
   const { shell, updates } = control(agent, removed)

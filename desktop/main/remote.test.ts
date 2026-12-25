@@ -57,7 +57,7 @@ exec env -i HOME='${home}' PATH=/usr/bin:/bin "$@"
 function runner(home: string, version: string, line: object) {
   const folder = join(home, REMOTE_FOLDER, "versions", version)
   mkdirSync(folder, { recursive: true })
-  const bin = join(folder, "agents-runner")
+  const bin = join(folder, "tiller-runner")
   writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(line)}'\n`)
   chmodSync(bin, 0o755)
 }
@@ -68,7 +68,7 @@ const UP = {
   status: "up",
   managed: "plain",
   started: false,
-  socket: "/home/user/.local/state/agents-runner/runner.sock",
+  socket: "/home/user/.local/state/tiller-runner/runner.sock",
   id: "runner-1",
   build: null,
 }
@@ -127,7 +127,7 @@ test("a runner of another binary shows its own version from the versions folder,
     REMOTE_FOLDER,
     "versions",
     "0.1.0-pre.8",
-    "agents-runner",
+    "tiller-runner",
   )
   runner(home, "0.1.0-pre.10", { ...UP, stale: true, binary: older })
   await known(folder, "0.1.0-pre.10")
@@ -143,7 +143,7 @@ test("a runner of another binary shows its own version from the versions folder,
   runner(home, "0.1.0-pre.8", {
     ...UP,
     stale: true,
-    binary: "/opt/agents-runner",
+    binary: "/opt/tiller-runner",
   })
   const outside = await reconnectMachine(call, "m1")
   // The version that the app installed stays for Reconnect. The card hides it.
@@ -153,9 +153,9 @@ test("a runner of another binary shows its own version from the versions folder,
   })
 
   for (const path of [
-    "/opt/agents-runner",
-    `/home/user/${REMOTE_FOLDER}/versions/0.1.0-pre.8/agents-runner/x`,
-    `/home/user/${REMOTE_FOLDER}/versions/../agents-runner`,
+    "/opt/tiller-runner",
+    `/home/user/${REMOTE_FOLDER}/versions/0.1.0-pre.8/tiller-runner/x`,
+    `/home/user/${REMOTE_FOLDER}/versions/../tiller-runner`,
     `/home/user/${REMOTE_FOLDER}/versions/0.1.0-pre.8/other`,
   ]) {
     expect(versionOf(path)).toBeNull()

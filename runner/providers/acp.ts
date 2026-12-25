@@ -181,7 +181,7 @@ export async function checkAcpAgent(
       .request("initialize", {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: "agents", version: "1" },
+        clientInfo: { name: "tiller", version: "1" },
       })
       .then(
         (init): AcpCheck =>

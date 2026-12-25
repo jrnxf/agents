@@ -208,8 +208,8 @@ export async function git(
     limitMs?: number
     signal?: AbortSignal
     env?: Record<string, string>
-    /** Text for the stdin of git, such as a commit message. */
-    input?: string
+    /** Text or bytes for the stdin of git, such as a commit message. */
+    input?: string | Uint8Array
   } = {},
 ): Promise<LimitedRun> {
   const env = {
@@ -260,7 +260,7 @@ async function gitOnce(
   more: {
     limitMs?: number
     signal?: AbortSignal
-    input?: string
+    input?: string | Uint8Array
     onStdout?: (chunk: Uint8Array) => void
   },
 ): Promise<LimitedRun> {

@@ -1,6 +1,6 @@
 // Builds the runner binary (runner issue 07, item 2): one executable for
 // each target, with `bun build --compile`. The desktop app carries the Mac
-// binary of its CPU, and the shell copies it to `bin/agents-runner` in the
+// binary of its CPU, and the shell copies it to `bin/tiller-runner` in the
 // data folder. A Linux binary runs on a machine that the Mac app adds over
 // SSH (runner spec 5.18). It needs glibc: a musl system such as Alpine is
 // out of scope.
@@ -26,7 +26,7 @@
 // (`claude.zst`). Level 19 gives the vendor's size: 125 MiB for the 366 MiB
 // arm64 CLI, so the binary is 196 MiB, not 438 MiB. The compress takes
 // about 86s for each CPU, so the build keeps it in
-// `node_modules/.cache/agents-runner-cli/`, by the hash of the CLI.
+// `node_modules/.cache/tiller-runner-cli/`, by the hash of the CLI.
 import { createHash } from "node:crypto"
 import {
   existsSync,
@@ -140,7 +140,7 @@ async function compressedCli(
     root,
     "node_modules",
     ".cache",
-    "agents-runner-cli",
+    "tiller-runner-cli",
     `${sha256}-${zstdLevel}`,
   )
   const file = join(folder, "claude.zst")
@@ -174,7 +174,7 @@ export async function buildRunner(options: {
   build: string
 }): Promise<string> {
   const os = options.os ?? "darwin"
-  const file = join(options.out, `agents-runner-${os}-${options.cpu}`)
+  const file = join(options.out, `tiller-runner-${os}-${options.cpu}`)
   const scratch = mkdtempSync(join(tmpdir(), "runner-build-"))
   try {
     const cli = await cliFile(os, options.cpu, scratch)
