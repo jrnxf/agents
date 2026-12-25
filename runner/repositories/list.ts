@@ -43,7 +43,7 @@ function exists(folder: string): boolean {
 export class FolderTooWide extends Error {
   constructor(folder: string) {
     super(
-      `${folder} cannot be trusted. It is too wide, another user can change a part of it, or it holds a path that is not valid UTF-8.`,
+      `${folder} cannot be trusted. It failed the trust check, for example because it is too wide, another user can change a part of it, or it holds a path that is not valid UTF-8.`,
     )
     this.name = "FolderTooWide"
   }
