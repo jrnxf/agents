@@ -134,6 +134,7 @@ test("each config file, included file, hooks folder and program of a config coun
       "!./pager",
       "./pager",
       "/home/user/bin/edit",
+      "~/bin/edit",
       "/srv/w/fsmon.sh",
       "/srv/w/after.sh",
       "!/srv/w/helper.sh",
@@ -369,4 +370,53 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
   expect(programs("alias.x", "!sh -c './bin/$X \"$@\"' --").unsafe).toBe(true)
+})
+
+// Bug: the rule read a search path list as one path, so it missed a folder
+// in the list.
+test("each folder of a search path counts", () => {
+  const paths = (value: string) =>
+    configPaths(
+      ["file:.git/config", `core.editor\n${value}`, ""].join("\0"),
+      "/h",
+    )
+  expect(paths("PATH=/usr/bin:/srv/w edit").programs).toContain("/srv/w")
+  expect(paths("PATH=/usr/bin:bin edit").unsafe).toBe(true)
+})
+
+// Bug: the rule split each command value as a shell does, but git runs some
+// keys with no shell, so git ran a path that the rule did not read.
+test("a value that git runs with no shell counts as git splits it", () => {
+  const cases = [
+    ["gpg.program", "/srv/a b/gpg", "/srv/a b/gpg"],
+    ["core.gitproxy", "/srv/a;b/proxy for example.com", "/srv/a;b/proxy"],
+    ["gpg.ssh.defaultKeyCommand", '"/srv/a b"/c;d/key -L', "/srv/a b/c;d/key"],
+  ]
+  for (const [key, value, path] of cases) {
+    const text = ["file:.git/config", `${key}\n${value}`, ""].join("\0")
+    expect(configPaths(text, "/h").programs).toContain(path ?? "")
+  }
+})
+
+// Bug: the rule read the alias of a git in the command with its mark, so it
+// missed the path that the inner git ran.
+test("a git in the command drops the mark of its own alias", () => {
+  const value = "git -c alias.y=!/srv/w/a y"
+  const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("/srv/w/a")
+})
+
+// Bug: the rule read each path that starts with a `~` as a path of the home
+// folder, but a shell does not expand a quoted `~`.
+test("a home path that a shell keeps as it is counts from the work tree", () => {
+  const value = "~'/a'"
+  const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("~/a")
+})
+
+// Bug: the rule read a credential helper with no mark as the path it names,
+// but git runs it as a command of its own, from another path.
+test("a credential helper counts as the command that git runs", () => {
+  const text = ["file:.git/config", "credential.helper\nlnk/a", ""].join("\0")
+  expect(configPaths(text, "/h").programs).toContain("git-credential-lnk/a")
 })
