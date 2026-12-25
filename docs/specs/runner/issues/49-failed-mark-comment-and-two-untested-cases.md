@@ -1,6 +1,6 @@
 # The failed-mark comment leaves out its reason, one guard is dead, and two cases have no test
 
-Status: open. Found in the review of PR 865. Not built.
+Status: done in PR 872. Found in the review of PR 865. All three items are done. PR 872 adds the test of a failed write of the mark: a second read found that it passes the five rules of `docs/testing.md`, because without the `catch` the host stays open, so the first score of 10 was too low. The test of a process death during the halt scored 40 and was not added: the mark is written before the halt on both paths, and a unit test cannot kill the process at a fixed point.
 
 Spec: [the runner](../spec.md), section 5.5, the restart rule.
 
