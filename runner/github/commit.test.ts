@@ -326,9 +326,11 @@ describe("the owner commit", () => {
     for (const name of ["[id].tsx", "i.tsx", "d.tsx"]) {
       writeFileSync(join(folder, name), `${name}\n`)
     }
+    git(folder, "add", "i.tsx")
 
     expect(await commit(folder, ["[id].tsx"])).toBeNull()
     expect(committed(folder)).toEqual(["[id].tsx"])
+    expect(git(folder, "status", "--porcelain")).toBe("A  i.tsx\n?? d.tsx")
   })
 
   // Review of PR 850: the changes list quotes a name that starts with `"`,
@@ -389,7 +391,7 @@ describe("the owner commit", () => {
 
   // Review of PR 850: the reset after the commit took the quoted path as a
   // pathspec, matched nothing, and left the old entry in the index.
-  test("a quoted name leaves the index stale after its commit", async () => {
+  test("a quoted name leaves a clean index after its commit", async () => {
     const folder = repository()
     writeFileSync(join(folder, "a\tb"), "tab\n")
 

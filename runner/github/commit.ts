@@ -82,7 +82,8 @@ function pathProblem(path: string): string | null {
  * The bytes of a ticked path. The changes list sends a name that is not
  * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
  * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
- * the name. Null for a 0 byte, or a quoted path that git would not write.
+ * the name. Null for a 0 byte, or a quoted path that has no escape or
+ * an escape that git never writes.
  */
 function pathBytes(path: string): Buffer | null {
   if (!path.startsWith('"')) {
