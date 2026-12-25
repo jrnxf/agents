@@ -215,31 +215,35 @@ function useFitFacts() {
           (keepClock ? clockWidth : 0),
       )
       let width = 0
+      let full = false
       for (const fact of wrap.children) {
+        if (!(fact instanceof HTMLElement)) continue
+        // A fact that the box clips leaves the Tab order, so the focus
+        // never lands on a figure out of sight.
+        fact.inert = full
         // A fact with no box (max-md:hidden) has no rects. checkVisibility()
         // needs Safari 17.4, and the phone check runs on iOS 16.4.
-        if (
-          !(fact instanceof HTMLElement) ||
-          fact.getClientRects().length === 0
-        )
-          continue
+        if (full || fact.getClientRects().length === 0) continue
         const step = px(getComputedStyle(fact).marginLeft)
         const need = step + naturalWidth(fact, scale)
         if (width + need <= room) {
           width += need
           continue
         }
+        full = true
         // A cut first fact keeps 2rem of text at least, past its icon and
         // the gap after it.
         const text = fact.querySelector<HTMLElement>(".truncate")
+        let cut = false
         if (width === 0 && text !== null) {
           const lead =
             (text.getBoundingClientRect().left -
               fact.getBoundingClientRect().left) /
             scale
-          if (room >= step + lead + 32) width = room
+          cut = room >= step + lead + 32
+          if (cut) width = room
         }
-        break
+        fact.inert = !cut
       }
       wrap.style.width = `${Math.ceil(width)}px`
     }

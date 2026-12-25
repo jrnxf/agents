@@ -1378,8 +1378,8 @@ export function ThreadView({
                     repository={threadPlace?.repository}
                     rest={
                       <>
-                        {/* A long place truncates, and the name keeps
-                            its 2rem. */}
+                        {/* A short place shows whole, as the name gives
+                            way first. A long place truncates. */}
                         <span className="min-w-0 truncate">
                           {place ?? "Mac"}
                         </span>

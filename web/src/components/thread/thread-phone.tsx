@@ -150,11 +150,20 @@ export function PlaceLine({
               would read "GA · · This Mac": an empty item between two dots.
               So the name and its dot go from sight, and the mark stays. A
               screen reader still reads the name, as the mark is hidden from
-              it. Above 10rem the name keeps 2rem, and a long place
-              truncates in its stead (the place span of the caller is
-              min-w-0 truncate). */}
-          <span className="min-w-8 truncate @max-[10rem]/phone-title:sr-only @max-[10rem]/phone-title:min-w-0">
-            {label}
+              it. Above 10rem the name gives way first, down to 2rem or its
+              own width, whichever is less: the hidden copy under it sets
+              that floor. Then the place truncates (its span in the caller
+              is min-w-0 truncate). A shrink of 999 left the place a part of
+              a pixel of the cut, enough for an ellipsis. 1000000 leaves it
+              none. */}
+          <span className="grid shrink-1000000 @max-[10rem]/phone-title:sr-only">
+            <span className="min-w-0 truncate">{label}</span>
+            <span
+              aria-hidden
+              className="invisible h-0 max-w-8 overflow-x-clip whitespace-nowrap"
+            >
+              {label}
+            </span>
           </span>
           <span aria-hidden className="@max-[10rem]/phone-title:hidden">
             ·
