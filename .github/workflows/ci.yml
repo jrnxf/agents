@@ -95,6 +95,21 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      # The zstd compress of the embedded Claude Code CLIs is most of the
+      # build: measured on 2026-12-25, the three targets took 221s with no
+      # cache and 16s with it. The CLI changes only with the version of the
+      # Agent SDK. build-runner.ts keeps the compressed files by the hash of
+      # the CLI, and checks a cached file before it uses it, so a stale or
+      # damaged entry costs a compress, never a bad binary.
+      - name: Read the Agent SDK version
+        id: sdk
+        run: echo "version=$(jq -r '.dependencies["@anthropic-ai/claude-agent-sdk"]' package.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.cache/tiller-runner-cli
+          key: runner-cli-${{ steps.sdk.outputs.version }}
+
       - name: Build the Linux and Mac runners and their checksums, run the Linux x64 one, and run its Claude Code
         env:
           WORK: ${{ runner.temp }}/runner-check
