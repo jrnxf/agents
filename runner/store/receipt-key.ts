@@ -24,6 +24,12 @@ export const RECEIPT_KEY_FILE = "receipt.key"
 
 const KEY_BYTES = 32
 
+// The last step of a refusal, when no key file can come back. A new key
+// keeps the agents, but a stored receipt no longer matches the HMAC of its
+// command, so a retry of that command is refused as a reused id.
+const NEW_KEY =
+  "the runner then makes a new key at its next start. The agents stay, but the runner refuses a retry of an agent add or remove that was sent before the new key."
+
 /**
  * Reads the key of the folder, and makes it (mode 0600) when it is missing.
  * The caller holds the store lock, so no other runner writes a key here.
@@ -97,33 +103,53 @@ function removeTemps(folder: string): void {
  * FIFO does not wait for a writer, so the check below refuses it.
  */
 function readKey(file: string): Uint8Array {
-  const fd = openSync(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  )
+  const changed = `The receipt key ${file} changed while it was read. Make sure that no other process writes it, then start the runner again.`
+  let fd: number
+  try {
+    fd = openSync(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    )
+  } catch (error) {
+    // `O_NOFOLLOW` fails a link at the path with ELOOP, also a link to a
+    // missing file. The folder itself was read already.
+    if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new Error(
+        `The receipt key ${file} is a link. Move the file that it points to into its place. With no such file, remove the link: ${NEW_KEY}`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) {
-      throw new Error(`The receipt key ${file} is not a file.`)
+      throw new Error(
+        `The receipt key ${file} is not a file. Move it away, and put the key file back. With no key file, only move it away: ${NEW_KEY}`,
+      )
     }
+    // No name: the file was removed after the open.
+    if (stat.nlink === 0) throw new Error(changed)
     if (stat.nlink !== 1) {
-      throw new Error(`The receipt key ${file} has another name.`)
+      throw new Error(
+        `The receipt key ${file} has another name (a hard link). Replace it with a copy of itself: the copy keeps the key and has one name.`,
+      )
     }
     const uid = process.getuid?.()
     if (uid !== undefined && stat.uid !== uid) {
-      throw new Error(`The receipt key ${file} belongs to another user.`)
+      throw new Error(
+        `The receipt key ${file} belongs to another user. Give it to the user that runs the runner (chown).`,
+      )
     }
     if (stat.size !== KEY_BYTES) {
       throw new Error(
-        `The receipt key ${file} has ${stat.size} bytes, not ${KEY_BYTES}.`,
+        `The receipt key ${file} has ${stat.size} bytes, not ${KEY_BYTES}. Put back the key file from a backup. With no backup, remove it: ${NEW_KEY}`,
       )
     }
     // A copy or a restore can give the file a wider mode.
     if ((stat.mode & 0o777 & ~0o600) !== 0) fchmodSync(fd, 0o600)
     const key = readFileSync(fd)
-    if (key.length !== KEY_BYTES) {
-      throw new Error(`The receipt key ${file} changed while it was read.`)
-    }
+    if (key.length !== KEY_BYTES) throw new Error(changed)
     return key
   } finally {
     closeSync(fd)
