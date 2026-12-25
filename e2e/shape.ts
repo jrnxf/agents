@@ -9,7 +9,7 @@
 //                          the height of each part
 //   <visit>-skeleton.png   the skeleton, before the source loads
 //   <visit>-loaded.png     the page, after it loads
-//   report.md              the height of each part before and after load
+//   report.md              the top and the height of each part before and after load
 //
 //   bun run shape [--width 195] [--height 700] [--hold 3000] [--out <dir>]
 //                 [--no-build]

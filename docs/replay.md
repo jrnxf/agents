@@ -80,7 +80,7 @@ It writes to `replays/shape-<width>-<time>/`:
 - `first-skeleton.png`, `first-loaded.png`, `repeat-skeleton.png`, `repeat-loaded.png`.
 - `shape.json`: each frame where a part moved.
 
-The command exits 1 when a part has another height or top after load. It exits 2 when it cannot measure. That is a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part.
+The command exits 1 when a part has another height or top after load, and 2 when it cannot measure. For example, a width of 768px or more (the desktop layout), a failed build, a timeout or a missing part gives 2. A missing part gives 2 also when another part moved.
 
 `--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--out <dir>` the output folder. `--no-build` uses the build that is there.
 
