@@ -183,7 +183,7 @@ export type ThreadTurn = {
     workMs: number
     steps: number
     children: number
-    /** The turn runs and waits for no card. */
+    /** The turn runs, also while a card waits. */
     live: boolean
   } | null
   /**
@@ -1054,7 +1054,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
                 (step) =>
                   step.child?.kind === "start" && step.child.thread !== null,
               ).length,
-              live: running && !waiting,
+              live: running,
             },
       liveStep: live === TEXT ? null : live,
       liveText: live === TEXT,

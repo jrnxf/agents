@@ -90,12 +90,28 @@ function logFolder(): string {
  * nowhere (the plist has no `StandardOutPath`), and a runner that runs by
  * hand prints there. stderr keeps only what a crash prints before the log
  * opens, so the `StandardErrorPath` file stays small.
+ *
+ * stdout is only a copy. When its reader goes away (a closed pipe gives
+ * EPIPE, a closed terminal EIO), the copy stops and the runner goes on: the
+ * log file has each line. With no listener, the error event ends the
+ * runner (exit 1) soon after the failed write. stderr gets a listener too:
+ * a closed terminal or a stopped journald closes both, and Bun writes a
+ * warning to stderr directly.
  */
 function useLog(log: RunnerLog) {
+  let copy = true
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (!copy) return
+    copy = false
+    log.line(
+      `stdout failed (${error.code ?? error.message}), so lines go to the log file only.`,
+    )
+  })
+  process.stderr.on("error", () => {})
   const write = (...parts: unknown[]) => {
     const text = parts.map((part) => describe(part)).join(" ")
     log.line(text)
-    process.stdout.write(`${text}\n`)
+    if (copy) process.stdout.write(`${text}\n`)
   }
   console.log = write
   console.error = write
