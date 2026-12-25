@@ -887,7 +887,9 @@ function ownConfig(
     hooks = false,
     anyGit = false,
   ): boolean => {
-    const ways = follow(resolve(from, name)).ways
+    // No `resolve`: it drops `<link>/..` as text, and git and `follow` take
+    // `..` from the folder that the link leads to.
+    const ways = follow(isAbsolute(name) ? name : `${from}${sep}${name}`).ways
     for (const way of ways) {
       if (hooks && covers(work, way)) continue
       check.writer = anyGit ? threadOf(way, check) : check.writerOf(way)
@@ -926,7 +928,8 @@ function ownConfig(
   // the sandbox guards that `.git` only once it exists. A remote counts as a
   // hooks folder: one in the work tree is the threads' by design.
   for (const remote of named.remotes) {
-    for (const way of repositoryWays(resolve(base, remote))) {
+    const path = isAbsolute(remote) ? remote : `${base}${sep}${remote}`
+    for (const way of repositoryWays(path)) {
       if (dangles(way)) return false
       if (!exposed(base, way, true, true)) continue
       check.key = named.keys.get(remote) ?? null

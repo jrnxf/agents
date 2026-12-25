@@ -2703,6 +2703,40 @@ describe("a git folder that another thread can write", () => {
         },
         remote,
       ],
+      [
+        "a hooks path with a `..` after a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          mkdirSync(join(elsewhere, "deep", "hooks"))
+          symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(folder, "sub"))
+          git(folder, "config", "core.hooksPath", "sub/../hooks")
+        },
+        "core.hookspath",
+      ],
+      [
+        "a program path with a `..` after a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          const program = join(elsewhere, "deep", "prog")
+          writeFileSync(program, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+          symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(elsewhere, "l1"))
+          const monitor = `${join(elsewhere, "l1")}/../prog`
+          git(folder, "config", "core.fsmonitor", monitor)
+        },
+        "core.fsmonitor",
+      ],
+      [
+        "a remote with a `..` after a link",
+        (folder, writable, elsewhere) => {
+          mkdirSync(join(elsewhere, "deep", "d"), { recursive: true })
+          symlinkSync(join(elsewhere, "deep", "d"), join(writable, "l2"))
+          symlinkSync(join(writable, "l2"), join(folder, "sub"))
+          git(folder, "config", remote, "sub/../r.git")
+        },
+        remote,
+      ],
     ]
     const results = cases.map(([label, plant]) => {
       const writable = tempFolder("runner-trust-writable-")
