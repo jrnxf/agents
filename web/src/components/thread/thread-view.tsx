@@ -1378,7 +1378,11 @@ export function ThreadView({
                     repository={threadPlace?.repository}
                     rest={
                       <>
-                        <span className="shrink-0">{place ?? "Mac"}</span>
+                        {/* A long place truncates, and the name keeps
+                            its 2rem. */}
+                        <span className="min-w-0 truncate">
+                          {place ?? "Mac"}
+                        </span>
                         <PhoneState
                           status={status}
                           reconnecting={reconnecting}

@@ -125,6 +125,11 @@ function modelWords(head: HeadLine): string | null {
   return head.effort === null ? head.model : `${head.model} · ${head.effort}`
 }
 
+/** A length of a computed style, in px. "normal" or "auto" is 0. */
+function px(value: string): number {
+  return Number.parseFloat(value) || 0
+}
+
 /**
  * The width of an element with all its content shown whole, also when the
  * box squeezed it: its overflow, and its truncated text. The scale takes out
@@ -143,10 +148,11 @@ function naturalWidth(element: HTMLElement, scale: number): number {
 
 /**
  * Fits the state and the facts into the room of the column, so the chevron
- * always shows and no empty strip shows before it. A flex-wrap box alone
+ * shows whole and no empty strip shows before it. A flex-wrap box alone
  * keeps the width of its full line, so this sets the width of the box to the
- * facts that fit whole. Each measure uses the natural widths, so what it sets
- * never feeds back into it.
+ * facts that fit whole. The padding, the gaps and the chevron come from the
+ * styles, and each fact from its natural width, so what it sets never feeds
+ * back into it.
  *
  * The state gives way first: the icon goes, then the clock (to a screen
  * reader only), and last the word truncates. Then the facts: only a first
@@ -163,28 +169,32 @@ function useFitFacts() {
     const stateFact = state.current
     const wrap = box.current
     if (!trigger || !column || !stateFact || !wrap) return
+    const chevron = trigger.lastElementChild
     const fit = () => {
       const outer = trigger.getBoundingClientRect().width
       const scale = trigger.offsetWidth > 0 ? outer / trigger.offsetWidth : 1
-      // The padding, the gaps and the chevron of the button.
+      // The padding, the two gaps, the margin of the box and the chevron of
+      // the button. Each comes from the styles, never from a width that this
+      // sets, so a wide window that gets narrow fits at once.
+      const own = getComputedStyle(trigger)
       const fixed =
-        (outer -
-          wrap.getBoundingClientRect().width -
-          stateFact.getBoundingClientRect().width) /
-        scale
-      const space = column.clientWidth - fixed
+        px(own.paddingLeft) +
+        px(own.paddingRight) +
+        2 * px(own.columnGap) +
+        px(getComputedStyle(wrap).marginLeft) +
+        (chevron === null ? 0 : px(getComputedStyle(chevron).width))
+      // One pixel of slack: scrollWidth rounds, the rects do not.
+      const space = column.clientWidth - fixed - 1
       const icon = stateFact.querySelector<SVGElement>("svg")
       const word = stateFact.querySelector<HTMLElement>("[data-slot=run-state]")
       const clock = stateFact.querySelector<HTMLElement>(
         "[data-slot=run-clock]",
       )
-      const gap = Number.parseFloat(getComputedStyle(stateFact).columnGap) || 0
+      const gap = px(getComputedStyle(stateFact).columnGap)
       // The sizes hold while a part is out: the icon has a fixed size, and
       // scrollWidth reads the whole text of the clock and of the word.
       const iconWidth =
-        icon === null
-          ? 0
-          : Number.parseFloat(getComputedStyle(icon).width) + gap
+        icon === null ? 0 : px(getComputedStyle(icon).width) + gap
       const clockWidth = clock === null ? 0 : clock.scrollWidth + gap
       const wordWidth = word?.scrollWidth ?? 0
       let keepIcon = true
@@ -206,16 +216,29 @@ function useFitFacts() {
       )
       let width = 0
       for (const fact of wrap.children) {
-        if (!(fact instanceof HTMLElement) || !fact.checkVisibility()) continue
-        const step = Number.parseFloat(getComputedStyle(fact).marginLeft) || 0
+        // A fact with no box (max-md:hidden) has no rects. checkVisibility()
+        // needs Safari 17.4, and the phone check runs on iOS 16.4.
+        if (
+          !(fact instanceof HTMLElement) ||
+          fact.getClientRects().length === 0
+        )
+          continue
+        const step = px(getComputedStyle(fact).marginLeft)
         const need = step + naturalWidth(fact, scale)
         if (width + need <= room) {
           width += need
           continue
         }
-        // A cut first fact keeps 2rem of text at least.
-        if (width === 0 && fact.querySelector(".truncate") && room >= step + 32)
-          width = room
+        // A cut first fact keeps 2rem of text at least, past its icon and
+        // the gap after it.
+        const text = fact.querySelector<HTMLElement>(".truncate")
+        if (width === 0 && text !== null) {
+          const lead =
+            (text.getBoundingClientRect().left -
+              fact.getBoundingClientRect().left) /
+            scale
+          if (room >= step + lead + 32) width = room
+        }
         break
       }
       wrap.style.width = `${Math.ceil(width)}px`

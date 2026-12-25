@@ -151,7 +151,8 @@ export function PlaceLine({
               So the name and its dot go from sight, and the mark stays. A
               screen reader still reads the name, as the mark is hidden from
               it. Above 10rem the name keeps 2rem, and a long place
-              truncates in its stead. */}
+              truncates in its stead (the place span of the caller is
+              min-w-0 truncate). */}
           <span className="min-w-8 truncate @max-[10rem]/phone-title:sr-only @max-[10rem]/phone-title:min-w-0">
             {label}
           </span>
