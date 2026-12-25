@@ -28,6 +28,7 @@ import {
   type HubState,
 } from "../../../desktop/contract"
 import { shell } from "../lib/shell"
+import { tabFetch } from "./tab-streams"
 
 import type { FakeSource } from "./fake-source"
 
@@ -92,13 +93,16 @@ export function threadSources(
   return [...host, { key: "runner", kind: "runner", baseUrl: FAKE_BASE }]
 }
 
-/** The network, and in a dev build the fake source under its base URL. */
+/**
+ * The `Fetch` of the app (./tab-streams), and in a dev build the fake source
+ * under its base URL.
+ */
 const windowFetch: Fetch = async (input, init) => {
   if (import.meta.env.DEV && input.startsWith(`${FAKE_BASE}/`)) {
     const source = await fakeSource()
     return source.fetch(new Request(input, init))
   }
-  return fetch(input, init)
+  return tabFetch(input, init)
 }
 
 /** The local marks live in `localStorage`. A refusal loses this session's. */
