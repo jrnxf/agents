@@ -680,7 +680,7 @@ export function startRunner(options: RunnerOptions): Runner {
     return { ...state, state: kept.state, can: { ...state.can, cancel: false } }
   }
 
-  /** Sends each open stream of a thread its state, at the end of a hold. */
+  /** Sends each open stream of a thread its state, as a hold starts or ends. */
   function restate(thread: string) {
     for (const source of followers.get(thread) ?? []) source.restate()
   }
