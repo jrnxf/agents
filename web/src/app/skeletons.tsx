@@ -3,7 +3,6 @@
 // data goes, so nothing moves when the data comes in.
 
 import { useQueryClient } from "@tanstack/react-query"
-import { useParams } from "@tanstack/react-router"
 import { BotIcon, FolderGit2Icon, FolderXIcon } from "lucide-react"
 
 import { nowLabel } from "@/api/home-view"
@@ -35,9 +34,8 @@ import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
 import {
-  composerMode,
   composerPlaceholder,
-  RUN_COMPOSER,
+  RUN_FIELD,
   type RunComposerFace,
 } from "@/components/run/composer"
 import { FeedToolbar, RunsFeedSkeleton } from "@/components/runs-feed"
@@ -57,7 +55,6 @@ import {
 import { scheduleButtons, scheduleGrid, scheduleList } from "@/routes/schedule"
 import { ticketsBody, ticketsWidth } from "@/routes/tickets"
 
-import type { ApiRun } from "@platform/http/api-types"
 import type { ReactNode } from "react"
 
 /** Gives the skeleton the height that the section had at this width on the last visit. */
@@ -283,10 +280,13 @@ function faceBars(faces: FootFaces): {
  */
 function ComposerSkeleton({
   placeholder,
+  field,
   tools,
   options,
 }: {
   placeholder: string
+  /** The classes of the field, as the composer gives them. */
+  field?: string
   /** The bars of the tools after the plus, each with its key. */
   tools: readonly ReactNode[]
   /** The bars of the options before Send, each with its key. */
@@ -300,7 +300,10 @@ function ComposerSkeleton({
     >
       <div
         aria-hidden
-        className="relative min-h-12 px-4 pt-3.5 pb-1 text-base leading-6 break-words whitespace-pre-wrap text-transparent select-none pointer-fine:md:text-sm"
+        className={cn(
+          "relative min-h-12 px-4 pt-3.5 pb-1 text-base leading-6 break-words whitespace-pre-wrap text-transparent select-none pointer-fine:md:text-sm",
+          field,
+        )}
       >
         {placeholder}
         <Skeleton className="absolute top-5 left-4 h-3 w-48 max-w-[calc(100%-2rem)]" />
@@ -555,30 +558,20 @@ export function RunTranscriptSkeleton() {
 /** The model and effort menu of a run, 147px wide and 32px high. */
 const RUN_OPTIONS = ["h-8 w-[9.1875rem] rounded-md"]
 
-/**
- * The run composer that the skeleton draws: from the row when it is loaded,
- * else as the last run page saved it, but only for the same run. Another
- * run gets the short steer field with no Skills button.
- */
-function runComposer(
-  run: ApiRun | undefined,
-  runId: string | undefined,
-): Omit<RunComposerFace, "runId"> {
-  if (run !== undefined) {
-    const skills = run.workspace !== null
-    const placeholder = composerPlaceholder(composerMode(run.state), skills)
-    return { placeholder, skills }
-  }
-  const last = recall<RunComposerFace>(RUN_COMPOSER)
-  if (runId !== undefined && last?.runId === runId) return last
-  return { placeholder: composerPlaceholder("steer", false), skills: false }
+/** The run composer of a skeleton with no run row: the short steer field
+ *  with no Skills button. */
+const NO_ROW_COMPOSER = {
+  placeholder: composerPlaceholder("steer", false),
+  skills: false,
 }
 
 /** The run view while the run row and the first frames of its stream load.
- *  With the row, it draws the composer of the run. */
-export function RunSkeleton({ run }: { run?: ApiRun }) {
-  const { runId } = useParams({ strict: false })
-  const composer = runComposer(run, runId)
+ *  With the row, the caller gives the face of its composer. */
+export function RunSkeleton({
+  composer = NO_ROW_COMPOSER,
+}: {
+  composer?: Pick<RunComposerFace, "placeholder" | "skills">
+}) {
   // The shape of the run screen: the slim header, the chat and the composer.
   return (
     <div data-screen="run" aria-busy className="flex h-full min-h-0 flex-col">
@@ -610,6 +603,7 @@ export function RunSkeleton({ run }: { run?: ApiRun }) {
         <div className="mx-auto w-full max-w-3xl">
           <ComposerSkeleton
             placeholder={composer.placeholder}
+            field={RUN_FIELD}
             tools={
               composer.skills
                 ? [<FootBar key="skills" bar="w-7 rounded-md" />]
