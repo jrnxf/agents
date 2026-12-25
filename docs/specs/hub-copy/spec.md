@@ -153,7 +153,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 
 | Code | Reason | The runner then |
 |---|---|---|
-| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome`. The hub closes with it, and the runner too on a frame of the hub before `welcome` | Connects again with the backoff |
+| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome`. The hub closes with it, and the runner too on a frame of the hub before `welcome` other than `ping` or `pong` | Connects again with the backoff |
 | 4401 | `signin_required`: the credential was removed while the line was open | Stops. Reports `refused` (sign-in spec) |
 | 4403 | `runner_mismatch` (sign-in spec) | Stops. Reports `refused` |
 | 4409 | `replaced`: a newer line of the same runner opened | Does not connect again from this line |

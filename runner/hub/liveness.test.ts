@@ -257,10 +257,15 @@ test("a line with no frame for 45s stays open", async () => {
 test("a frame before welcome other than ping or pong closes the line with 4400", async () => {
   const { line, clock, sockets } = startLine()
   await settle()
-  // A silent server: the line drops at the 45s limit from the connect.
+  // A server that sends only a ping and a pong: they do not count, so the
+  // line drops at the 45s limit from the connect.
   const silent = last(sockets)
   silent.on.open()
-  await clock.advance(44_999)
+  await clock.advance(10_000)
+  silent.on.message(JSON.stringify({ type: "ping" }))
+  await clock.advance(10_000)
+  silent.on.message(JSON.stringify({ type: "pong" }))
+  await clock.advance(24_999)
   expect(silent.terminated).toBe(false)
   await clock.advance(1)
   expect(silent.terminated).toBe(true)

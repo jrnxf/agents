@@ -761,7 +761,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
   }
 
   /**
-   * A bad frame, or a frame before `welcome`: the runner closes the line with
+   * A frame of the hub before `welcome` other than `ping` or `pong`, or a
+   * `welcome` that the check reads as other: the runner closes the line with
    * 4400 and connects again with the backoff (hub copy spec 5.2, the 4400
    * row).
    */
