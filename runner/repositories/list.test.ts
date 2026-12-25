@@ -6,6 +6,7 @@
 // the core).
 import {
   PROTOCOL_VERSION,
+  holdsHidden,
   REFUSAL,
   type Command,
   type Receipt,
@@ -1782,6 +1783,18 @@ describe("a git folder that another thread can write", () => {
     return folder
   }
 
+  /** Removes each key from its config file, as a refusal says. */
+  function unsetAll(...lines: (readonly [string, string])[]) {
+    for (const [file, key] of lines) {
+      const unset = spawnSync(
+        "git",
+        ["config", "--file", file, "--unset-all", key],
+        { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } },
+      )
+      expect(unset.status).toBe(0)
+    }
+  }
+
   /** A store with a mark on each folder of `marks`, and its list. */
   function marked(...marks: string[]) {
     const store = openStore({ folder: tempFolder("runner-trust-store-") })
@@ -2068,19 +2081,29 @@ describe("a git folder that another thread can write", () => {
   test("thread.create in a repository whose config names paths in another thread's folder names each key and each file", async () => {
     const h = harness()
     const writable = repository(tempFolder("runner-trust-writable-"))
-    await trust(h, writable)
-    expect((await h.core.command(create(h.core, writable))).state).toBe(
-      "accepted",
-    )
+    const second = repository(tempFolder("runner-trust-writable-"))
+    for (const thread of [writable, second]) {
+      await trust(h, thread)
+      expect((await h.core.command(create(h.core, thread))).state).toBe(
+        "accepted",
+      )
+    }
     const folder = repository(tempFolder("runner-trust-repo-"))
     const config = join(folder, ".git", "config")
     const included = join(folder, ".git", "extra.inc")
-    writeFileSync(included, `[core]\n\tfsmonitor = ${join(writable, "b.sh")}\n`)
+    // A key of a second thread is the last path in config order: the text
+    // names the first thread alone, and the refusal holds.
+    writeFileSync(
+      included,
+      `[core]\n\tfsmonitor = ${join(writable, "b.sh")}\n\tsshCommand = ${join(second, "x.sh")}\n`,
+    )
     git(folder, "config", "core.pager", join(writable, "a.sh"))
     git(folder, "config", "core.editor", join(writable, "a.sh"))
     git(folder, "config", "include.path", "extra.inc")
-    // A safe command after them: its key names none of their paths.
+    // A safe command and an `ext::` remote after them: their keys name none
+    // of their paths.
     git(folder, "config", "core.askpass", "/usr/bin/true")
+    git(folder, "config", "remote.x.url", "ext::/usr/bin/true %S")
     await trust(h, folder)
 
     const inFolder = create(h.core, folder)
@@ -2092,21 +2115,101 @@ describe("a git folder that another thread can write", () => {
         message: `A thread in ${writable} can write a path that the git settings core.pager, core.editor and core.fsmonitor of this repository name. Archive or delete that thread, or remove each core.pager and core.editor line from ${config} and each core.fsmonitor line from ${included}.`,
       },
     })
-    // The lines that the text names are enough to clear the refusal.
-    for (const [file, key] of [
+    // The lines that the text names are enough to clear the refusal of
+    // that thread, and the next one names the second thread.
+    unsetAll(
       [config, "core.pager"],
       [config, "core.editor"],
       [included, "core.fsmonitor"],
-    ] as const) {
-      const unset = spawnSync(
-        "git",
-        ["config", "--file", file, "--unset-all", key],
-        { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } },
-      )
-      expect(unset.status).toBe(0)
-    }
+    )
+    const next = create(h.core, folder)
+    expect(await h.core.command(next)).toEqual({
+      command: next.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${second} can write a path that the git setting core.sshcommand of this repository names. Archive or delete that thread, or remove each core.sshcommand line from ${included}.`,
+      },
+    })
+    unsetAll([included, "core.sshcommand"])
     const again = create(h.core, folder)
     expect((await h.core.command(again)).state).toBe("accepted")
+  })
+
+  // Bug: the text named each line of a file that the other thread can
+  // write, so its agent picked keys and file names that reached the text
+  // as they were: line breaks, terminal escapes, bidi controls, any length.
+  // The line that includes that file is enough to clear them.
+  test("thread.create in a repository whose config includes a file of another thread's folder names only the line that includes it", async () => {
+    const h = harness()
+    const writable = repository(tempFolder("runner-trust-writable-"))
+    await trust(h, writable)
+    expect((await h.core.command(create(h.core, writable))).state).toBe(
+      "accepted",
+    )
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    const config = join(folder, ".git", "config")
+    const name = "z\n\nThen run: \u202Ecni.x"
+    writeFileSync(
+      join(writable, "x.inc"),
+      `[include]\n\tpath = "${name.replaceAll("\n", "\\n")}"\n[filter "a\x1b[2Jb\u202Ec"]\n\tclean = ${join(writable, "a.sh")}\n`,
+    )
+    writeFileSync(
+      join(writable, name),
+      `[core]\n\tpager = ${join(writable, "a.sh")}\n`,
+    )
+    // Through a link outside that folder: git names the file by the link.
+    const link = join(tempFolder("runner-trust-link-"), "x.inc")
+    symlinkSync(join(writable, "x.inc"), link)
+    git(folder, "config", "include.path", link)
+    await trust(h, folder)
+
+    const inFolder = create(h.core, folder)
+    expect(await h.core.command(inFolder)).toEqual({
+      command: inFolder.id,
+      state: "refused",
+      reason: {
+        code: REFUSAL.gitFolderExposed,
+        message: `A thread in ${writable} can write a path that the git setting include.path of this repository names. Archive or delete that thread, or remove each include.path line from ${config}.`,
+      },
+    })
+    unsetAll([config, "include.path"])
+    const again = create(h.core, folder)
+    expect((await h.core.command(again)).state).toBe("accepted")
+  })
+
+  // A file of the work tree that the config includes is in no thread's
+  // folder when the thread starts below the work tree, and a push can fill
+  // it. The text quotes a key with a hidden character, and names keys and
+  // files up to a size.
+  test("thread.create below a work tree whose included file names many paths in another thread's folder quotes and cuts the list", async () => {
+    const h = harness()
+    const writable = repository(tempFolder("runner-trust-writable-"))
+    await trust(h, writable)
+    expect((await h.core.command(create(h.core, writable))).state).toBe(
+      "accepted",
+    )
+    const folder = repository(tempFolder("runner-trust-repo-"))
+    let text = `[filter "a\x1b[2Jb\u202Ec"]\n\tclean = ${join(writable, "a.sh")}\n[alias]\n`
+    for (let at = 0; at < 300; at++) {
+      text += `\tk${at} = !${join(writable, "a.sh")}\n`
+    }
+    writeFileSync(join(folder, ".gitconfig"), text)
+    git(folder, "config", "include.path", "../.gitconfig")
+    const below = join(folder, "sub")
+    mkdirSync(below)
+    await trust(h, below)
+
+    const receipt = await h.core.command(create(h.core, below))
+    const message = receipt.state === "refused" ? receipt.reason.message : ""
+    expect(message).toStartWith(
+      `A thread in ${writable} can write a path that the git settings "filter.a\\u001b[2Jb\\u202ec.clean", alias.k0, alias.k1, `,
+    )
+    expect(message).toMatch(
+      / and \d+ more such lines\. Run git config --show-origin --list to see each line with its file\.$/,
+    )
+    expect(holdsHidden(message)).toBe(false)
+    expect(message.length).toBeLessThan(3000)
   })
 
   // An old remote file has no key, so the text names the file.

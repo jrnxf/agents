@@ -84,7 +84,8 @@ const MAX_HOPS = 40
  * null for them when the check cannot read them. `writerOf` gives the
  * folder of a thread whose agent can write a real path (`WriterOf`), and
  * `writer` keeps the first one that the git check found, with `settings`,
- * each config key that names a path that it can write, with its file, or
+ * each config key in a file that no thread can write that names a path
+ * that it can write, with its file, or
  * null when it can write a path of the git folder, and `file`, the old
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
@@ -929,6 +930,20 @@ function ownConfig(
   // Each path that a thread can write counts, so the refusal names each key
   // of the first such thread, and the owner clears them all at once.
   let hit = false
+  // The refusal names no line of a file that a thread can write: the agent
+  // of that thread picks its keys and the names of the files it includes.
+  // The line that includes the first such file is in a file that no thread
+  // can write, and it is a hit of its own, so the list is never empty, and
+  // to remove that line clears the lines of the file.
+  const writableFiles = new Map<string, boolean>()
+  const writable = (file: string): boolean => {
+    let is = writableFiles.get(file)
+    if (is === undefined) {
+      is = follow(file).ways.some((way) => check.writerOf(way) !== null)
+      writableFiles.set(file, is)
+    }
+    return is
+  }
   const exposed = (
     from: string,
     name: string,
@@ -952,6 +967,7 @@ function ownConfig(
       const file = anyGit ? named.legacy.get(keyed) : undefined
       if (settings !== undefined) {
         for (const one of settings) {
+          if (writable(one.file)) continue
           const has = check.settings?.some(
             (it) => it.key === one.key && it.file === one.file,
           )
