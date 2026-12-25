@@ -3,8 +3,9 @@
 // watch hears each write through the bus, as in the service.
 //
 // A test that expects no push ends with a new fact on the same thread and
-// waits for its push: the checks of one thread run in order, so that push
-// proves each check before it ran.
+// waits for its push. The checks of one thread run in order. The rename test
+// also waits for the hub ack of the rename: the ack proves that the bus fired
+// for the rename.
 
 import {
   type Entry,
@@ -301,6 +302,7 @@ test("the push texts of a runner thread", () => {
       },
       logId: "log-1",
       seq: entries.length + 1,
+      stopSeq: more.seq ?? entries.length + 1,
       entries,
       now,
       threadEnd: false,
@@ -400,6 +402,27 @@ test("the push texts of a runner thread", () => {
       { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
     [
+      // A rename on a host with no provider writes an entry, but no new fact.
+      "a rename after a host stop",
+      base(
+        [result("success"), { type: "thread.update", title: "Fix the login" }],
+        {
+          state: "failed",
+          needsYou: true,
+          stateSince: now - HOUR,
+          lastAt: now - HOUR,
+          lastResult: {
+            turn: "turn-1",
+            status: "success",
+            subtype: "success",
+            at: now - HOUR,
+          },
+        },
+        { stopSeq: 2 },
+      ),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
       // The first stop pushed stop:log-1:2. The new turn has no result, so
       // the facts give no last result.
       "a second stop after a new turn",
@@ -425,6 +448,19 @@ test("the push texts of a runner thread", () => {
         needsYou: true,
         stateSince: now,
         lastAt: now - 25 * HOUR,
+      }),
+      null,
+    ],
+    [
+      // The runner names why the thread cannot run: its provider is gone. No
+      // turn failed, so the phone gets no push.
+      "a provider gone on a recent thread",
+      base([result("success")], {
+        state: "failed",
+        needsYou: true,
+        reason: 'This runner does not know the provider "codex".',
+        stateSince: now,
+        lastAt: now - HOUR,
       }),
       null,
     ],
@@ -484,6 +520,43 @@ test("the push texts of a runner thread", () => {
           at: now - HOUR,
           cancelled: true,
         },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // The owner denied a card, so the turn did not fail: the stop made the
+      // state, and its age is from the stop.
+      "a denied turn, then a host stop",
+      base([result("error")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "error",
+          subtype: "error",
+          at: now - HOUR,
+        },
+        lastCardAnswer: { answer: "deny", toolName: "Bash" },
+      }),
+      { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
+    ],
+    [
+      // A limit stopped the turn, so it did not fail: the stop made the state.
+      "a limit stop, then a host stop",
+      base([result("error")], {
+        state: "failed",
+        needsYou: true,
+        stateSince: now - HOUR,
+        lastAt: now - HOUR,
+        lastResult: {
+          turn: "turn-1",
+          status: "error",
+          subtype: "error",
+          at: now - HOUR,
+        },
+        limit: { window: "five_hour", resetsAt: null },
       }),
       { key: "stop:log-1:2", title: "Fix the login", body: "Failed" },
     ],
@@ -582,6 +655,112 @@ test("a thread that an app streams still pushes", async () => {
     nextApproval(runner, thread, "git.push", "pr.open")
     await fake.waitFor((n) => n.body === "Wants to pr.open")
     expect(fake.sent.map(pushOf)).toEqual(["Watched: Wants to pr.open"])
+    runner.close()
+  } finally {
+    await watch.stop()
+  }
+})
+
+// Bug: the provider of a stopped thread is gone, the owner renames the
+// thread, and the phone shows "Failed" a second time.
+test("a rename on a stopped thread pushes Failed once", async () => {
+  const fake = fakeChannel()
+  const recent = Date.now() - HOUR
+  const thread = threadOf(
+    "mac-rename",
+    "Stopped",
+    [{ at: recent, event: result("success") }],
+    { state: "failed", needsYou: true },
+  )
+  Object.assign(thread.summary, { lastAt: recent, stateSince: recent })
+  const watch = startThreadPush({
+    db,
+    line,
+    channel: fake.channel,
+    log: () => {},
+  })
+  try {
+    const runner = await connect("mac-rename", [thread])
+    await fake.waitFor((n) => n.body === "Failed")
+    append(runner, thread, [{ type: "thread.update", title: "Stopped" }], {
+      state: "failed",
+      needsYou: true,
+    })
+    // The copy holds the rename while the thread is still failed.
+    const renamed = thread.log.entries.length
+    await runner.next(
+      "ack",
+      (a) => a.thread === thread.summary.id && a.seq === renamed,
+    )
+    append(runner, thread, [approval("a1", "pr.open")], {
+      state: "waiting",
+      needsYou: true,
+    })
+    await fake.waitFor((n) => n.body === "Wants to pr.open")
+    expect(fake.sent.map(pushOf)).toEqual([
+      "Stopped: Failed",
+      "Stopped: Wants to pr.open",
+    ])
+    runner.close()
+  } finally {
+    await watch.stop()
+  }
+})
+
+// A turn after a stop is a new fact, so the next stop pushes again.
+test("a stop after a new turn pushes Failed again", async () => {
+  const fake = fakeChannel()
+  const recent = Date.now() - HOUR
+  const thread = threadOf(
+    "mac-restop",
+    "Restop",
+    [{ at: recent, event: result("success") }],
+    { state: "failed", needsYou: true },
+  )
+  Object.assign(thread.summary, { lastAt: recent, stateSince: recent })
+  const failed = () => fake.sent.filter((n) => n.body === "Failed").length
+  const watch = startThreadPush({
+    db,
+    line,
+    channel: fake.channel,
+    log: () => {},
+  })
+  try {
+    const runner = await connect("mac-restop", [thread])
+    await fake.waitFor(() => failed() === 1)
+    // The provider is back, and a turn ends well.
+    append(runner, thread, [result("success")], {
+      state: "idle",
+      needsYou: false,
+    })
+    const turn = thread.log.entries.length
+    await runner.next(
+      "ack",
+      (a) => a.thread === thread.summary.id && a.seq === turn,
+    )
+    Object.assign(thread.summary, {
+      lastAt: Date.now(),
+      stateSince: Date.now(),
+    })
+    append(runner, thread, [], { state: "failed", needsYou: true })
+    // The second stop claims a new key. Wait 2s at most, so that a test that
+    // fails stops its watch before the next test starts.
+    let keys: string[] = []
+    const until = Date.now() + 2_000
+    while (keys.length < 2 && Date.now() < until) {
+      await Bun.sleep(10)
+      const rows = await db.query(
+        "SELECT key FROM thread_push_claims WHERE thread_id = $1 ORDER BY key",
+        [thread.summary.id],
+      )
+      keys = rows.map((row) => String(row.key))
+    }
+    expect(keys).toEqual([
+      `stop:${thread.log.id}:2`,
+      `stop:${thread.log.id}:${turn}`,
+    ])
+    await fake.waitFor(() => failed() === 2)
+    expect(fake.sent.map(pushOf)).toEqual(["Restop: Failed", "Restop: Failed"])
     runner.close()
   } finally {
     await watch.stop()

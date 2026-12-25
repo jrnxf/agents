@@ -12,7 +12,9 @@
 // `runner mcp-bridge` runs the stdio bridge of the tools for threads
 // instead (`mcp-bridge/bridge.ts`), for an ACP agent that takes only stdio.
 // `runner service install|remove|status` installs the runner as a user
-// service (`service/cli.ts`, runner spec 5.18).
+// service (`service/cli.ts`, runner spec 5.18). `runner start --json` and
+// `runner stop --json` start and stop it as a plain process, for a machine
+// that the Mac app adds over SSH (`remote/start.ts`, runner spec 5.19).
 import {
   approvalEventSchema,
   deltaEventSchema,
@@ -60,6 +62,12 @@ import {
   installCodex,
   waitForCodexModels,
 } from "./providers/codex"
+import {
+  PLAIN_ENV,
+  processStart,
+  removeRunFile,
+  writeRunFile,
+} from "./remote/start"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
 
@@ -82,12 +90,28 @@ function logFolder(): string {
  * nowhere (the plist has no `StandardOutPath`), and a runner that runs by
  * hand prints there. stderr keeps only what a crash prints before the log
  * opens, so the `StandardErrorPath` file stays small.
+ *
+ * stdout is only a copy. When its reader goes away (a closed pipe gives
+ * EPIPE, a closed terminal EIO), the copy stops and the runner goes on: the
+ * log file has each line. With no listener, the error event ends the
+ * runner (exit 1) soon after the failed write. stderr gets a listener too:
+ * a closed terminal or a stopped journald closes both, and Bun writes a
+ * warning to stderr directly.
  */
 function useLog(log: RunnerLog) {
+  let copy = true
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (!copy) return
+    copy = false
+    log.line(
+      `stdout failed (${error.code ?? error.message}), so lines go to the log file only.`,
+    )
+  })
+  process.stderr.on("error", () => {})
   const write = (...parts: unknown[]) => {
     const text = parts.map((part) => describe(part)).join(" ")
     log.line(text)
-    process.stdout.write(`${text}\n`)
+    if (copy) process.stdout.write(`${text}\n`)
   }
   console.log = write
   console.error = write
@@ -231,6 +255,7 @@ async function makeDriver(
         sink,
         path,
         cwd: place.folder ?? homedir(),
+        folderless: place.folder === undefined,
         records,
         models: codexModels,
         // A new driver of the thread gets a new token (tools for threads
@@ -312,6 +337,7 @@ function stopOn(
   tools: ToolServer,
   core: Runner,
   log: RunnerLog,
+  folder: string,
 ) {
   let stopping = false
   const stop = (signal: string) => {
@@ -330,6 +356,8 @@ function stopOn(
         console.error(error)
         status = 1
       }
+      // After the store closes: `start` must not see a runner that still holds it.
+      removeRunFile(folder)
       console.log(`The runner stopped in ${Date.now() - started}ms.`)
       log.close()
       process.exit(status)
@@ -348,6 +376,9 @@ async function main() {
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
+  // Out of the env before any driver starts an agent, which would pass it on.
+  const plain = process.env[PLAIN_ENV] === "1"
+  delete process.env[PLAIN_ENV]
   // Before any driver starts an agent: each driver passes `process.env` on.
   const path = await readShellPath()
   if (path === null) {
@@ -413,8 +444,22 @@ async function main() {
     await hub.stop()
     await served.stop()
   }
-  stopOn({ path: server.path, stop }, tools, core, log)
+  stopOn({ path: server.path, stop }, tools, core, log, folder)
   console.log(`The runner serves ${server.path}.`)
+  if (plain) {
+    // Once it serves: `start` waits for this file, then reads the socket.
+    // The start time is the one of `ps`, which `stop` checks the pid with.
+    const startedAt = await processStart(process.pid)
+    if (startedAt !== null) {
+      writeRunFile(folder, {
+        pid: process.pid,
+        startedAt,
+        build,
+        binary: process.execPath,
+        socket: server.path,
+      })
+    }
+  }
   started.stable()
 }
 
@@ -427,6 +472,17 @@ if (process.argv[2] === "mcp-bridge") {
   // Only a compiled runner installs itself: from source, execPath is Bun.
   const bundled = typeof RUNNER_BUILD === "string" ? process.execPath : null
   process.exit(await runService(process.argv.slice(3), { bundled }))
+} else if (process.argv[2] === "start" || process.argv[2] === "stop") {
+  const { runRemote } = await import("./remote/start")
+  // The command of this runner with no argument, as `bridgeCommand` builds it.
+  const compiled = Bun.main.startsWith("/$bunfs/")
+  const command = compiled ? [process.execPath] : [process.execPath, Bun.main]
+  process.exit(
+    await runRemote(process.argv[2], process.argv.slice(3), {
+      command,
+      folder: dataFolder(),
+    }),
+  )
 } else {
   try {
     await main()

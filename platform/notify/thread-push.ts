@@ -22,7 +22,7 @@ import {
   turnFailed,
 } from "@jrnxf/agents/chat/protocol"
 
-import { readCopyRow, readPushEntries } from "../db/copy-reads"
+import { readCopyRow, readPushEntries, readStopSeq } from "../db/copy-reads"
 import { claimThreadPush, pruneThreadPushClaims } from "../db/push"
 import { threadUrl } from "./urls"
 
@@ -76,6 +76,11 @@ export type ThreadPushInput = {
   logId: string
   /** The `seq` of the last entry that the copy holds. */
   seq: number
+  /**
+   * The `seq` of the newest entry that is not a `thread.update`: the key of
+   * a host stop. A rename or a model change after a stop is no new fact.
+   */
+  stopSeq: number
   /** The newest card and result entries, in the order of the log. */
   entries: readonly Entry[]
   /** The clock of the hub, in ms. */
@@ -181,20 +186,24 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     if (result !== undefined && lastTurnFailedIn(summary, result)) {
       return push(result, PUSH_TEXT.failed)
     }
-    // A host stop writes no entry, and nor does a provider that is gone.
-    // The fact is the failed state after the last entry of the copy, at the
-    // time that the state took its name. A runner start marks each thread
-    // failed when its provider is gone or its restart check fails, so a
-    // stop pushes only for a thread with an entry in the last 24h.
-    const at = summary.stateSince ?? summary.lastAt
-    const { lastAt } = summary
-    return at === null ||
-      now - at > PUSH_MAX_AGE_MS ||
-      lastAt === null ||
-      now - lastAt > PUSH_MAX_AGE_MS
+    // A provider that is gone is a fact of the Mac, not of a turn: a runner
+    // start marks each recent thread failed at once. The lists show the
+    // failed state, and the phone gets no push (spec 5.11).
+    if (summary.reason !== undefined) return null
+    // A host stop writes no entry.
+    // The fact is the failed state after the newest entry that is not a
+    // `thread.update`: a rename or a model change on a stopped host writes
+    // one, and is no new fact. Its age is from the time that the state took
+    // its name, when the source sends that time. A runner start marks each
+    // thread failed when its restart check fails, so a stop pushes only for
+    // a thread with an entry in the last 24h.
+    const { stateSince, lastAt } = summary
+    return lastAt === null ||
+      now - lastAt > PUSH_MAX_AGE_MS ||
+      (stateSince !== undefined && now - stateSince > PUSH_MAX_AGE_MS)
       ? null
       : {
-          key: `stop:${input.logId}:${summary.seq}`,
+          key: `stop:${input.logId}:${input.stopSeq}`,
           title,
           body: PUSH_TEXT.failed,
         }
@@ -276,6 +285,10 @@ export function startThreadPush(options: ThreadPushOptions): ThreadPushWatch {
       summary,
       logId: row.copy.logId,
       seq: row.copy.seq,
+      stopSeq:
+        summary.state === "failed"
+          ? ((await readStopSeq(db, thread)) ?? row.copy.seq)
+          : row.copy.seq,
       entries: await readPushEntries(db, thread),
       now: now(),
       threadEnd,

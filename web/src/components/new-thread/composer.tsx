@@ -8,6 +8,10 @@ import * as React from "react"
 
 import { sizeLabel } from "@/api/attachments"
 import {
+  type FootFaces,
+  footFaces,
+  type FootKey,
+  footKey,
   openingAgent,
   repositoryMode,
   type StartAgent,
@@ -79,6 +83,33 @@ function useRestingBox(
     observer.observe(root)
     return () => observer.disconnect()
   }, [field, resting])
+}
+
+/**
+ * Where the browser keeps the faces of the foot at rest from the last
+ * visit: what each picker showed. The skeleton draws them before the agents
+ * come, so the pickers do not move when the composer replaces it.
+ */
+export const COMPOSER_FOOT = "new-thread-composer-foot"
+
+/**
+ * Remembers the faces of the foot while the composer is at rest, with the
+ * key they hold under. Only a value that differs from the one this tab last
+ * wrote or read is written.
+ */
+function useRestingFaces(
+  kept: { key: FootKey; faces: FootFaces } | null,
+  resting: boolean,
+) {
+  const written = React.useRef<string>(undefined)
+  const text = kept === null ? null : JSON.stringify(kept)
+  React.useEffect(() => {
+    if (!resting || text === null) return
+    written.current ??= JSON.stringify(recall(COMPOSER_FOOT))
+    if (written.current === text) return
+    written.current = text
+    remember(COMPOSER_FOOT, JSON.parse(text))
+  }, [resting, text])
 }
 
 /**
@@ -207,25 +238,33 @@ export function NewThreadComposer({
 
   // The agent, model and repository of the next visit are not the ones
   // picked here by hand, and an error line or a file adds rows. In pick mode
-  // the repository sets the shape, so the box waits for it, and a failed
-  // list saves nothing. The hold ends at the first failure, so a list that
-  // fails shows the short composer at once. (A query that is off stays
-  // pending, so only pick mode counts.)
+  // the repository sets the shape, so the box waits for it. A list that
+  // failed every read saves its short box: the next skeleton opens on no
+  // repository too. The hold ends at the first failure, so a list that fails
+  // shows the short composer at once. (A query that is off stays pending, so
+  // only pick mode counts.)
   const pickMode = mode.kind === "pick"
   const listLate =
     pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
-  const listShort =
-    pickMode && (repositoryPick.pending || repositoryPick.list.isError)
-  useRestingBox(
-    field,
+  const listPending = pickMode && repositoryPick.pending
+  const resting =
     picked === null &&
-      choice === null &&
-      !repoPicked &&
-      !listShort &&
-      text === "" &&
-      files.uploads.length === 0 &&
-      refusal === null &&
-      !start.isError,
+    choice === null &&
+    !repoPicked &&
+    !listPending &&
+    text === "" &&
+    files.uploads.length === 0 &&
+    refusal === null &&
+    !start.isError
+  useRestingBox(field, resting)
+  useRestingFaces(
+    agent === undefined
+      ? null
+      : {
+          key: footKey(wantedAgent, wanted),
+          faces: footFaces(agent, wanted, repository),
+        },
+    resting,
   )
   useHeldBox(field, listLate)
 
@@ -246,7 +285,8 @@ export function NewThreadComposer({
 
   if (agent === undefined) return null
 
-  function send(name: string | null) {
+  // A pick that sends at once runs before the render that sets repoPicked.
+  function send(name: string | null, handPicked = repoPicked) {
     if (agent === undefined || pending) return
     const body: StartRunRequest & { modelPickId?: string } = {
       agentId: agent.id,
@@ -269,6 +309,9 @@ export function NewThreadComposer({
       onSuccess: async ({ run }) => {
         setLeaving(true)
         rememberStart({ agent: agent.id, model, effort: auto ? null : effort })
+        // The repository picked here is now the last one of the agent, so
+        // the kept faces may name an old one.
+        if (handPicked) remember(COMPOSER_FOOT, null)
         // The thread page reads the run first. It loads here, so the page
         // opens with no skeleton and the motion plays on the real page.
         await client.prefetchQuery(runQuery(run.chain))
@@ -404,7 +447,7 @@ export function NewThreadComposer({
               if (start.isError) start.reset()
               if (asked !== null) {
                 setAsked(null)
-                send(name)
+                send(name, true)
               }
             }}
           />

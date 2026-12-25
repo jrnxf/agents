@@ -3,10 +3,18 @@
 // data goes, so nothing moves when the data comes in.
 
 import { useQueryClient } from "@tanstack/react-query"
-import { BotIcon, FolderGit2Icon } from "lucide-react"
+import { BotIcon, FolderGit2Icon, FolderXIcon } from "lucide-react"
 
 import { nowLabel } from "@/api/home-view"
-import { recentQuery, useAgents } from "@/api/queries"
+import {
+  type FootFaces,
+  footFaces,
+  footKey,
+  keptFootFaces,
+  type StartAgent,
+  textAgents,
+} from "@/api/new-thread-view"
+import { agentsQuery, recentQuery, useAgents } from "@/api/queries"
 import { lastRepository } from "@/api/repository-view"
 import { PromptInputButton } from "@/components/ai/prompt-input"
 import {
@@ -17,9 +25,11 @@ import {
 } from "@/components/known-issues"
 import {
   COMPOSER_BOX,
+  COMPOSER_FOOT,
   type ComposerBox,
 } from "@/components/new-thread/composer"
-import { Chevron, monoName } from "@/components/new-thread/pickers"
+import { Chevron, fixedLabel, monoName } from "@/components/new-thread/pickers"
+import { RunNowSkeleton } from "@/components/new-thread/run-now"
 import { sectionLabel } from "@/components/overview/parts"
 import { PageHeader, SectionLabel, SidebarButton } from "@/components/page"
 import { expectedRepository } from "@/components/repository-field"
@@ -28,6 +38,7 @@ import { TICKETS_BOX, type TicketsBox } from "@/components/ticket-graph"
 import { Skeleton } from "@/components/ui/skeleton"
 import { recall } from "@/lib/remember"
 import { readsHost } from "@/lib/shell"
+import { useWantedDefaults } from "@/lib/thread-defaults"
 import { cn } from "@/lib/utils"
 import { FindingViews, issuesBody } from "@/routes/known-issues"
 import { NewThreadHero, newThreadColumn } from "@/routes/new-thread"
@@ -147,18 +158,16 @@ function FootBar({ bar }: { bar: string }) {
 /**
  * A bar in the shape of a picker of the new thread foot: the real button,
  * with its icon, its name and its chevron in transparent text under a skeleton.
- * It has the width of the real picker and shrinks as the real one does, so
- * the foot wraps where the real foot wraps. It is inert: no focus, and no
- * screen reader reads it.
+ * It has the width of the real picker and shrinks only where the real one
+ * does (the agent and the repository), so the foot wraps where the real foot
+ * wraps. It is inert: no focus, and no screen reader reads it.
  */
 function PickBar({
-  icon,
-  name,
-  mono,
+  children,
+  shrink = true,
 }: {
-  icon: ReactNode
-  name: string
-  mono: boolean
+  children: ReactNode
+  shrink?: boolean
 }) {
   return (
     <PromptInputButton
@@ -168,14 +177,92 @@ function PickBar({
       tabIndex={-1}
       inert
       aria-hidden
-      className="relative min-w-0 shrink text-transparent"
+      className={cn("relative text-transparent", shrink && "min-w-0 shrink")}
     >
-      {icon}
-      <span className={mono ? monoName : "truncate"}>{name}</span>
+      {children}
       <Chevron />
       <Skeleton className="absolute inset-0" />
     </PromptInputButton>
   )
+}
+
+/**
+ * A bar in the shape of a fixed label of the foot ("No repository", a fixed
+ * repository, the effort with Auto), as PickBar is for a picker.
+ */
+function LabelBar({
+  children,
+  shrink = true,
+}: {
+  children: ReactNode
+  shrink?: boolean
+}) {
+  return (
+    <span
+      inert
+      aria-hidden
+      className={cn(
+        fixedLabel,
+        // The addon of the real foot sets the weight that the label takes.
+        "relative font-medium text-transparent",
+        !shrink && "shrink-0",
+      )}
+    >
+      {children}
+      <Skeleton className="absolute inset-0" />
+    </span>
+  )
+}
+
+/** The bars of the foot in the shape of its faces: the tools, then the options. */
+function faceBars(faces: FootFaces): {
+  tools: ReactNode[]
+  options: ReactNode[]
+} {
+  const { repository, effort } = faces
+  const tools = [
+    <PickBar key="agent">
+      <BotIcon />
+      <span className={monoName}>{faces.agent}</span>
+    </PickBar>,
+    repository.kind === "pick" ? (
+      <PickBar key="repository">
+        <FolderGit2Icon />
+        {repository.name === null ? (
+          <span className="truncate">Select repository</span>
+        ) : (
+          <span className={monoName}>{repository.name}</span>
+        )}
+      </PickBar>
+    ) : repository.kind === "fixed" ? (
+      <LabelBar key="repository">
+        <FolderGit2Icon />
+        <span className={monoName}>{repository.name}</span>
+      </LabelBar>
+    ) : (
+      <LabelBar key="repository" shrink={false}>
+        <FolderXIcon />
+        No repository
+      </LabelBar>
+    ),
+  ]
+  const options = [
+    <PickBar key="model" shrink={false}>
+      {faces.model}
+    </PickBar>,
+  ]
+  if (effort !== null) {
+    options.push(
+      effort.fixed ? (
+        <LabelBar key="effort">{effort.label}</LabelBar>
+      ) : (
+        <PickBar key="effort" shrink={false}>
+          {effort.label}
+        </PickBar>
+      ),
+    )
+  }
+  return { tools, options }
 }
 
 /**
@@ -194,8 +281,8 @@ function ComposerSkeleton({
   placeholder: string
   /** The bars of the tools after the plus, each with its key. */
   tools: readonly ReactNode[]
-  /** The bars of the options before Send. */
-  options: readonly string[]
+  /** The bars of the options before Send, each with its key. */
+  options: readonly ReactNode[]
 }) {
   const plus = <FootBar bar="w-7 rounded-md" />
   return (
@@ -226,9 +313,7 @@ function ComposerSkeleton({
           )}
         </div>
         <div className="ml-auto flex min-h-8 min-w-0 flex-wrap items-center justify-end-safe gap-1">
-          {options.map((bar) => (
-            <FootBar key={bar} bar={bar} />
-          ))}
+          {options}
           <FootBar bar="ml-1 w-7 rounded-full" />
         </div>
       </div>
@@ -237,44 +322,59 @@ function ComposerSkeleton({
 }
 
 /**
- * The tools of the new thread composer: the agent picker, which shrinks
- * as the real one does, and the repository label, which never shrinks.
+ * The bars of the new thread foot on a first visit, when no faces are kept:
+ * the agent picker, which shrinks as the real one does, the repository
+ * label, which never shrinks, then the model and effort pickers.
  */
-const NEW_THREAD_TOOLS = [
-  "w-29 min-w-0 shrink rounded-md",
-  "w-28 shrink-0 rounded-md",
-]
-
-/** Its options: the model and effort pickers. */
-const NEW_THREAD_OPTIONS = ["w-22 rounded-md", "w-20 rounded-md"]
+const NEW_THREAD_BARS = {
+  tools: [
+    <FootBar key="agent" bar="w-29 min-w-0 shrink rounded-md" />,
+    <FootBar key="repository" bar="w-28 shrink-0 rounded-md" />,
+  ],
+  options: [
+    <FootBar key="model" bar="w-22 rounded-md" />,
+    <FootBar key="effort" bar="w-20 rounded-md" />,
+  ],
+}
 
 /**
  * The new thread page while the agents load: the hero, the box of the
- * composer with its foot, and one row of chips. While the page waits for
- * the repository list, `agent` names the agent that the composer opens on.
- * The foot then draws its picker and the repository of its last run at
- * their real widths, from the runs that the loader read, so a long name
- * wraps the foot here as it does in the real composer.
+ * composer with its foot, and one row of chips. The foot draws the faces
+ * that the composer had at rest on the last visit, at their real widths.
+ * While the page waits for the repository list, `agent` is the agent that
+ * the composer opens on: the foot then draws its faces, with the repository
+ * of its last run from the runs that the loader read, so a long name wraps
+ * the foot here as it does in the real composer.
  */
-export function NewThreadSkeleton({ agent }: { agent?: string }) {
+export function NewThreadSkeleton({
+  agent,
+  url,
+}: {
+  agent?: StartAgent
+  /** The agent of the URL. */
+  url: string | undefined
+}) {
   const client = useQueryClient()
-  let tools: ReactNode[]
+  const wanted = useWantedDefaults()
+  let faces: FootFaces | null
   if (agent === undefined) {
-    tools = NEW_THREAD_TOOLS.map((bar) => <FootBar key={bar} bar={bar} />)
+    // The agents are not in yet on a cold load, so a kept agent that the
+    // service removed still draws.
+    const agents = client.getQueryData(agentsQuery.queryKey)?.agents
+    faces = keptFootFaces(
+      recall(COMPOSER_FOOT),
+      footKey(url, wanted),
+      agents === undefined
+        ? undefined
+        : textAgents(agents).map((entry) => entry.id),
+    )
   } else {
-    const runs = client.getQueryData(recentQuery(agent).queryKey)?.runs ?? []
+    const runs = client.getQueryData(recentQuery(agent.id).queryKey)?.runs ?? []
     // A repository that the last list did not have draws as no pick.
-    const repository = expectedRepository(agent, lastRepository(runs))
-    tools = [
-      <PickBar key="agent" icon={<BotIcon />} name={agent} mono />,
-      <PickBar
-        key="repository"
-        icon={<FolderGit2Icon />}
-        name={repository ?? "Select repository"}
-        mono={repository !== null}
-      />,
-    ]
+    const repository = expectedRepository(agent.id, lastRepository(runs))
+    faces = footFaces(agent, wanted, repository)
   }
+  const { tools, options } = faces === null ? NEW_THREAD_BARS : faceBars(faces)
   return (
     <div
       data-screen="new-thread"
@@ -294,19 +394,10 @@ export function NewThreadSkeleton({ agent }: { agent?: string }) {
             <ComposerSkeleton
               placeholder="Ask an agent to do something"
               tools={tools}
-              options={NEW_THREAD_OPTIONS}
+              options={options}
             />
           </div>
-          <div className="flex justify-center gap-2">
-            {["w-28", "w-32", "w-24"].map((width) => (
-              <div
-                key={width}
-                className={cn("h-7 overflow-hidden rounded-full", width)}
-              >
-                <Skeleton className="size-full" />
-              </div>
-            ))}
-          </div>
+          <RunNowSkeleton />
         </div>
       </div>
     </div>
@@ -489,7 +580,9 @@ export function RunSkeleton() {
           <ComposerSkeleton
             placeholder="Steer the agent."
             tools={[]}
-            options={RUN_OPTIONS}
+            options={RUN_OPTIONS.map((bar) => (
+              <FootBar key={bar} bar={bar} />
+            ))}
           />
         </div>
       </div>

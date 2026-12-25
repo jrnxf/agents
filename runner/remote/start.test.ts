@@ -1,0 +1,559 @@
+// `start --json` and `stop --json` (runner spec 5.19). The risks: a runner
+// that ends with the SSH session that started it, a second runner on one
+// store, a stop that ends a runner of a service, and a stop that signals a
+// process that a stale or planted run file names.
+import { afterEach, expect, mock, test } from "bun:test"
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { stoppedResult } from "../drivers/fake"
+import { SOCKET_FILE } from "../launchd/paths"
+import * as tools from "../system/tools"
+import {
+  processStart,
+  readRunFile,
+  RUN_FILE,
+  startRunner,
+  stopRunner,
+  writeRunFile,
+} from "./start"
+
+const MAIN = join(import.meta.dir, "..", "main.ts")
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).toReversed()) cleanup()
+})
+
+function kill(pid: number) {
+  try {
+    process.kill(pid, "SIGKILL")
+  } catch {
+    // Gone already.
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** A data folder short enough for the socket path, and the env of a runner. */
+function runnerEnv() {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  const script = join(folder, "script.json")
+  const result = { ...stoppedResult, status: "success", subtype: "success" }
+  writeFileSync(
+    script,
+    JSON.stringify({
+      start: { steps: [], result },
+      resume: { steps: [], result },
+    }),
+  )
+  const data = join(folder, "data")
+  cleanups.push(() => {
+    const run = readRunFile(data)
+    if (run !== null) kill(run.pid)
+    rmSync(folder, { recursive: true, force: true })
+  })
+  const env = {
+    ...process.env,
+    SHELL: "",
+    AGENTS_RUNNER_DATA: data,
+    AGENTS_RUNNER_LOGS: join(folder, "logs"),
+    AGENTS_RUNNER_FAKE_SCRIPT: script,
+  }
+  return { data, env }
+}
+
+async function cli(
+  action: "start" | "stop",
+  env: Record<string, string | undefined>,
+  binary = "bun",
+) {
+  const child = Bun.spawn([binary, MAIN, action, "--json"], {
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const out = await new Response(child.stdout).text()
+  return { status: await child.exited, line: JSON.parse(out) }
+}
+
+async function answers(socket: string): Promise<string | null> {
+  try {
+    const response = await fetch("http://runner/v1/info", {
+      unix: socket,
+      keepalive: false,
+    })
+    return ((await response.json()) as { id: string }).id
+  } catch {
+    return null
+  }
+}
+
+test("a started runner outlives the hangup of its session, a second start reuses it, and stop ends it", async () => {
+  const { data, env } = runnerEnv()
+  // The SSH session: a process group that `start` runs in, and that stays
+  // until the hangup, as the shell of a session does.
+  const session = Bun.spawn(
+    ["sh", "-c", `"$0" "$1" start --json; exec sleep 60`, "bun", MAIN],
+    { env, stdout: "pipe", stderr: "ignore", detached: true },
+  )
+  cleanups.push(() => kill(session.pid))
+  const reader = session.stdout.pipeThrough(new TextDecoderStream()).getReader()
+  let out = ""
+  while (!out.includes("\n")) {
+    const chunk = await reader.read()
+    if (chunk.done) break
+    out += chunk.value
+  }
+  const first = JSON.parse(out)
+  expect(first).toMatchObject({
+    ok: true,
+    status: "up",
+    managed: "plain",
+    started: true,
+    build: "source",
+  })
+  const run = readRunFile(data)
+  expect(run?.socket).toBe(first.socket)
+
+  // The end of the session: SIGHUP to its whole group.
+  process.kill(-session.pid, "SIGHUP")
+  await session.exited
+  expect(await answers(first.socket)).toBe(first.id)
+
+  const second = await cli("start", env)
+  expect(second.status).toBe(0)
+  expect(second.line).toMatchObject({
+    status: "up",
+    managed: "plain",
+    started: false,
+    id: first.id,
+  })
+
+  const stop = await cli("stop", env)
+  expect(stop).toEqual({
+    status: 0,
+    line: { ok: true, action: "stop", status: "down", stopped: true },
+  })
+  expect(existsSync(join(data, RUN_FILE))).toBe(false)
+  expect(await answers(first.socket)).toBeNull()
+  expect(run === null ? false : alive(run.pid)).toBe(false)
+}, 60_000)
+
+test("stop refuses a runner that start did not start, and start reports it", async () => {
+  const { data, env } = runnerEnv()
+  // A runner that runs by hand, as a service or a terminal runs it.
+  const runner = Bun.spawn(["bun", MAIN], {
+    env,
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  cleanups.push(() => kill(runner.pid))
+  const reader = runner.stdout.pipeThrough(new TextDecoderStream()).getReader()
+  let out = ""
+  while (!out.includes("The runner serves")) {
+    const chunk = await reader.read()
+    if (chunk.done) throw new Error("The runner exited.")
+    out += chunk.value
+  }
+  // The reader goes on: a runner whose stdout closes ends at its next log
+  // line (EPIPE), such as the gh sign-in line on a machine with no sign-in.
+  const drain = async () => {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+    }
+  }
+  void drain()
+  expect(readRunFile(data)).toBeNull()
+
+  const start = await cli("start", env)
+  expect(start.line).toMatchObject({
+    ok: true,
+    status: "up",
+    managed: "other",
+    started: false,
+  })
+  const stop = await cli("stop", env)
+  expect(stop.status).toBe(1)
+  expect(stop.line).toMatchObject({ ok: false, managed: "other" })
+  expect(await answers(join(data, SOCKET_FILE))).toBe(start.line.id)
+}, 60_000)
+
+/** The pids of the processes whose command holds `text`. */
+async function processesWith(text: string): Promise<number[]> {
+  const ps = Bun.spawn(["ps", "-A", "-o", "pid=", "-o", "command="], {
+    stdout: "pipe",
+  })
+  const out = await new Response(ps.stdout).text()
+  await ps.exited
+  return out
+    .split("\n")
+    .filter((line) => line.includes(text))
+    .map((line) => Number.parseInt(line.trim(), 10))
+}
+
+test("start with B gives plain plus stale, and only the stop of A ends the runner of A", async () => {
+  const { data, env } = runnerEnv()
+  // Binary B: another version of the runner, as a new app installs it.
+  const other = mkdtempSync(join(tmpdir(), "rb-"))
+  cleanups.push(() => rmSync(other, { recursive: true, force: true }))
+  const binaryB = join(other, "bun")
+  copyFileSync(process.execPath, binaryB)
+  chmodSync(binaryB, 0o755)
+
+  const startA = await cli("start", env)
+  expect(startA.line).toMatchObject({ ok: true, status: "up", started: true })
+  const run = readRunFile(data)
+  if (run === null) throw new Error("No run file.")
+
+  const startB = await cli("start", env, binaryB)
+  expect(startB.line).toMatchObject({
+    ok: true,
+    status: "up",
+    managed: "plain",
+    started: false,
+    stale: true,
+    binary: run.binary,
+    id: startA.line.id,
+  })
+  expect(readRunFile(data)?.pid).toBe(run.pid)
+  expect(await processesWith(binaryB)).toEqual([])
+
+  // A runner of A that does not answer: B waits, then gives up, and starts
+  // no runner of its own.
+  process.kill(run.pid, "SIGSTOP")
+  try {
+    const waited = await startRunner({
+      folder: data,
+      command: [binaryB, MAIN],
+      execPath: binaryB,
+      startWaitMs: 500,
+    })
+    expect(waited).toMatchObject({
+      ok: true,
+      status: "down",
+      reason: "timeout",
+    })
+    expect(readRunFile(data)?.pid).toBe(run.pid)
+    expect(await processesWith(binaryB)).toEqual([])
+  } finally {
+    process.kill(run.pid, "SIGCONT")
+  }
+
+  const stopB = await cli("stop", env, binaryB)
+  expect(stopB.status).toBe(1)
+  expect(stopB.line).toMatchObject({ ok: false, reason: "other-binary" })
+  expect(readRunFile(data)?.pid).toBe(run.pid)
+  expect(await answers(run.socket)).toBe(startA.line.id)
+
+  const stopA = await cli("stop", env)
+  expect(stopA.line).toMatchObject({ ok: true, stopped: true })
+  expect(alive(run.pid)).toBe(false)
+  expect(readRunFile(data)).toBeNull()
+}, 60_000)
+
+test("start does not start a second runner while a process holds the socket", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const data = join(folder, "data")
+  mkdirSync(data)
+  // A runner that starts or is busy: it takes each connection and answers
+  // none. No run file names it.
+  const holder = Bun.listen({
+    unix: join(data, SOCKET_FILE),
+    socket: {
+      open: (socket) => {
+        socket.end()
+      },
+      data: () => {},
+    },
+  })
+  cleanups.push(() => holder.stop(true))
+  const spawned = join(folder, "spawned")
+  const line = await startRunner({
+    folder: data,
+    command: ["sh", "-c", `touch '${spawned}'`],
+    execPath: process.execPath,
+    startWaitMs: 500,
+  })
+  expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
+  expect(existsSync(spawned)).toBe(false)
+  expect(readRunFile(data)).toBeNull()
+})
+
+test("a stale or planted run file gets no signal", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  // A process of the owner, which a run file names.
+  const other = Bun.spawn(["sleep", "60"], {
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  cleanups.push(() => kill(other.pid))
+  const startedAt = await processStart(other.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  const options = { folder, command: [], execPath: process.execPath }
+  const planted = {
+    pid: other.pid,
+    build: "source",
+    binary: process.execPath,
+    socket: join(folder, SOCKET_FILE),
+  }
+
+  // The pid and its start time match, but it runs another binary. The run
+  // file stays: the stop of the binary that runs needs it.
+  writeRunFile(folder, { ...planted, startedAt })
+  expect(await stopRunner(options)).toMatchObject({
+    ok: false,
+    reason: "other-binary",
+  })
+  expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+  // The system gave the pid of a runner that ended to another process.
+  writeRunFile(folder, { ...planted, startedAt: startedAt - 60_000 })
+  expect(await stopRunner(options)).toMatchObject({ ok: true, stopped: false })
+
+  expect(alive(other.pid)).toBe(true)
+  expect(existsSync(join(folder, RUN_FILE))).toBe(false)
+}, 20_000)
+
+// `ps -o lstart=` reads the wall clock, so an NTP step moves the start time
+// of a live runner. A stop that removed its run file then would turn it into
+// a runner that `start` did not start, and a remove would go on past it.
+test("a live runner binary whose start time moved keeps its run file and gets no signal", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  // A process of the runner binary, as the runner of the run file is.
+  const runner = Bun.spawn(
+    [process.execPath, "-e", "setTimeout(() => {}, 60_000)"],
+    { stdout: "ignore", stderr: "ignore" },
+  )
+  cleanups.push(() => kill(runner.pid))
+  const startedAt = await processStart(runner.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  writeRunFile(folder, {
+    pid: runner.pid,
+    startedAt: startedAt - 60_000,
+    build: "source",
+    binary: process.execPath,
+    socket: join(folder, SOCKET_FILE),
+  })
+  expect(
+    await stopRunner({ folder, command: [], execPath: process.execPath }),
+  ).toMatchObject({ ok: false, reason: "start-changed" })
+  expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+  expect(alive(runner.pid)).toBe(true)
+}, 20_000)
+
+// On macOS the binary check reads `lsof`. When it cannot (no `lsof`, a
+// failed one, or one that prints no file), stop cannot tell the runner from
+// another process, so the run file must stay. Linux reads /proc instead.
+test.skipIf(process.platform !== "darwin")(
+  "a moved start time keeps the run file when lsof is missing, fails or prints nothing",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const failed = join(folder, "lsof-fails")
+    writeFileSync(failed, "#!/bin/sh\nexit 1\n")
+    const empty = join(folder, "lsof-empty")
+    writeFileSync(empty, "#!/bin/sh\nexit 0\n")
+    chmodSync(failed, 0o755)
+    chmodSync(empty, 0o755)
+    const other = Bun.spawn(["sleep", "60"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    cleanups.push(() => kill(other.pid))
+    const startedAt = await processStart(other.pid)
+    if (startedAt === null) throw new Error("No start time.")
+    const real = { ...tools }
+    const path = join(import.meta.dir, "..", "system", "tools.ts")
+    try {
+      for (const lsof of [join(folder, "no-lsof"), failed, empty]) {
+        void mock.module(path, () => ({
+          ...real,
+          systemTool: (name: string) =>
+            name === "lsof" ? lsof : real.systemTool(name),
+        }))
+        writeRunFile(folder, {
+          pid: other.pid,
+          startedAt: startedAt - 60_000,
+          build: "source",
+          binary: process.execPath,
+          socket: join(folder, SOCKET_FILE),
+        })
+        expect(
+          await stopRunner({ folder, command: [], execPath: process.execPath }),
+        ).toMatchObject({ ok: false, reason: "start-changed" })
+        expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+      }
+    } finally {
+      void mock.module(path, () => real)
+    }
+    expect(alive(other.pid)).toBe(true)
+  },
+  20_000,
+)
+
+// A binary check that fails after the signal must not count as a stop. Else
+// the run file goes and a remove deletes the binary of a runner that runs.
+test.skipIf(process.platform !== "darwin")(
+  "a runner that ignores the signal keeps its run file when lsof fails after the signal",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const mark = join(folder, "lsof-ran")
+    const lsof = join(folder, "lsof-once")
+    writeFileSync(
+      lsof,
+      `#!/bin/sh\nif [ -e '${mark}' ]; then exit 1; fi\n: > '${mark}'\nprintf 'n%s\\n' '${process.execPath}'\n`,
+    )
+    chmodSync(lsof, 0o755)
+    const runner = Bun.spawn(
+      ["/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done"],
+      { stdout: "ignore", stderr: "ignore" },
+    )
+    cleanups.push(() => kill(runner.pid))
+    const startedAt = await processStart(runner.pid)
+    if (startedAt === null) throw new Error("No start time.")
+    writeRunFile(folder, {
+      pid: runner.pid,
+      startedAt,
+      build: "source",
+      binary: process.execPath,
+      socket: join(folder, SOCKET_FILE),
+    })
+    const real = { ...tools }
+    const path = join(import.meta.dir, "..", "system", "tools.ts")
+    void mock.module(path, () => ({
+      ...real,
+      systemTool: (name: string) =>
+        name === "lsof" ? lsof : real.systemTool(name),
+    }))
+    try {
+      const line = await stopRunner({
+        folder,
+        command: [],
+        execPath: process.execPath,
+        stopWaitMs: 500,
+      })
+      expect(existsSync(mark)).toBe(true)
+      expect(line).toMatchObject({ ok: false, action: "stop" })
+      expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+    } finally {
+      void mock.module(path, () => real)
+    }
+    expect(alive(runner.pid)).toBe(true)
+  },
+  20_000,
+)
+
+// A ps that fails after the signal must not count as a stop while the pid
+// still lives. Else the run file goes and a remove deletes the binary of a
+// runner that runs.
+test("a runner that ignores the signal keeps its run file when ps fails after the signal", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const mark = join(folder, "ps-ran")
+  const ps = join(folder, "ps-once")
+  writeFileSync(
+    ps,
+    `#!/bin/sh\nif [ -e '${mark}' ]; then exit 1; fi\n: > '${mark}'\nexec '${tools.systemTool("ps")}' "$@"\n`,
+  )
+  chmodSync(ps, 0o755)
+  const runner = Bun.spawn(
+    [
+      process.execPath,
+      "-e",
+      "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)",
+    ],
+    { stdout: "pipe", stderr: "ignore" },
+  )
+  cleanups.push(() => kill(runner.pid))
+  // The handler is on before the signal: the runner says so first.
+  const reader = runner.stdout.getReader()
+  await reader.read()
+  reader.releaseLock()
+  const startedAt = await processStart(runner.pid)
+  if (startedAt === null) throw new Error("No start time.")
+  writeRunFile(folder, {
+    pid: runner.pid,
+    startedAt,
+    build: "source",
+    binary: process.execPath,
+    socket: join(folder, SOCKET_FILE),
+  })
+  const real = { ...tools }
+  const path = join(import.meta.dir, "..", "system", "tools.ts")
+  void mock.module(path, () => ({
+    ...real,
+    systemTool: (name: string) => (name === "ps" ? ps : real.systemTool(name)),
+  }))
+  try {
+    const line = await stopRunner({
+      folder,
+      command: [],
+      execPath: process.execPath,
+      stopWaitMs: 500,
+    })
+    expect(existsSync(mark)).toBe(true)
+    expect(line).toMatchObject({ ok: false, action: "stop" })
+    expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+  } finally {
+    void mock.module(path, () => real)
+  }
+  expect(alive(runner.pid)).toBe(true)
+}, 20_000)
+
+// Signal 0 to a live pid of another user gives EPERM. That pid lives, so a
+// ps that fails must not make it gone. Root gets no EPERM, so it skips.
+test.skipIf(process.getuid?.() === 0)(
+  "a live pid of another user keeps its run file when ps fails",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    const ps = join(folder, "ps-fails")
+    writeFileSync(ps, "#!/bin/sh\nexit 1\n")
+    chmodSync(ps, 0o755)
+    writeRunFile(folder, {
+      pid: 1,
+      startedAt: Date.now(),
+      build: "source",
+      binary: process.execPath,
+      socket: join(folder, SOCKET_FILE),
+    })
+    const real = { ...tools }
+    const path = join(import.meta.dir, "..", "system", "tools.ts")
+    void mock.module(path, () => ({
+      ...real,
+      systemTool: (name: string) =>
+        name === "ps" ? ps : real.systemTool(name),
+    }))
+    try {
+      expect(
+        await stopRunner({ folder, command: [], execPath: process.execPath }),
+      ).toMatchObject({ ok: false, reason: "start-changed" })
+      expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+    } finally {
+      void mock.module(path, () => real)
+    }
+  },
+  20_000,
+)

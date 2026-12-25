@@ -131,6 +131,7 @@ function fakePairing() {
 const core: LineCore = {
   id: "runner-1",
   command: () => Promise.reject(new Error("no command in this test")),
+  refuseFirst: () => null,
   state: () => null,
   follow: () => null,
   threads: () => [],

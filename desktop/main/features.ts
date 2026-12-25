@@ -11,6 +11,7 @@ import { goFeature } from "./go"
 import { hubFeature } from "./hub"
 import { loginFeature } from "./login"
 import { menusFeature } from "./menus"
+import { remoteFeature } from "./remote"
 import { runnerFeature } from "./runner"
 import { shortcutFeature } from "./shortcut"
 import { themeFeature } from "./theme"
@@ -35,4 +36,5 @@ export const features: readonly Feature[] = [
   // After the tray: the Dock icon goes on the tile that the policy left.
   appIconFeature,
   hubFeature,
+  remoteFeature,
 ]

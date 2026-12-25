@@ -1,0 +1,519 @@
+// `tiller-runner start --json` and `stop --json` (runner spec 5.19). The Mac
+// app runs them over SSH on a machine that it adds, as a plain process with
+// no service: `start` at each connect, `stop` before a remove or an update.
+// Each prints exactly one JSON line.
+//
+// `start` detaches the runner with `detached: true`, which calls `setsid()`
+// in the child, so the runner outlives the SSH session that started it. A
+// Mac has no `setsid` program, so the detach lives here, not in a shell line.
+//
+// The runner writes the run file (`runner.json` in the data folder) once it
+// serves, only when `start` started it (`AGENTS_RUNNER_PLAIN=1`). A runner
+// that a service or a terminal started has no run file, so `start` reports
+// it as `managed: "other"`, and `stop` leaves it alone.
+//
+// `stop` sends SIGTERM only to the pid of the run file, and only while that
+// pid has the start time of the file and runs the same binary as `stop`
+// itself. A pid that the system gave to another process, or a run file that
+// names a process of the owner, gets no signal. A live runner of another
+// binary (another version) keeps its run file, so the stop of its own
+// version still finds it. A live process of the runner binary with another
+// start time (a step of the clock) keeps it too, and gets no signal.
+import { randomUUID } from "node:crypto"
+import {
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import { z } from "zod"
+
+import { parseStart, psEnv, sameStart } from "../drivers/claude/process"
+import { defaultDataFolder, SOCKET_FILE } from "../launchd/paths"
+import { readSmallFile } from "../launchd/starts"
+import { systemTool } from "../system/tools"
+import { STOP_WAIT_MS } from "./limits"
+
+/** The run file in the data folder. */
+export const RUN_FILE = "runner.json"
+
+/** Set by `start` for the runner that it starts. */
+export const PLAIN_ENV = "AGENTS_RUNNER_PLAIN"
+
+/** How long `start` waits for the socket of a new runner. */
+export const START_WAIT_MS = 15_000
+
+/** How long one read of `GET /v1/info` may take. The first one waits 3s. */
+const INFO_TIMEOUT_MS = 5_000
+
+const POLL_MS = 100
+
+const runFileSchema = z.object({
+  pid: z.number().int().positive(),
+  startedAt: z.number(),
+  build: z.string(),
+  binary: z.string(),
+  socket: z.string(),
+})
+
+export type RunFile = z.infer<typeof runFileSchema>
+
+export type StartLine =
+  | {
+      ok: true
+      action: "start"
+      status: "up"
+      managed: "plain" | "other"
+      /** Whether this call started the runner. */
+      started: boolean
+      /** A runner of the run file that runs another binary than this command. */
+      stale: boolean
+      /** The binary of the run file, or null with no run file. */
+      binary: string | null
+      socket: string
+      id: string
+      build: string | null
+    }
+  | {
+      ok: true
+      action: "start"
+      status: "down"
+      /**
+       * `start-limit`: the runner failed to start 5 times in 5m and stops
+       * the loop (runner issue 27). `exited`: it exited before it served.
+       * `timeout`: no runner answered in time. A runner that this call
+       * started is ended. A runner that runs already, or a process that
+       * holds the socket, is left, and no second runner starts.
+       */
+      reason: "start-limit" | "exited" | "timeout"
+      error: string
+    }
+  | { ok: false; action: "start"; error: string }
+
+export type StopLine =
+  | { ok: true; action: "stop"; status: "down"; stopped: boolean }
+  | { ok: false; action: "stop"; managed?: "other"; error: string }
+  | {
+      ok: false
+      action: "stop"
+      /**
+       * The process of the run file runs another binary than this command,
+       * such as another version. `binary` is the one the run file names.
+       */
+      reason: "other-binary"
+      binary: string
+      error: string
+    }
+  | {
+      ok: false
+      action: "stop"
+      /**
+       * The process of the run file runs the runner binary (or a binary that
+       * `stop` cannot read), but its start time differs from the file, such
+       * as after a step of the clock.
+       * `stop` cannot tell that it is the runner, so it sends no signal and
+       * keeps the run file.
+       */
+      reason: "start-changed"
+      error: string
+    }
+
+type Options = {
+  /** The data folder: `AGENTS_RUNNER_DATA` or the default one. */
+  folder: string
+  /** The command that runs this runner with no argument. */
+  command: string[]
+  /** The binary that runs this command, which a runner of the run file must run too. */
+  execPath: string
+  startWaitMs?: number
+  stopWaitMs?: number
+}
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The run file, or null when there is none or it has a wrong shape. */
+export function readRunFile(folder: string): RunFile | null {
+  const text = readSmallFile(join(folder, RUN_FILE), 4 * 1024)
+  if (text === null) return null
+  try {
+    const parsed = runFileSchema.safeParse(JSON.parse(text))
+    return parsed.success ? parsed.data : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Writes the run file: a new file, then a rename over the old one, so the
+ * write never goes through a link at the path.
+ */
+export function writeRunFile(folder: string, run: RunFile) {
+  const path = join(folder, RUN_FILE)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, JSON.stringify(run), { flag: "wx", mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/** Removes the run file of this process, and only that one. */
+export function removeRunFile(folder: string, pid = process.pid) {
+  if (readRunFile(folder)?.pid !== pid) return
+  rmSync(join(folder, RUN_FILE), { force: true })
+}
+
+/** The start time of a process, by `ps -o lstart=`, or null when it is gone. */
+export async function processStart(pid: number): Promise<number | null> {
+  const ps = Bun.spawn([systemTool("ps"), "-o", "lstart=", "-p", String(pid)], {
+    stdout: "pipe",
+    stderr: "ignore",
+    env: psEnv(),
+  })
+  const text = await new Response(ps.stdout).text()
+  if ((await ps.exited) !== 0) return null
+  return parseStart(text)
+}
+
+function realPath(path: string): string | null {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The real path of the binary that a process runs, or null. On Linux the
+ * kernel gives it. On macOS the first text file of `lsof` is the binary,
+ * which the process cannot change, as it can change its `argv[0]`. A
+ * missing `lsof`, a failed one or one that prints no file gives null.
+ */
+async function processBinary(pid: number): Promise<string | null> {
+  if (process.platform === "linux") {
+    try {
+      return realPath(
+        readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ""),
+      )
+    } catch {
+      return null
+    }
+  }
+  let text: string
+  try {
+    const lsof = Bun.spawn(
+      [systemTool("lsof"), "-a", "-p", String(pid), "-d", "txt", "-Fn"],
+      { stdout: "pipe", stderr: "ignore" },
+    )
+    text = await new Response(lsof.stdout).text()
+    await lsof.exited
+  } catch {
+    return null
+  }
+  const line = text.split("\n").find((part) => part.startsWith("n"))
+  return line === undefined ? null : realPath(line.slice(1))
+}
+
+/**
+ * The runner of the run file. `gone`: its pid ended, or the system gave it
+ * to a process with another start time. `ours`: it runs `execPath`.
+ * `other-binary`: it runs, with another binary, such as another version.
+ */
+export type RunState = "gone" | "ours" | "other-binary"
+
+export async function runState(
+  run: RunFile,
+  execPath: string,
+): Promise<RunState> {
+  const started = await processStart(run.pid)
+  if (started === null || !sameStart(started, run.startedAt)) return "gone"
+  const binary = await processBinary(run.pid)
+  return binary !== null && binary === realPath(execPath)
+    ? "ours"
+    : "other-binary"
+}
+
+/**
+ * Whether the pid of the run file lives and may run the runner: it runs the
+ * binary of this command or of the run file, or its binary is unknown.
+ * `ps -o lstart=` gives the start time from the wall clock, so a step of the
+ * clock (NTP) can move it past the tolerance of `sameStart` while the runner
+ * still runs. The binary check works on Linux and macOS alike. When it gives
+ * no binary (such as a failed `lsof`), the run file stays. When `ps` gives
+ * no start time, signal 0 tells whether the pid lives: only ESRCH means that
+ * it is gone. EPERM is a live process of another user.
+ */
+async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
+  if ((await processStart(run.pid)) === null) {
+    try {
+      process.kill(run.pid, 0)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+    }
+  }
+  const binary = await processBinary(run.pid)
+  return (
+    binary === null ||
+    binary === realPath(execPath) ||
+    binary === realPath(run.binary)
+  )
+}
+
+const infoSchema = z.object({ id: z.string() })
+
+/** The id of the runner that serves `socket`, or null when none answers. */
+async function readInfo(socket: string): Promise<{ id: string } | null> {
+  try {
+    const response = await fetch("http://runner/v1/info", {
+      unix: socket,
+      keepalive: false,
+      signal: AbortSignal.timeout(INFO_TIMEOUT_MS),
+    })
+    if (!response.ok) return null
+    const parsed = infoSchema.safeParse(await response.json())
+    return parsed.success ? { id: parsed.data.id } : null
+  } catch {
+    return null
+  }
+}
+
+/** True when a process accepts a connection on `socket`, answer or not. */
+async function listens(socket: string): Promise<boolean> {
+  try {
+    const connection = await Bun.connect({
+      unix: socket,
+      socket: { data() {} },
+    })
+    connection.end()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function socketOf(folder: string, run: RunFile | null): string {
+  return run?.socket ?? join(folder, SOCKET_FILE)
+}
+
+/** `run` is null for a runner with no live run file: `start` did not start it. */
+function upLine(
+  socket: string,
+  id: string,
+  run: RunFile | null,
+  started: boolean,
+  stale: boolean,
+): StartLine {
+  return {
+    ok: true,
+    action: "start",
+    status: "up",
+    managed: run === null ? "other" : "plain",
+    started,
+    stale,
+    binary: run?.binary ?? null,
+    socket,
+    id,
+    build: run?.build ?? null,
+  }
+}
+
+/** Waits for a runner of this folder that serves and has a run file. */
+async function waitUp(
+  folder: string,
+  until: number,
+  gone: () => boolean,
+): Promise<{ socket: string; id: string; run: RunFile } | null> {
+  while (performance.now() < until && !gone()) {
+    const run = readRunFile(folder)
+    if (run !== null) {
+      const info = await readInfo(run.socket)
+      if (info !== null) return { socket: run.socket, id: info.id, run }
+    }
+    await pause(POLL_MS)
+  }
+  return null
+}
+
+export async function startRunner(options: Options): Promise<StartLine> {
+  const { folder } = options
+  // One wait for the whole command, the reads of a runner that does not
+  // answer included.
+  const until = performance.now() + (options.startWaitMs ?? START_WAIT_MS)
+  const run = readRunFile(folder)
+  const socket = socketOf(folder, run)
+  const state = run === null ? "gone" : await runState(run, options.execPath)
+  const stale = state === "other-binary"
+  const info = await readInfo(socket)
+  if (info !== null)
+    return upLine(socket, info.id, state === "gone" ? null : run, false, stale)
+  if (run !== null && state !== "gone") {
+    // A runner of the run file that does not answer yet: it starts. A runner
+    // of another version too, so the store never gets a second runner.
+    const up = await waitUp(folder, until, () => false)
+    if (up !== null) return upLine(up.socket, up.id, up.run, false, stale)
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "timeout",
+      error: `The runner with pid ${run.pid} runs but does not answer on ${socket}.`,
+    }
+  }
+  // A process that holds the socket but does not answer: a runner that
+  // `start` did not start, and that starts or is busy. A second runner never
+  // starts on its store. A socket file with no process on it does not count.
+  while (await listens(socket)) {
+    if (performance.now() >= until) {
+      return {
+        ok: true,
+        action: "start",
+        status: "down",
+        reason: "timeout",
+        error: `A process listens on ${socket} but does not answer, so start does not start a second runner.`,
+      }
+    }
+    await pause(POLL_MS)
+    const later = await readInfo(socket)
+    if (later !== null) return upLine(socket, later.id, null, false, false)
+  }
+  let child: ReturnType<typeof Bun.spawn>
+  try {
+    child = Bun.spawn(options.command, {
+      // `setsid()` in the child: the end of the SSH session does not end it.
+      detached: true,
+      stdio: ["ignore", "ignore", "ignore"],
+      env: { ...process.env, [PLAIN_ENV]: "1" },
+    })
+  } catch (error) {
+    return { ok: false, action: "start", error: message(error) }
+  }
+  child.unref()
+  let exit: number | null = null
+  void child.exited.then((code) => {
+    exit = code
+  })
+  const up = await waitUp(folder, until, () => exit !== null)
+  if (up !== null) return upLine(up.socket, up.id, up.run, true, false)
+  if (exit === 0) {
+    // The runner exits 0 before it serves only when it stops the loop.
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "start-limit",
+      error:
+        "The runner failed to start 5 times in 5m, so it stops the loop. Its log says why.",
+    }
+  }
+  if (exit !== null) {
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "exited",
+      error: `The runner exited with status ${exit} before it served. Its log says why.`,
+    }
+  }
+  child.kill("SIGTERM")
+  return {
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "timeout",
+    error: `The runner did not serve ${socket} in ${Math.round((options.startWaitMs ?? START_WAIT_MS) / 1000)}s, so it was stopped.`,
+  }
+}
+
+export async function stopRunner(options: Options): Promise<StopLine> {
+  const { folder } = options
+  const run = readRunFile(folder)
+  const state = run === null ? "gone" : await runState(run, options.execPath)
+  if (run !== null && state === "other-binary") {
+    // The run file stays: the stop of the version that runs needs it.
+    return {
+      ok: false,
+      action: "stop",
+      reason: "other-binary",
+      binary: run.binary,
+      error: `The process with pid ${run.pid} runs another binary than this command, so this command does not stop it. The run file names ${run.binary}.`,
+    }
+  }
+  if (run !== null && state === "gone") {
+    if (await mayRunRunner(run, options.execPath)) {
+      // Likely the runner, after a step of the clock. A removed run file
+      // would make it a runner that `start` did not start.
+      return {
+        ok: false,
+        action: "stop",
+        reason: "start-changed",
+        error: `The process with pid ${run.pid} runs the runner binary, or a binary that this command cannot read, but its start time differs from the run file, so this command does not stop it. The run file stays.`,
+      }
+    }
+    rmSync(join(folder, RUN_FILE), { force: true })
+  }
+  if (run === null || state === "gone") {
+    if ((await readInfo(socketOf(folder, run))) !== null) {
+      return {
+        ok: false,
+        action: "stop",
+        managed: "other",
+        error:
+          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `tiller-runner service remove`.",
+      }
+    }
+    return { ok: true, action: "stop", status: "down", stopped: false }
+  }
+  try {
+    process.kill(run.pid, "SIGTERM")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+      return { ok: false, action: "stop", error: message(error) }
+    }
+  }
+  // After the signal, a binary check that gives no binary (a failed `lsof`)
+  // or a step of the clock must not count as a stop: the run file stays, so
+  // a remove does not delete the binary of a runner that still runs.
+  const until = performance.now() + (options.stopWaitMs ?? STOP_WAIT_MS)
+  while (performance.now() < until) {
+    if (!(await mayRunRunner(run, options.execPath))) break
+    await pause(POLL_MS)
+  }
+  if (await mayRunRunner(run, options.execPath)) {
+    return {
+      ok: false,
+      action: "stop",
+      error: `The runner with pid ${run.pid} did not stop in ${Math.round((options.stopWaitMs ?? STOP_WAIT_MS) / 1000)}s.`,
+    }
+  }
+  rmSync(join(folder, RUN_FILE), { force: true })
+  return { ok: true, action: "stop", status: "down", stopped: true }
+}
+
+/**
+ * `start` or `stop` with `--json`, from `runner/main.ts`. It gives the exit
+ * status: 0 when the line has `ok: true`.
+ */
+export async function runRemote(
+  action: "start" | "stop",
+  args: readonly string[],
+  options: { command: string[]; folder?: string },
+): Promise<number> {
+  const line =
+    args.length !== 1 || args[0] !== "--json"
+      ? { ok: false, action, error: `Usage: tiller-runner ${action} --json` }
+      : await (action === "start" ? startRunner : stopRunner)({
+          folder: options.folder ?? defaultDataFolder(),
+          command: options.command,
+          execPath: process.execPath,
+        })
+  process.stdout.write(`${JSON.stringify(line)}\n`)
+  return line.ok ? 0 : 1
+}

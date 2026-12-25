@@ -1448,7 +1448,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         .initializationResult()
         .then((result) => commandList.rows(result.commands))
         .catch((error: unknown) => {
-          if (commandsFailed) return
+          if (q.abort.signal.aborted || commandsFailed) return
           commandsFailed = true
           console.error("The slash menu could not read the commands.", error)
         })
@@ -1471,7 +1471,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           // change of the owner compares with the true mode. Two cases keep
           // no mode, as the setting does, so the next message of the owner
           // joins the process, and its tasks live on. Options with no mode
-          // take only plan: Claude Code that its settings start in
+          // take only plan: Claude Code whose settings start it in
           // plan reports the mode that it leaves plan for (measured on
           // claude 2.1.332). A process that started with no mode and leaves
           // the plan mode that it took goes back to no mode, unless the

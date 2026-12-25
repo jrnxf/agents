@@ -52,12 +52,19 @@ export class FolderTooWide extends Error {
  * path), no mark covers it, the agent of another thread can write the git
  * folder of its repository (with the real folder of that thread as
  * `writer`, and the config key that names the path it can write as `key`,
- * or null), or it is not a folder on the Mac.
+ * or null, and the old remote file that names it as `file`), or it is not a
+ * folder on the Mac.
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
   | { kind: "untrusted" }
-  | { kind: "exposed"; folder: string; writer: string; key: string | null }
+  | {
+      kind: "exposed"
+      folder: string
+      writer: string
+      key: string | null
+      file?: string
+    }
   | { kind: "missing" }
 
 /** The `owner/name` of the `origin` remote of a folder, or null. */
@@ -179,13 +186,21 @@ export function makeRepositories(
       const others = threadFolders(store).filter((folder) => folder !== real)
       const folders = [real, ...others]
       const writer = (path: string) => writerOf(folders, path)
-      let exposed: { writer: string; key: string | null } | null = null
+      let exposed: {
+        writer: string
+        key: string | null
+        file?: string
+      } | null = null
       for (const row of store.repositories()) {
         if (row.trustedAt === null) continue
         const owned = ownPath(real, row.folder, writer)
         if (owned.own) return { kind: "trusted", folder: real }
         if (exposed === null && owned.writer !== null) {
-          exposed = { writer: owned.writer, key: owned.key }
+          exposed = {
+            writer: owned.writer,
+            key: owned.key,
+            ...(owned.file === undefined ? {} : { file: owned.file }),
+          }
         }
       }
       return exposed === null
