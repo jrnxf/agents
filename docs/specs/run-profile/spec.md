@@ -326,10 +326,10 @@ Reason for A: run 17 ran the check by hand, five checks at once, and died from a
 | Option | What it means for the owner | Cost |
 |---|---|---|
 | **Decided (owner, 2026-12-10).** A: the last approved profile, with a line that a newer one waits | Runs go on with the limits that the owner approved | The image may lack a package that the newer profile adds |
-| B: the platform defaults until the approval | A clear rule: only the newest content counts | A repository that needs 4 GiB drops to 2 GiB and gets the memory kill of run 17 |
+| B: the platform defaults until the approval | A clear rule: only the newest content counts | A repository that asks for 8192 MB drops to the 4096 MB default, and loses its image and its check |
 | C: the run waits in the queue until the approval | No run with an old profile | A merge of a profile change stops all runs of the repository until the owner acts |
 
-Reason for A: the approved profile is content that the owner read, so it stays safe. B brings back the failure that this spec removes. No data on how long an approval waits.
+Reason for A: the approved profile is content that the owner read, so it stays safe. B can bring back a memory kill like the one of run 17 for a repository that asks for more than 4096 MB. No data on how long an approval waits.
 
 ## 7. Success criteria
 
