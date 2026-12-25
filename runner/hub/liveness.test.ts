@@ -3,7 +3,7 @@ import { PROTOCOL_VERSION, type RunnerHub } from "@jrnxf/agents/chat/protocol"
 // of `line.ts` with a fake socket, a fake hub pairing and a core with no
 // thread. A fake sleep moves the wall clock and fires no timer, as macOS
 // does while the Mac sleeps.
-import { expect, mock, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 
 import {
@@ -131,6 +131,7 @@ function fakePairing() {
 const core: LineCore = {
   id: "runner-1",
   command: () => Promise.reject(new Error("no command in this test")),
+  refuseFirst: () => null,
   state: () => null,
   follow: () => null,
   threads: () => [],
@@ -532,15 +533,11 @@ test("the runner sends a machine frame at once and each 60s", async () => {
   // Each frame waits for the free disk. A real read can outlast any number
   // of turns on a busy machine, so the read answers at once here, and each
   // frame lands within the settle of the clock.
-  const real = { ...fs }
   let reads = 0
-  mock.module("node:fs/promises", () => ({
-    ...real,
-    statfs: async () => {
-      reads++
-      return { bavail: 1_000, bsize: 4_096 }
-    },
-  }))
+  const statfs = spyOn(fs, "statfs").mockImplementation((async () => {
+    reads++
+    return { bavail: 1_000, bsize: 4_096 }
+  }) as unknown as typeof fs.statfs)
   try {
     const { line, clock, sockets } = startLine()
     await settle()
@@ -563,7 +560,7 @@ test("the runner sends a machine frame at once and each 60s", async () => {
     expect(machines()).toBe(2)
     await line.stop()
   } finally {
-    mock.module("node:fs/promises", () => real)
+    statfs.mockRestore()
   }
 })
 

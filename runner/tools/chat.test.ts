@@ -6,7 +6,7 @@ import {
 // chat.show on a real runner core and a real tool server, with the fake
 // driver (runner spec 5.10, issue 11). Each test speaks HTTP to the `chat`
 // path as Claude Code does, with the id of the call in `_meta`.
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import * as childProcess from "node:child_process"
 import {
   appendFileSync,
@@ -373,7 +373,8 @@ test("the agent swaps a folder for a link during show, and the owner's private k
   writeFileSync(join(dir, "id_ed25519"), "a file of the thread")
   const thread = await threadIn(s, place)
 
-  const real = { ...fsPromises }
+  // The real function, before the spy takes its place.
+  const realpath = fsPromises.realpath
   const swap = (link: boolean) => {
     if (link) {
       renameSync(dir, `${dir}.real`)
@@ -384,25 +385,24 @@ test("the agent swaps a folder for a link during show, and the owner's private k
     }
   }
   swap(true)
-  mock.module("node:fs/promises", () => ({
-    ...real,
-    async realpath(path: string) {
-      if (!path.includes(`${sep}out${sep}`)) return real.realpath(path)
-      swap(false)
-      try {
-        return await real.realpath(path)
-      } finally {
-        swap(true)
-      }
-    },
-  }))
+  const spy = spyOn(fsPromises, "realpath").mockImplementation((async (
+    path: string,
+  ) => {
+    if (!path.includes(`${sep}out${sep}`)) return realpath(path)
+    swap(false)
+    try {
+      return await realpath(path)
+    } finally {
+      swap(true)
+    }
+  }) as typeof fsPromises.realpath)
   try {
     expect(await show(s, thread, { path: "out/id_ed25519" })).toEqual({
       error: OUTSIDE,
       value: null,
     })
   } finally {
-    mock.module("node:fs/promises", () => real)
+    spy.mockRestore()
   }
   expect(shown(s, thread)).toEqual([])
   expect(await s.runner.attachments.open(hashOf(secret))).toBeNull()

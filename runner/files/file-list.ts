@@ -314,8 +314,9 @@ function inside(root: string, path: string): boolean {
 /**
  * The rows that the list keeps, with a row for each folder above a kept
  * path. A link is kept only when its real path is inside the folder, with
- * no `.git` part, and is a file or a folder: its row has the kind of its
- * target. A path whose folder is not at its own real path is dropped.
+ * no `.git` part in any case, and is a file or a folder: its row has the
+ * kind of its target. A path whose folder is not at its own real path is
+ * dropped.
  */
 async function keep(
   folder: string,
@@ -351,7 +352,10 @@ async function keep(
     if (!info.isSymbolicLink()) return null
     const real = await realpath(full).catch(() => null)
     if (real === null || !inside(folder, real)) return null
-    if (relative(folder, real).split(sep).includes(".git")) return null
+    // In any case, as `plainPath`: on the Mac, git takes a `.GIT` folder as
+    // `.git`, and the real path keeps the case on disk.
+    const parts = relative(folder, real).split(sep)
+    if (parts.some((part) => part.toLowerCase() === ".git")) return null
     const target = await stat(real).catch(() => null)
     if (target?.isFile() === true) return { path, kind: "file" }
     if (target?.isDirectory() === true) return { path, kind: "folder" }

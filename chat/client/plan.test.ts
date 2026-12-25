@@ -130,6 +130,7 @@ function turn(
     notes: [],
     answer: null,
     lines: [],
+    lineEnds: false,
     pullRequests: [],
     answers: [],
     cut: null,

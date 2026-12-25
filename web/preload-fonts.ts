@@ -25,9 +25,29 @@ export function preloadFonts(): Plugin {
     transformIndexHtml: {
       order: "post",
       handler(_html, ctx): HtmlTagDescriptor[] {
-        const files = Object.values(ctx.bundle ?? {})
-          .filter((chunk) => chunk.type === "asset")
-          .map((asset) => asset.fileName)
+        const assets = Object.values(ctx.bundle ?? {}).filter(
+          (chunk) => chunk.type === "asset",
+        )
+        const files = assets.map((asset) => asset.fileName)
+        // fontaine (vite.config.ts) leaves out a fallback face, and says
+        // nothing, when it cannot read the metrics of a font file. Text
+        // then moves again when the font comes.
+        const css = assets
+          .filter((asset) => asset.fileName.endsWith(".css"))
+          .map((asset) =>
+            typeof asset.source === "string"
+              ? asset.source
+              : new TextDecoder().decode(asset.source),
+          )
+          .join("\n")
+        for (const family of ["Geist Variable", "Geist Mono Variable"]) {
+          const face = new RegExp(
+            `@font-face\\s*\\{[^}]*font-family:\\s*"?${family} Fallback"?\\s*[;}]`,
+          )
+          if (!face.test(css)) {
+            throw new Error(`The built CSS has no fallback face for ${family}.`)
+          }
+        }
         return FIRST_PAINT.map((pattern) => {
           const file = files.find((name) => pattern.test(basename(name)))
           // A renamed font file would leave the page with no preload, and

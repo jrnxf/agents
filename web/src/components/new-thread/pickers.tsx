@@ -220,7 +220,9 @@ export function RepositoryPicker({
               data-need={
                 picked === null && pick.expected === null ? "" : undefined
               }
-              data-chosen={picked === null ? undefined : ""}
+              data-chosen={
+                picked === null && pick.expected === null ? undefined : ""
+              }
             />
           )
         }

@@ -191,6 +191,8 @@ export const electron = {
   /** The listener of `webRequest.onBeforeRequest`. */
   beforeRequest: null as Listener | null,
   nativeTheme,
+  /** The values of `systemPreferences.setUserDefault`. */
+  userDefaults: new Map<string, unknown>(),
   /** The menu of `Menu.setApplicationMenu`. */
   appMenu: null as FakeMenu | null,
   /** The folder of the app: desktop/ holds the template image of the tray. */
@@ -216,6 +218,7 @@ export const electron = {
     dock.menu = null
     dock.icon = null
     electron.appMenu = null
+    electron.userDefaults.clear()
     electron.handlers.clear()
     electron.dialogAnswer = { canceled: true, filePaths: [] }
     electron.opened.length = 0
@@ -277,6 +280,12 @@ const fake = {
     },
   },
   nativeTheme,
+  systemPreferences: {
+    setUserDefault(key: string, _type: string, value: unknown) {
+      electron.userDefaults.set(key, value)
+    },
+    postNotification: () => undefined,
+  },
   ipcMain: {
     handle(channel: string, handler: Listener) {
       if (electron.handlers.has(channel)) {

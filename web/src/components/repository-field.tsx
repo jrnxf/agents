@@ -48,9 +48,9 @@ import type { ApiNetworkLevel, ApiRepository } from "@platform/http/api-types"
 
 /**
  * Where the browser keeps, for each agent, the repository that its form
- * opened on the last time the list loaded: `from` is the repository of the
+ * opened on the last time the list answered: `from` is the repository of the
  * newest run, and `name` what the list found for it (null when the list did
- * not have it).
+ * not have it, or when every read of the list failed).
  */
 const OPENED_REPOSITORIES = "opened-repositories"
 type OpenedRepository = { from: string; name: string | null }
@@ -99,18 +99,18 @@ export function useRepositoryPick(
   const found = findRepository(repositories, wanted)?.name ?? null
   const value =
     picked !== null && picked.agentId === agentId ? picked.name : found
-  // The skeleton of the next visit opens on what this list found. Only a
-  // list that loaded counts: a failed one says nothing about the name.
-  const loaded = list.isSuccess && preferred === undefined
+  // The skeleton of the next visit opens on what this form opened on: the
+  // name that the list found, or none when every read of the list failed.
+  const settled = (list.isSuccess || list.isError) && preferred === undefined
   React.useEffect(() => {
-    if (!loaded || agentId === undefined || wanted === null) return
+    if (!settled || agentId === undefined || wanted === null) return
     const opened =
       recall<Record<string, OpenedRepository>>(OPENED_REPOSITORIES) ?? {}
     remember(OPENED_REPOSITORIES, {
       ...opened,
       [agentId]: { from: wanted, name: found },
     })
-  }, [loaded, agentId, wanted, found])
+  }, [settled, agentId, wanted, found])
   return {
     list,
     /**
