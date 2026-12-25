@@ -19,6 +19,8 @@ import { ownerTool, trustedFile, trustedPath } from "../system/tools"
  * the reader finds in each other command (`addCommand`), and each path of
  * an `ext::` address. `asks` gives each shell setting: a command that is
  * not one of the known tool shapes, with its key, its file and its text.
+ * `tools` gives the setting of each program of a known tool by its path
+ * (`commandPaths`), so that the trust rule can check where it is.
  * `unsafe` is true when the config holds an `includeIf`, whose file git may
  * take later, when an include path or `core.hooksPath` starts with
  * `~name`, `%(` or `:(`, which git expands or strips to a path that the
@@ -44,6 +46,7 @@ export type ConfigPaths = {
   hooks: string[]
   programs: string[]
   asks: CommandSetting[]
+  tools: Map<string, CommandSetting[]>
   unsafe: boolean
   commands: boolean
   keys: Map<string, Setting[]>
@@ -494,6 +497,7 @@ export function configPaths(
   const hooks = new Set<string>()
   const programs = new Set<string>()
   const asks: CommandSetting[] = []
+  const tools = new Map<string, CommandSetting[]>()
   const keys = new Map<string, Setting[]>()
   const remotes = new Set<string>()
   // Each address with the key that names it and the config file that sets
@@ -616,6 +620,11 @@ export function configPaths(
         if (!ALIAS_KEY.test(key) || value.trimStart().startsWith("!")) {
           addCommand(value, home, mine)
         }
+      } else {
+        for (const path of mine) {
+          const settings = tools.get(path) ?? []
+          tools.set(path, [...settings, { key: named, file, value }])
+        }
       }
       for (const path of mine) programs.add(path)
       keyOf(mine, named, file)
@@ -652,6 +661,7 @@ export function configPaths(
     hooks: [...hooks],
     programs: [...programs],
     asks,
+    tools,
     unsafe,
     commands,
     keys,

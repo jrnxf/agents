@@ -893,7 +893,9 @@ function legacyRemotes(
  * (each path that git can take there, `repositoryWays`) or an old remote
  * file of the common git folder `common` (`legacyRemotes`). A link to no
  * path on the way to such a repository, outside the work tree, fails closed.
- * A relative program word counts from each folder in `from`.
+ * A relative program word counts from each folder in `from`. A program of
+ * a known tool in the work tree or a git folder of the repository is a
+ * shell setting.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
  * submodule update` makes, which can be any path of the work tree, so a
@@ -918,12 +920,20 @@ function ownConfig(
   if (legacy === null) return false
   const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return false
-  for (const ask of named.asks) {
+  const ask = (one: Setting & { value: string }) => {
     const has = check.asks.some(
       (it) =>
-        it.key === ask.key && it.file === ask.file && it.value === ask.value,
+        it.key === one.key && it.file === one.file && it.value === one.value,
     )
-    if (!has) check.asks.push(ask)
+    if (!has) check.asks.push(one)
+  }
+  for (const one of named.asks) ask(one)
+  const folders = [base, gitDir, common].map(spelled)
+  for (const [program, settings] of named.tools) {
+    const ways = follow(program).ways
+    if (ways.some((way) => folders.some((folder) => covers(folder, way)))) {
+      for (const one of settings) ask(one)
+    }
   }
   if (
     unused &&

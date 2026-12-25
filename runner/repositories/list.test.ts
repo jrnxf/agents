@@ -1139,6 +1139,39 @@ describe("the trust mark", () => {
     expect(kind(folder)).toBe("commands")
   })
 
+  // Bug: the rule took the program of a known tool in the repository itself.
+  // A test cannot make a folder of the owner outside the home and temp
+  // folders, so the check of that folder is mocked to pass.
+  test("a known tool program inside the repository is a shell setting", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(spawnSync("git", ["-C", cwd, ...args]).status).toBe(0)
+    const repo = tempFolder("runner-trust-tool-")
+    const sub = join(repo, "sub")
+    mkdirSync(sub)
+    await trust(h, sub)
+    git(repo, "init", "-q")
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+    }))
+    try {
+      for (const program of [
+        join(repo, ".git", "git-crypt"),
+        join(repo, "tools", "git-crypt"),
+      ]) {
+        mkdirSync(dirname(program), { recursive: true })
+        writeFileSync(program, "", { mode: 0o755 })
+        git(repo, "config", "filter.git-crypt.clean", `"${program}" clean`)
+        const kind = h.core.repositories.trusted(sub).kind
+        expect({ program, kind }).toEqual({ program, kind: "commands" })
+      }
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
   // Bug guard: a FIFO at an include path blocks `git config`, so the check
   // must give up after its time limit and refuse.
   test("a FIFO at an include path is not trusted", async () => {
