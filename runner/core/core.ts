@@ -1053,10 +1053,17 @@ export function startRunner(options: RunnerOptions): Runner {
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)
-      if (host === undefined || host.closed) return null
-      const state = host.state()
+      if (host === undefined) return null
       const kept = held.get(thread)
-      return kept === undefined ? state : { ...state, state: kept.state }
+      if (kept === undefined) return host.closed ? null : host.state()
+      // The thread opens again, so no host can stop its turn until the
+      // restart rule settles: Stop waits for it.
+      const state = host.state()
+      return {
+        ...state,
+        state: kept.state,
+        can: { ...state.can, cancel: false },
+      }
     },
     follow(thread, cursor, tail) {
       const host = hosts.get(thread)
