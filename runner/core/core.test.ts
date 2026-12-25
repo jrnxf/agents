@@ -3789,6 +3789,93 @@ describe("the summary facts", () => {
     expect(row(h)?.stateSince).toBe(since)
   })
 
+  // Bug: a host that a failed restart check stopped stored no mark, so each
+  // runner start gave a new stateSince, and the hub pushed "Failed" again.
+  test("a failed restart check keeps stateSince across two runner starts", async () => {
+    const fake = fakeProcesses()
+    const h = harness({ processes: fake.table })
+    h.script = (request) => {
+      const turn = holdTurn(request)
+      return { ...turn, steps: [{ kind: "process", pid: 4242 }, ...turn.steps] }
+    }
+    fake.alive.set(4242, 1_000)
+    await cutTurn(h)
+    // The group of the cut turn cannot be ended.
+    h.processes = {
+      ...fake.table,
+      async end(kept) {
+        throw new Error(`The group ${kept.group} still runs.`)
+      },
+    }
+    let runner = await h.start()
+    await runner.ready
+    await waitFor(() => row(h)?.state === "failed", "the state failed")
+    const since = row(h)?.stateSince ?? 0
+    expect(since).toBeGreaterThan(0)
+
+    await tick()
+    runner = await h.start()
+    await runner.ready
+    await waitFor(() => row(h)?.state === "failed", "the state failed")
+    expect(row(h)?.stateSince).toBe(since)
+  })
+
+  // Bug: a commit that failed inside the restart check stopped the host
+  // through fail(), which stored no mark, so each runner start gave a new
+  // stateSince, and the hub pushed "Failed" again.
+  test("a failed commit in the restart check keeps stateSince across two starts", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "runner-host-"))
+    folders.push(folder)
+    const store = openStore({ folder })
+    const thread = crypto.randomUUID()
+    const host = (from: Store) =>
+      makeThreadHost({
+        store: from,
+        repositories: makeRepositories(store),
+        thread,
+        processes: fakeProcesses().table,
+        makeDriver: ({ sink }) => makeFakeDriver({ sink, script: holdTurn }),
+      })
+    // Each commit of the restart check throws, as on a disk error.
+    const failing: Store = {
+      ...store,
+      lane(id) {
+        const lane = store.lane(id)
+        return new Proxy(lane, {
+          get(target, key, receiver) {
+            if (key !== "commit") return Reflect.get(target, key, receiver)
+            return () => {
+              throw new Error("disk I/O error")
+            }
+          },
+        })
+      },
+    }
+    const check = async () => {
+      const one = host(failing)
+      try {
+        await expect(one.recover({ resumeCutTurn: false })).rejects.toThrow(
+          "disk I/O error",
+        )
+        expect(one.closed).toBe(true)
+        return one.facts().stateSince
+      } finally {
+        await one.close()
+      }
+    }
+    try {
+      const first = host(store)
+      await first.create(create({ thread }, "a"))
+      await first.close()
+
+      const since = await check()
+      await tick()
+      expect(await check()).toBe(since)
+    } finally {
+      store.close()
+    }
+  })
+
   // Bug: a thread of an older runner had none of the facts of its log, so
   // its row could not show a failed turn or a limit with no stream.
   test("a thread from before the migration has no facts", async () => {

@@ -338,6 +338,12 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   // A nested command keeps a later path.
   const later = "sh -c 'true #\\'\"\n\"'/srv/w/x'"
   expect(programs("core.editor", later).programs).toContain("/srv/w/x")
+  // A nested word that is not a script keeps its paths.
+  const piped = "!echo '#x /srv/w/x' | xargs -n1 sh"
+  expect(programs("alias.x", piped).programs).toContain("/srv/w/x")
+  // Each word of a nested command starts fresh.
+  const fresh = "sh -c 'true \"\" #\\'\"\n\"'/srv/w/x'"
+  expect(programs("core.editor", fresh).programs).toContain("/srv/w/x")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.programs).toContain("./bin/x")
 })

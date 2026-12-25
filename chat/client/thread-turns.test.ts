@@ -903,6 +903,49 @@ describe("threadTurns", () => {
     ])
   })
 
+  // Bug: at 16:44 the turn still said "It resets at 16:00.", and the Retry
+  // of its cut line stayed under that false line.
+  test("the limit line goes at the reset time, and the cut line ends the turn", () => {
+    const resetsAt = Date.UTC(2026, 11, 20, 16, 0) / 1000
+    const log = play([
+      { turn: "a", at: 0, body: message("Go on") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+      {
+        turn: "a",
+        at: 2 * s,
+        body: {
+          ...result("error"),
+          subtype: "runner_restart_no_session",
+          terminalReason: "runner_restart",
+        },
+      },
+    ])
+    const at = (now: number) => {
+      const turns = threadTurns({ log, now, clock })
+      const [turn] = turns
+      const pill = threadStatus(log, turns).kind
+      return [turn?.lines, turn?.cut?.action, turn?.lineEnds, pill]
+    }
+    expect(at(resetsAt * 1000 - 1)).toEqual([
+      [{ kind: "limit", text: "You hit the 5h limit. It resets at 16:00." }],
+      "retry",
+      true,
+      "done",
+    ])
+    expect(at(resetsAt * 1000)).toEqual([[], "retry", false, "failed"])
+  })
+
   // Issue 07: the table of spec 5.9. The name is the one of the issue. A
   // turn that waits shows no button (question 7.2): its action is the
   // focus of the composer. Only "Retry" is a button.

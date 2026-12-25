@@ -153,7 +153,7 @@ The object has one field for each view:
 - `uncommitted`: each change of the work tree against `HEAD`, with the untracked files that git does not ignore.
 - `branch`: each change since the branch left its base: the work tree against the merge-base of `HEAD` and the base branch. The base is the first of these that exists and is not the current branch: the branch that `origin/HEAD` names, `origin/main`, `origin/master`, `main`, `master`. The remote comes first, so a stale local `main` never wins. With no base, the field is left out.
 
-Each list holds `files` and `more`. A list keeps at most 200 files, in path order. `more` counts the rest. A path is one row in a list. A file has:
+Each list holds `files` and `more`. A list keeps at most 200 files, in path order. `more` counts the rest. Each name is one row, by its bytes. Two names never share a row. A file has:
 
 | Field | Meaning |
 |---|---|
@@ -164,6 +164,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `binary` | `true` for a binary file: git counts no lines in it |
 | `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
+| `unreadable` | `true` for a name that is not valid UTF-8, starts with `"` or holds a control byte (below 0x20, or 0x7f). `path` is then the name as git quotes it with `core.quotePath=true` (`"n\376"`) |
 
 A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: git compares the work tree file with the old blob of each view. Appending one line counts as one addition and no removals. Identical contents count as zero additions and zero removals.
 
@@ -439,7 +440,7 @@ Each source serves the same paths. An app has one client code and a base URL for
 
   | Code | Reason | When | The runner then |
   |---|---|---|---|
-  | 4400 | `frame_invalid` | A frame of a known type fails its schema, or a frame comes before `welcome` | Connects again with the backoff |
+  | 4400 | `frame_invalid` | A frame of a known type fails its schema, or a frame comes before `welcome`. The runner also closes with it on a frame of the hub other than `ping` or `pong` before `welcome` | Connects again with the backoff |
   | 4401 | `signin_required` | The credential was removed while the line was open | Stops |
   | 4403 | `runner_mismatch` | The credential belongs to another runner (sign-in spec) | Stops |
   | 4409 | `replaced` | A newer line of the same runner opened | Does not connect again from this line |
@@ -614,7 +615,7 @@ The owner picked the rule of the screens, on the summary alone (section 6, the p
 - `needsYou` is true when `needsYouOf(summary)` is true. `needsYouOf` is one pure function in `chat/protocol`: `ownerOf` of the thread screens spec (its section 5.8) on the summary alone gives `you`. That is:
   - the state is `waiting`,
   - or a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
-  - or a limit stopped the last turn: `limit` is not null, and no turn runs,
+  - or a limit stopped the last turn and still holds: `limit` is not null, its `resetsAt` is null or after the time now, and no turn runs. The caller passes the time now with the seen mark, and counts again at `resetsAt`, as the app does (thread screens spec section 5.8),
   - or the last turn failed (`turnFailed`), and `seq` is past `seenSeq`,
   - or an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8).
 - `needsYouOf(summary, seen)` takes the seen mark as an input. The source passes its own `seenSeq`. The app passes the larger of `seenSeq` and its local mark, as `ownerOf` does. With the `seen` frame of section 5.16, the runner and the hub hold the same mark once the line is open.

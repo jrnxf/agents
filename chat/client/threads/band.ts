@@ -5,6 +5,7 @@
 // output of `ownerOf` as it is: the band copies no table of it.
 import { latestLineOf } from "../latest-line"
 import {
+  lastTurnFailed,
   ownerOf,
   pullRequestStatus,
   type OwnerLabel,
@@ -61,6 +62,18 @@ const WORDS: Record<SessionState, BandLabel["word"]> = {
   ended: "Ended",
 }
 
+/**
+ * The state that the thin row and part 1 show. An `idle` thread whose last
+ * turn reads as failed (a limit that reset, thread screens spec 5.8) shows
+ * as `failed`, as its owner label does.
+ */
+export function shownState(summary: ThreadRow, now: number): SessionState {
+  return summary.state === "idle" &&
+    lastTurnFailed(ownerInputOf(summary, { seenSeq: 0, now }))
+    ? "failed"
+    : summary.state
+}
+
 function joined(...parts: (string | null)[]): string {
   return parts.filter((part) => part !== null && part !== "").join(" ")
 }
@@ -71,7 +84,7 @@ export function thinStatusOf(
   openCard: OpenCard | null,
   now: number,
 ): ThinStatus | null {
-  const { state } = summary
+  const state = shownState(summary, now)
   const since = ageSince(summary.stateSince ?? summary.lastAt, now)
   switch (state) {
     case "running":
@@ -107,9 +120,10 @@ export function thinStatusOf(
 
 /** The label of part 1 with its age: the time the state began, else the last entry. */
 export function bandLabelOf(summary: ThreadRow, now: number): BandLabel {
-  const word = WORDS[summary.state]
+  const state = shownState(summary, now)
+  const word = WORDS[state]
   const age = ageSince(summary.stateSince ?? summary.lastAt, now)
-  return { state: summary.state, word, age, text: joined(word, age) }
+  return { state, word, age, text: joined(word, age) }
 }
 
 /**

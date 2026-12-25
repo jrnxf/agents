@@ -1458,11 +1458,28 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     await endAgent(own).catch(() => false)
   }
 
+  /**
+   * Stores the failed mark of a host that the restart check stops, before
+   * the halt: the next start that fails again keeps the time of this stop.
+   */
+  function markCheckFailed() {
+    if (stateMark?.name !== "failed") {
+      stateMark = { name: "failed", since: store.now() }
+    }
+    markStored = false
+    try {
+      markStored = store.setStateMark(thread, stateMark)
+    } catch {
+      // The mark is lost, and the error of the check still throws.
+    }
+  }
+
   function fail(error: unknown, { resume = true } = {}): never {
     console.error(
       `A step of the thread ${thread} failed, so its host stops.`,
       error,
     )
+    if (recovering && !closed && !deleting) markCheckFailed()
     const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
@@ -2618,6 +2635,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           if (!closed) {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
+            markCheckFailed()
             await halt()
           }
           throw error

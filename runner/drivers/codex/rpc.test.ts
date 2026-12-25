@@ -60,6 +60,32 @@ test("a Codex process that leaves a child holds its open requests", async () => 
   }
 })
 
+// Bug: a process outside the group of Codex kept stdout open after the kill
+// of the timeout, so the probe, and the cached provider answer that waits
+// for it, never ended. Codex showed as checking until a runner restart.
+test("a probe of a Codex that leaves a process outside its group answers unresponsive at the timeout", async () => {
+  const dir = folder()
+  const path = makeFakeCodex(dir, [{ method: "initialize", outsider: true }])
+  try {
+    const answer = await Promise.race([
+      probeCodex(path).then(({ provider }) => provider.notReady),
+      Bun.sleep(10_000).then(() => "hung"),
+    ])
+    expect(answer).toBe("unresponsive")
+  } finally {
+    const pid = Number(
+      await Bun.file(join(dir, "outsider.pid"))
+        .text()
+        .catch(() => "0"),
+    )
+    try {
+      if (pid > 1) process.kill(pid, "SIGKILL")
+    } catch {
+      // The process is gone already.
+    }
+  }
+}, 15_000)
+
 test("a Codex CLI older than the driver supports shows as ready", async () => {
   const path = makeFakeCodex(folder(), [
     { method: "initialize", result: { userAgent: "codex/0.99.0 (macOS)" } },

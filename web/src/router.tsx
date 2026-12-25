@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
+import { devicesQuery } from "@/api/access"
 import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
@@ -40,6 +41,7 @@ import {
   queryClient,
   recentQuery,
   repositoriesQuery,
+  repositoryMarksQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -61,6 +63,7 @@ import {
   TicketsScreenSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
+import { pushKeyQuery } from "@/components/notifications-setting"
 import { PageHeader, ScreenError } from "@/components/page"
 import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
@@ -725,12 +728,24 @@ const machineRoute = createRoute({
   component: MachinesScreen,
 })
 
+// The loader waits up to 100ms for the reads of the lower groups too.
+async function loadSettingsReads(client: typeof queryClient): Promise<void> {
+  if (!readsHost) return
+  const reads = Promise.allSettled([
+    client.ensureQueryData(devicesQuery),
+    client.ensureQueryData(repositoryMarksQuery),
+    client.ensureQueryData(pushKeyQuery),
+  ])
+  await Promise.race([reads, new Promise((ok) => setTimeout(ok, 100))])
+}
+
 // The settings live in this browser. The loader waits a moment for the ACP
 // agents of the runner, and never long enough for a pending screen.
 const settingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/settings",
-  loader: () => loadAcpAgents(queryClient),
+  loader: () =>
+    Promise.all([loadAcpAgents(queryClient), loadSettingsReads(queryClient)]),
   component: SettingsScreen,
 })
 
