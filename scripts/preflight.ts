@@ -1,23 +1,53 @@
 // Runs every gate in parallel and prints only the output of the ones that fail.
 // A check in `serial` runs after the parallel ones, one at a time: the package
 // check and the browser tests each build the app and start their own servers.
+//
+//   bun preflight [--group static|tests|browser]
+//
+// With no --group it runs every check. CI runs each group in its own job, at
+// the same time (.github/workflows/ci.yml), so every check has a group.
 import process from "node:process"
+import { parseArgs } from "node:util"
 
-type Check = { label: string; cmd: string[] }
+const groups = ["static", "tests", "browser"] as const
+type Group = (typeof groups)[number]
+type Check = { label: string; cmd: string[]; group: Group }
 
-const parallel: Check[] = [
-  { label: "lint", cmd: ["bun", "run", "lint"] },
-  { label: "format", cmd: ["bun", "run", "format:check"] },
-  { label: "typecheck", cmd: ["bun", "run", "typecheck"] },
-  { label: "tests", cmd: ["bun", "run", "test"] },
-  { label: "registry", cmd: ["bun", "run", "registry:build"] },
-  { label: "old names", cmd: ["bun", "run", "scripts/old-names.ts"] },
+const allParallel: Check[] = [
+  { label: "lint", cmd: ["bun", "run", "lint"], group: "static" },
+  { label: "format", cmd: ["bun", "run", "format:check"], group: "static" },
+  { label: "typecheck", cmd: ["bun", "run", "typecheck"], group: "static" },
+  { label: "tests", cmd: ["bun", "run", "test"], group: "tests" },
+  {
+    label: "registry",
+    cmd: ["bun", "run", "registry:build"],
+    group: "static",
+  },
+  {
+    label: "old names",
+    cmd: ["bun", "run", "scripts/old-names.ts"],
+    group: "static",
+  },
 ]
 
-const serial: Check[] = [
-  { label: "pack", cmd: ["bun", "run", "pack:check"] },
-  { label: "browser tests", cmd: ["bun", "run", "test:e2e"] },
+const allSerial: Check[] = [
+  { label: "pack", cmd: ["bun", "run", "pack:check"], group: "tests" },
+  {
+    label: "browser tests",
+    cmd: ["bun", "run", "test:e2e"],
+    group: "browser",
+  },
 ]
+
+const { values } = parseArgs({ options: { group: { type: "string" } } })
+const group = values.group
+if (group !== undefined && !groups.some((one) => one === group)) {
+  console.error(`--group is one of ${groups.join(", ")}, not ${group}.`)
+  process.exit(2)
+}
+const chosen = (check: Check) => group === undefined || check.group === group
+const parallel = allParallel.filter(chosen)
+const serial = allSerial.filter(chosen)
 
 // A test gate prints its counts on its result line. Each counter reads only
 // the summary block at the end of the stream that its tool writes it to. When

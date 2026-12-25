@@ -30,13 +30,68 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  # The checks of `bun preflight`, in three jobs that run at the same time.
+  # Each job runs one group of scripts/preflight.ts, so a check that
+  # preflight runs is a check that CI runs. The browser tests split in two
+  # shards: they were the longest part.
+  static:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile
+
+      # Lint, format, typecheck, the registry build and the old-name check.
+      - run: bun preflight --group static
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
       # The tests start throwaway Postgres 17 clusters (platform/testing/postgres.ts).
+      PG_BIN: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install Postgres 17
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - run: bun install --frozen-lockfile
+
+      # The unit tests, then the package check.
+      - run: bun preflight --group tests
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      # Each shard reports its own failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      # The fake service starts a throwaway Postgres 17 cluster.
       PG_BIN: /usr/lib/postgresql/17/bin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,7 +116,8 @@ jobs:
       - name: Install Chromium for Playwright
         run: bunx --bun playwright install chromium
 
-      - run: bun run check
+      # The browser group of preflight, one shard of it.
+      - run: bun run test:e2e --shard=${{ matrix.shard }}/2
 
       # The traces of the browser tests that failed, to read on another machine.
       # The tests use fixture data and a fake model, so a trace holds no secret.
@@ -69,7 +125,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-traces
+          name: playwright-traces-${{ matrix.shard }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
@@ -94,6 +150,21 @@ jobs:
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile
+
+      # The zstd compress of the embedded Claude Code CLIs is most of the
+      # build: measured on 2026-12-25, the three targets took 221s with no
+      # cache and 16s with it. The CLI changes only with the version of the
+      # Agent SDK. build-runner.ts keeps the compressed files by the hash of
+      # the CLI, and checks a cached file before it uses it, so a stale or
+      # damaged entry costs a compress, never a bad binary.
+      - name: Read the Agent SDK version
+        id: sdk
+        run: echo "version=$(jq -r '.dependencies["@anthropic-ai/claude-agent-sdk"]' package.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.cache/tiller-runner-cli
+          key: runner-cli-${{ steps.sdk.outputs.version }}
 
       - name: Build the Linux and Mac runners and their checksums, run the Linux x64 one, and run its Claude Code
         env:
