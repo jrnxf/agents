@@ -32,6 +32,7 @@ import {
   type TreeNode,
 } from "@jrnxf/tiller/chat/client"
 import { Link, useNavigate } from "@tanstack/react-router"
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import {
   ChevronDownIcon,
   GitForkIcon,
@@ -40,7 +41,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
+import { useReportShown, useThreadListSnapshot } from "@/app/thread-list"
 import {
   BandLead,
   bandsOpenMs,
@@ -60,6 +61,7 @@ import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
+import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
 import { reducedMotion } from "@/hooks/use-media-query"
 import { useClockValue } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
@@ -582,6 +584,36 @@ function SkeletonRows() {
   )
 }
 
+/**
+ * An item of the virtual list: a group header, or a top-level row with its
+ * open children under it (one item, so the tree lines stay in one box).
+ */
+type ListItem =
+  | {
+      kind: "group"
+      key: string
+      group: ThreadGroup
+      folded: boolean
+      /** The index of the last item of the group. */
+      last: number
+    }
+  | {
+      kind: "node"
+      key: string
+      node: TreeNode
+      /** The ids of the rows of the item in view: the row and its open children. */
+      rows: readonly string[]
+    }
+
+/** The height of an item before the list measures it. */
+function estimateOf(item: ListItem | undefined, index: number): number {
+  if (item === undefined) return 52
+  // A node draws its row and each child row under an open fold: an estimate
+  // of one row puts the end of the list short until the user scrolls by it.
+  if (item.kind === "node") return 52 * Math.max(1, item.rows.length)
+  return index === 0 ? 28 : 36
+}
+
 /** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
 export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
@@ -649,16 +681,16 @@ export function ThinSidebar({
   // bands to open, because the cards below the first one move down.
   const navRef = React.useRef<HTMLElement>(null)
   const scrolledFull = React.useRef(false)
+  // Brings a row into view. A row out of view is not in the page: the list
+  // scrolls to its item first. The virtual list below sets it.
+  const scrollToRow = React.useRef<(id: string) => void>(() => undefined)
   React.useEffect(() => {
     if (!full) {
       scrolledFull.current = false
       return
     }
     if (mark === null) return
-    const scroll = () =>
-      navRef.current
-        ?.querySelector(`[data-slot="thin-row"][data-thread="${mark}"]`)
-        ?.scrollIntoView({ block: "nearest" })
+    const scroll = () => scrollToRow.current(mark)
     if (scrolledFull.current) {
       scroll()
       return
@@ -703,15 +735,45 @@ export function ThinSidebar({
       ),
     [groups, needsOnly],
   )
-  const rowIds = React.useMemo(
-    () =>
-      groups
-        .filter((group) => !folds.has(group.key))
-        .flatMap((group) =>
-          treeRowIds(trees.get(group.key) ?? [], childFolds.folds),
-        ),
-    [groups, folds, trees, childFolds.folds],
-  )
+  // The list as flat items, for the virtual list: only the items in view
+  // are in the page.
+  const { items, indexOfKey, itemOfRow, rowIds } = React.useMemo(() => {
+    const items: ListItem[] = []
+    for (const group of groups) {
+      const folded = folds.has(group.key)
+      const header: ListItem = {
+        kind: "group",
+        key: `group:${group.key}`,
+        group,
+        folded,
+        last: items.length,
+      }
+      items.push(header)
+      if (!folded) {
+        for (const node of trees.get(group.key) ?? []) {
+          items.push({
+            kind: "node",
+            key: `${node.thread.source}:${node.thread.summary.id}`,
+            node,
+            rows: treeRowIds([node], childFolds.folds),
+          })
+        }
+      }
+      header.last = items.length - 1
+    }
+    const indexOfKey = new Map<string, number>()
+    const itemOfRow = new Map<string, number>()
+    const rowIds: string[] = []
+    for (const [index, item] of items.entries()) {
+      indexOfKey.set(item.key, index)
+      if (item.kind !== "node") continue
+      for (const id of item.rows) {
+        itemOfRow.set(id, index)
+        rowIds.push(id)
+      }
+    }
+    return { items, indexOfKey, itemOfRow, rowIds }
+  }, [groups, folds, trees, childFolds.folds])
   // A fold that hides the marked row moves the mark to the folded parent, so
   // the keys never act on a row that is not in view.
   const markHidden = React.useMemo(() => {
@@ -742,8 +804,6 @@ export function ThinSidebar({
     }
     return null
   }, [selectedThread, groups, folds, trees, childFolds.folds])
-  // The rows in view get their tail streams first (spec 5.10).
-  useReportInView(navRef, snapshot.loaded ? rowIds : [])
   // A link of the sidebar shrinks the list, and its page opens under it.
   const onRowNavigate = React.useCallback(() => {
     shrink?.()
@@ -790,6 +850,142 @@ export function ThinSidebar({
     if (full) navRef.current?.focus({ preventScroll: true })
   }, [full])
 
+  // The list in the page: the items in view and a few more. The item that
+  // holds the focus stays in the page, so the focus and an open row menu
+  // do not drop when the list scrolls or changes. A ref, not state: a
+  // render at the focus of a press would swap the plain ⋯ button of the row
+  // menu before the release, and the click would go nowhere. The list reads
+  // the ref at its next scroll or change, the first time that the item can
+  // leave the view.
+  const pinned = React.useRef<string | null>(null)
+  const rangeExtractor = React.useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indexes = defaultRangeExtractor(range)
+      const key = pinned.current
+      const index = key === null ? -1 : (indexOfKey.get(key) ?? -1)
+      if (index < 0 || indexes.includes(index)) return indexes
+      return [...indexes, index].toSorted((a, b) => a - b)
+    },
+    [indexOfKey],
+  )
+  // The top of the list in the nav, under the "Needs you" row.
+  const [listTop, setListTop] = React.useState(0)
+  const listRef = React.useCallback((node: HTMLDivElement | null) => {
+    if (node !== null) setListTop(node.offsetTop)
+  }, [])
+  const estimateSize = React.useCallback(
+    (index: number) => estimateOf(items[index], index),
+    [items],
+  )
+  const getItemKey = React.useCallback(
+    (index: number) => items[index]?.key ?? index,
+    [items],
+  )
+  // oxlint-disable-next-line react/incompatible-library -- the app has no React Compiler, and the list draws again on each scroll by design
+  const virtualizer = useVirtualizer({
+    count: snapshot.loaded ? items.length : 0,
+    getScrollElement: () => navRef.current,
+    estimateSize,
+    getItemKey,
+    overscan: 6,
+    scrollMargin: listTop,
+    rangeExtractor,
+  })
+  const virtualItems = virtualizer.getVirtualItems()
+  React.useLayoutEffect(() => {
+    scrollToRow.current = (id) => {
+      const find = () =>
+        navRef.current?.querySelector(
+          `[data-slot="thin-row"][data-thread="${CSS.escape(id)}"]`,
+        )
+      const row = find()
+      if (row !== null && row !== undefined) {
+        row.scrollIntoView({ block: "nearest" })
+        return
+      }
+      const index = itemOfRow.get(id)
+      if (index === undefined) return
+      virtualizer.scrollToIndex(index, { align: "auto" })
+      // A child row sits below the top of its item.
+      requestAnimationFrame(() => find()?.scrollIntoView({ block: "nearest" }))
+    }
+  })
+  // The rows in view get their tail streams first (spec 5.10).
+  const shown: string[] = []
+  const range = virtualizer.range
+  if (range !== null) {
+    for (let index = range.startIndex; index <= range.endIndex; index++) {
+      const item = items[index]
+      if (item?.kind === "node") shown.push(...item.rows)
+    }
+  }
+  useReportShown(shown)
+
+  // "Open" on a repository row (spec 5.13): the list that shows scrolls to
+  // the group and flashes it.
+  const [flash, setFlash] = React.useState<{ key: string; n: number } | null>(
+    null,
+  )
+  const flashHere = React.useCallback(
+    (key: string) => {
+      const nav = navRef.current
+      if (nav === null || !nav.checkVisibility()) return false
+      const index = indexOfKey.get(`group:${key}`)
+      const header = index === undefined ? undefined : items[index]
+      if (index === undefined || header?.kind !== "group") return false
+      const top = virtualizer.measurementsCache[index]?.start ?? 0
+      const bottom = virtualizer.measurementsCache[header.last]?.end ?? top
+      const offset = virtualizer.scrollOffset ?? nav.scrollTop
+      if (top < offset || bottom > offset + nav.clientHeight) {
+        virtualizer.scrollToIndex(index, { align: "start" })
+      }
+      setFlash((before) => ({ key, n: (before?.n ?? 0) + 1 }))
+      return true
+    },
+    [indexOfKey, items, virtualizer],
+  )
+  useGroupFlasher(flashHere)
+  React.useEffect(() => {
+    if (flash === null) return
+    const timer = setTimeout(() => setFlash(null), GROUP_FLASH_MS)
+    return () => clearTimeout(timer)
+  }, [flash])
+  const flashIndex =
+    flash === null ? undefined : indexOfKey.get(`group:${flash.key}`)
+  const flashItem = flashIndex === undefined ? undefined : items[flashIndex]
+  const flashBox =
+    flashIndex === undefined || flashItem?.kind !== "group"
+      ? null
+      : (() => {
+          const first = virtualizer.measurementsCache[flashIndex]
+          const last = virtualizer.measurementsCache[flashItem.last]
+          if (first === undefined || last === undefined) return null
+          // The gap over a group header is not part of the group.
+          const top = first.start + (flashIndex === 0 ? 0 : 8)
+          return { top: top - listTop, height: last.end - top }
+        })()
+
+  const renderRow = (thread: ListThread, fold: RowFold, kids: number) => (
+    <ThinRow
+      thread={thread}
+      openCard={snapshot.openCards.get(thread.summary.id) ?? null}
+      seenSeq={seenSeqOf(thread.summary, snapshot.marks)}
+      selected={thread.summary.id === selectedThread}
+      marked={full && thread.summary.id === mark}
+      banded={banded}
+      filtered={needsOnly}
+      full={full}
+      holds={thread.summary.id === holdsSelected}
+      onOpen={openRow}
+      kids={kids}
+      fold={fold}
+      onToggleFold={childFolds.toggle}
+      rowActions={slots.rowActions}
+      muted={slots.muted?.(thread) ?? false}
+      onNavigate={onRowNavigate}
+    />
+  )
+
   return (
     <div
       data-slot="sidebar"
@@ -818,7 +1014,7 @@ export function ThinSidebar({
         ref={navRef}
         tabIndex={-1}
         aria-label="Threads"
-        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
+        className="relative mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
       >
         <button
           type="button"
@@ -852,54 +1048,77 @@ export function ThinSidebar({
             </p>
           )
         ) : (
-          groups.map((group) => {
-            const folded = folds.has(group.key)
-            return (
+          <div
+            ref={listRef}
+            data-slot="thread-list"
+            className="relative h-(--list-height) shrink-0"
+            style={
+              {
+                "--list-height": `${virtualizer.getTotalSize()}px`,
+              } as React.CSSProperties
+            }
+          >
+            {flashBox !== null && flash !== null && (
               <div
-                key={group.key}
-                data-slot="thread-group"
-                data-group={group.key}
-                className="flex shrink-0 flex-col gap-0.5"
-              >
-                <GroupHeader
-                  group={group}
-                  folded={folded}
-                  count={group.count}
-                  onToggle={() => toggle(group.key)}
-                />
-                {!folded &&
-                  (trees.get(group.key) ?? []).map((node) => (
-                    <TreeRows
-                      key={`${node.thread.source}:${node.thread.summary.id}`}
-                      node={node}
-                      folds={needsOnly ? null : childFolds}
-                      renderRow={(thread, fold, kids) => (
-                        <ThinRow
-                          thread={thread}
-                          openCard={
-                            snapshot.openCards.get(thread.summary.id) ?? null
-                          }
-                          seenSeq={seenSeqOf(thread.summary, snapshot.marks)}
-                          selected={thread.summary.id === selectedThread}
-                          marked={full && thread.summary.id === mark}
-                          banded={banded}
-                          filtered={needsOnly}
-                          full={full}
-                          holds={thread.summary.id === holdsSelected}
-                          onOpen={openRow}
-                          kids={kids}
-                          fold={fold}
-                          onToggleFold={childFolds.toggle}
-                          rowActions={slots.rowActions}
-                          muted={slots.muted?.(thread) ?? false}
-                          onNavigate={onRowNavigate}
-                        />
-                      )}
+                key={flash.n}
+                aria-hidden
+                data-slot="group-flash"
+                className="pointer-events-none absolute inset-x-0 top-(--flash-top) h-(--flash-height)"
+                style={
+                  {
+                    "--flash-top": `${flashBox.top}px`,
+                    "--flash-height": `${flashBox.height}px`,
+                  } as React.CSSProperties
+                }
+              />
+            )}
+            {virtualItems.map((virtual) => {
+              const item = items[virtual.index]
+              if (item === undefined) return null
+              return (
+                <div
+                  key={virtual.key}
+                  data-index={virtual.index}
+                  ref={virtualizer.measureElement}
+                  onFocus={() => {
+                    pinned.current = item.key
+                  }}
+                  onBlur={(event) => {
+                    // A blur to nowhere (the window) keeps the item, so the
+                    // focus is still there when the window comes back.
+                    if (event.relatedTarget === null) return
+                    if (pinned.current === item.key) pinned.current = null
+                  }}
+                  className={cn(
+                    "absolute top-0 left-0 flex w-full translate-y-(--item-y) flex-col gap-0.5",
+                    item.kind === "node"
+                      ? "pt-0.5"
+                      : virtual.index > 0 && "pt-2",
+                  )}
+                  style={
+                    {
+                      "--item-y": `${virtual.start - listTop}px`,
+                    } as React.CSSProperties
+                  }
+                >
+                  {item.kind === "group" ? (
+                    <GroupHeader
+                      group={item.group}
+                      folded={item.folded}
+                      count={item.group.count}
+                      onToggle={() => toggle(item.group.key)}
                     />
-                  ))}
-              </div>
-            )
-          })
+                  ) : (
+                    <TreeRows
+                      node={item.node}
+                      folds={needsOnly ? null : childFolds}
+                      renderRow={renderRow}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
         )}
       </nav>
       <div
