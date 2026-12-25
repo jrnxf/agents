@@ -104,12 +104,12 @@ const EXT = "ext::"
 const MAX_DEPTH = 8
 
 /**
- * The words of a command as the shell splits them: at a space and at each
- * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
- * `!` (a shell command of git) is not part of a word.
+ * The words of a command as the shell splits them: at a space, a tab, a
+ * newline and each of ``;&|()<>` ``, with the quotes and the backslashes
+ * removed.
  */
 function wordsOf(command: string): string[] {
-  const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "").replace(/^!/, "")
+  const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
@@ -169,10 +169,10 @@ function addPrograms(
   depth = 0,
 ): boolean {
   for (const word of words) {
-    // A word with a space is split again, and its own words get the check
-    // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
-    // is a path with a space that no shell expands.
-    const split = /[ \t\n]/.test(word)
+    // A word with a blank or a shell operator is split again, and its own
+    // words get the check of a `$`: `sh -c './bin/x "$@"' --` runs
+    // `./bin/x`. As one word it is a path that no shell expands.
+    const split = /[ \t\n;&|()<>]/.test(word)
     if (split) {
       if (depth >= MAX_DEPTH) return false
       if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
@@ -229,7 +229,11 @@ function addCommand(
 ): boolean {
   if (/\\\r?\n/.test(command) || /`/.test(command)) return false
   if (/\$(?![#?])/.test(command)) return false
-  return addPrograms(wordsOf(command), home, programs)
+  // Git drops a leading `!` of an alias, a submodule update and a credential
+  // helper, and keeps it for each other key, so both readings count.
+  const text = command.trimStart()
+  const bang = text.startsWith("!") ? wordsOf(text.slice(1)) : []
+  return addPrograms([...wordsOf(command), ...bang], home, programs)
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */

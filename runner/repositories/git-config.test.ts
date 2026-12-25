@@ -131,10 +131,12 @@ test("each config file, included file, hooks folder and program of a config coun
       "tools/ssh",
       "/opt/my tools/ssh",
       "./tools/conv",
+      "!./pager",
       "./pager",
       "/home/user/bin/edit",
       "/srv/w/fsmon.sh",
       "/srv/w/after.sh",
+      "!/srv/w/helper.sh",
       "/srv/w/helper.sh",
       "/srv/w/my",
       "/srv/w/my clean.sh",
@@ -149,6 +151,7 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/key.sh",
       "/srv/w/trailer.sh",
       "/srv/w/see.sh",
+      "!/srv/w/alias.sh",
       "/srv/w/alias.sh",
       "/srv/w/inner.sh",
       "exec /srv/w/inner.sh --fast",
@@ -328,6 +331,13 @@ test("a hook of the config, a path after an option letter, and a quoted script c
   expect(programs("core.fsmonitor", "/srv/w/a\u00a0b/m.sh").programs).toEqual([
     "/srv/w/a\u00a0b/m.sh",
   ])
+  expect(programs("core.editor", "\u00a0lnk/run.sh").programs).toEqual([
+    "\u00a0lnk/run.sh",
+  ])
+  // A shell ends a command at an operator in a quoted word too.
+  expect(
+    programs("core.editor", "sh -c 'true;/srv/w/a.sh'").programs,
+  ).toContain("/srv/w/a.sh")
   const alias = programs("alias.x", "!sh -c './bin/x --fast'")
   expect(alias.unsafe).toBe(false)
   expect(alias.programs).toContain("./bin/x")
