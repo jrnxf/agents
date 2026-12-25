@@ -196,14 +196,15 @@ export function threadPushOf(input: ThreadPushInput): ThreadPush | null {
     // one, and is no new fact. Its age is from the time that the state took
     // its name, when the source sends that time. A runner start marks each
     // thread failed when its restart check fails, so a stop pushes only for
-    // a thread with an entry in the last 24h.
+    // a thread with an entry in the last 24h. The key holds that time too,
+    // so a new stop after only a `thread.update` is a new fact.
     const { stateSince, lastAt } = summary
     return lastAt === null ||
       now - lastAt > PUSH_MAX_AGE_MS ||
       (stateSince !== undefined && now - stateSince > PUSH_MAX_AGE_MS)
       ? null
       : {
-          key: `stop:${input.logId}:${input.stopSeq}`,
+          key: `stop:${input.logId}:${input.stopSeq}${stateSince === undefined ? "" : `:${stateSince}`}`,
           title,
           body: PUSH_TEXT.failed,
         }

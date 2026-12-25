@@ -35,7 +35,7 @@ import { saveSync } from "./save"
 export const shellRunnerWatch: RunnerWatch = runnerWatch()
 
 /** The runner binary in the Resources folder of a package. */
-export const BUNDLED_RUNNER = ["runner", "agents-runner"] as const
+export const BUNDLED_RUNNER = ["runner", "tiller-runner"] as const
 
 /** The file of the shell that keeps "the owner removed the runner". */
 export const REMOVED_FILE = "runner.json"

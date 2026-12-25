@@ -5,7 +5,9 @@
 // fake source of a dev build and a real runner look the same to it.
 import {
   formatDuration,
+  limitResetsOf,
   repositoryLabel,
+  shownState,
   summaryStatus,
   threadStartOf,
   threadStatus,
@@ -117,6 +119,11 @@ export type ThreadViewState = {
    * again. The composer calls it at each send, and the panel at "Ask to fix".
    */
   toEnd: () => void
+  /**
+   * The provider of the thread, from its `thread.start` or else from its
+   * summary, or null when the view has neither.
+   */
+  provider: string | null
 }
 
 const ThreadViewContext = React.createContext<ThreadViewState | null>(null)
@@ -131,14 +138,46 @@ export function useThreadView(): ThreadViewState {
   return state
 }
 
-/** The time now on the clock of the runner. It ticks while `live`. */
-function useRunnerNow(live: boolean, offsetMs: number): number {
+/** The longest delay of `setTimeout`: a longer one fires at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/**
+ * The time now on the clock of the runner. It ticks while `live`, and at
+ * each time of `wakes` (on the clock of the runner) after now.
+ */
+function useRunnerNow(
+  live: boolean,
+  offsetMs: number,
+  wakes: readonly number[],
+): number {
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
     if (!live) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
+  const wake = wakes.find((at) => at > now + offsetMs)
+  React.useEffect(() => {
+    if (wake === undefined) return
+    // A timer can fire before the wake: past the longest delay, or after the
+    // clock steps back. It then arms again for the time that is left.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      const left = wake - offsetMs - Date.now()
+      if (left < 0) setNow(Date.now())
+      else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
+    }
+    arm()
+    // A timer can also fire late: its delay may not count the time that the
+    // computer sleeps. A check each second sets the time once the wake passed.
+    const check = setInterval(() => {
+      if (Date.now() + offsetMs >= wake) setNow(Date.now())
+    }, 1000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(check)
+    }
+  }, [wake, offsetMs])
   return now + offsetMs
 }
 
@@ -538,8 +577,10 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     label: repositoryLabel(summary.place),
     place: placeOf(summary.runner, info),
     status:
-      summaryStatus(summary.state, snapshot.openCards.get(threadId) ?? null) ??
-      "unknown",
+      summaryStatus(
+        shownState(summary, snapshot.now),
+        snapshot.openCards.get(threadId) ?? null,
+      ) ?? "unknown",
   }
 }
 
@@ -1213,7 +1254,13 @@ export function ThreadView({
   const { log, connection, earlier } = useThreadLog(source, history)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
-  const now = useRunnerNow(working, log.clockOffsetMs)
+  // A limit line goes at its reset time, also in a thread with no turn
+  // that runs (spec 5.3).
+  const limitResets = React.useMemo(
+    () => limitResetsOf(log.entries),
+    [log.entries],
+  )
+  const now = useRunnerNow(working, log.clockOffsetMs, limitResets)
   const placeFolder = summary?.place.folder ?? null
   const turns = React.useMemo(
     () => threadTurns({ log, now, placeFolder }),
@@ -1230,9 +1277,13 @@ export function ThreadView({
     () => ({ log, info, now, turns, toEnd }),
     [log, info, now, turns, toEnd],
   )
+  // A tail holds no `thread.start` until its oldest page loads, so the
+  // summary gives the provider until then (thread protocol 5.13).
+  const start = threadStartOf(log.entries)
+  const provider = start?.provider ?? summary?.provider ?? null
   const slotState = React.useMemo(
-    () => ({ log, turns, toEnd }),
-    [log, turns, toEnd],
+    () => ({ log, turns, toEnd, provider }),
+    [log, turns, toEnd, provider],
   )
   const endScrollRef = React.useRef<(() => void) | null>(null)
   // A hit before the first entry of the log is in a page that has not
@@ -1255,7 +1306,6 @@ export function ThreadView({
     [openAt, jumpTurn, beforeLog],
   )
 
-  const start = threadStartOf(log.entries)
   // A tail holds no `thread.start` until its first page loads, and its
   // first message is not the first of the thread: the summary has the
   // title and the place (thread protocol 5.13). With no summary, a tail

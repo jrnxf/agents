@@ -981,6 +981,7 @@ export const placeFileSchema = z.looseObject({
   binary: z.literal(true).optional(),
   uncounted: z.literal(true).optional(),
   uncommitted: z.literal(true).optional(),
+  unreadable: z.literal(true).optional(),
 })
 
 export const placeFileListSchema = z.looseObject({

@@ -1,0 +1,39 @@
+# At 195px the new thread page shows a trust row that the skeleton does not draw
+
+Status: open. Found in the review of PR 866. Not built.
+
+Spec: [the desktop shell](../spec.md), section 4, rule 7 (skeleton rows in the shape of the final rows, with no layout shift). The page is in [the screens of a thread](../../thread-screens/spec.md), section 5.13, the new thread.
+
+## What happens
+
+On the phone, the new thread page shows a row "Trust it on the Mac first" under the repository choices. It shows when the picked repository is not trusted (`web/src/routes/protocol-new-thread.tsx:182` and `:465-473`). The skeleton of the phone page (`PhoneNewThreadSkeleton`, `protocol-new-thread.tsx:144`) does not draw that row.
+
+So at 195px, on a page whose repository is not trusted, the content moves at the swap from the skeleton. The review of PR 866 saw it.
+
+## Why
+
+The page jumps at the swap. The spec rule asks for no layout shift.
+
+## What to do
+
+Save whether the trust row showed on the last visit, as the other skeletons save their shape. When it did, draw a row of the same height in the skeleton.
+
+## Acceptance check
+
+- At 195px, on a page whose repository is not trusted, the page does not move at the swap from the skeleton, on a repeat visit.
+- `bun preflight` passes.
+
+## Tests
+
+No new test. The repo rule says a browser test does not assert a layout. Open PR 866 adds a shape check for this skeleton. If it lands, extend that check to the trust row.
+
+## Dependencies
+
+Open PR 866 adds a shape check for the new thread skeleton.
+
+<!--
+Sources of each fact:
+- The trust row: read, web/src/routes/protocol-new-thread.tsx:181-182 and :465-473 on origin/main 78884c641.
+- The phone skeleton: read, web/src/routes/protocol-new-thread.tsx:105-170 on origin/main 78884c641. No trust row in it, and none in web/src/app/skeletons.tsx (a search).
+- The move at 195px: seen in the review of PR 866. Not measured here.
+-->

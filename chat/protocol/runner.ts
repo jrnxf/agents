@@ -10,7 +10,7 @@
 export const RUNNER_DATA_FOLDER = [
   "Library",
   "Application Support",
-  "agents",
+  "tiller",
   "runner",
 ] as const
 

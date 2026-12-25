@@ -12,7 +12,7 @@ Spec: [the desktop shell](../spec.md), sections 5.13, 5.23, 5.24 and 5.26. Runne
 4. The install puts the runner of the app version in `~/.tiller/runner/versions/<version>/` after a check against `SHA256SUMS`, and runs `start --json`.
 5. Each machine gets a card after This Mac, with its state, Reconnect, "Remove from this Mac…" and "Remove the runner from the host…". The list survives a restart of the app.
 6. The runner gets `start --json` and `stop --json` (runner spec 5.19), so a host with no launchd or systemd unit can run it in the background.
-7. The release carries `agents-runner-darwin-arm64`, built on Linux (runner issue 36).
+7. The release carries `tiller-runner-darwin-arm64`, built on Linux (runner issue 36).
 
 ## Why
 

@@ -26,6 +26,11 @@ export type FakeCodexStep = ({ method: string } | { reply: unknown }) & {
   /** Before the exit, start a child that keeps stdout open for 30s. */
   grandchild?: boolean
   /**
+   * Before the answer, start a process outside the group that keeps stdout
+   * open for 30s. Its PID is in `outsider.pid`.
+   */
+  outsider?: boolean
+  /**
    * Before the answer, calls this tool of the `thread` server of the
    * `config` of the request, as Codex does (`tool-calls.jsonl`).
    */
@@ -183,6 +188,15 @@ if (import.meta.main) {
     }
     if (step.grandchild) {
       Bun.spawn(["sleep", "30"], { stdio: ["ignore", "inherit", "ignore"] })
+    }
+    if (step.outsider) {
+      // `detached`: a session of its own, so the kill of the group misses it.
+      const outsider = Bun.spawn(["sleep", "30"], {
+        detached: true,
+        stdio: ["ignore", "inherit", "ignore"],
+      })
+      writeFileSync(join(folder, "outsider.pid"), String(outsider.pid))
+      outsider.unref()
     }
     if (step.exit) process.exit(0)
     if ("result" in step || step.error) {

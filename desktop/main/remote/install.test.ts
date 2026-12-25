@@ -28,7 +28,7 @@ import {
 } from "./install"
 
 const VERSION = "0.1.0-pre.99"
-const ASSET = "agents-runner-linux-arm64"
+const ASSET = "tiller-runner-linux-arm64"
 
 const folders: string[] = []
 
@@ -78,7 +78,7 @@ function setup(options: { sum: "good" | "bad" | "none" }) {
       .digest("hex")
     writeFileSync(
       join(release, "SHA256SUMS"),
-      `${"0".repeat(64)}  agents-runner-linux-x64\n${hash}  ${ASSET}\n`,
+      `${"0".repeat(64)}  tiller-runner-linux-x64\n${hash}  ${ASSET}\n`,
     )
   }
   const sum = Bun.which("sha256sum") === null ? "shasum" : "sha256sum"
@@ -97,7 +97,7 @@ function setup(options: { sum: "good" | "bad" | "none" }) {
     run(
       installScript({ version: VERSION, asset: ASSET, download: "curl", sum }),
     )
-  const binary = join(home, REMOTE_FOLDER, "versions", VERSION, "agents-runner")
+  const binary = join(home, REMOTE_FOLDER, "versions", VERSION, "tiller-runner")
   return { home, run, install, binary }
 }
 
@@ -109,6 +109,16 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
     status: "up",
     id: "r1",
   })
+  // The refusal of a runner older than the store parses, with its version.
+  const newer = {
+    ok: true,
+    action: "start",
+    status: "down",
+    reason: "newer",
+    version: "0.1.0-pre.100",
+    error: "A newer runner (0.1.0-pre.100) already updated the store.",
+  } as const
+  expect(parseScript(JSON.stringify(newer)).start).toEqual(newer)
   expect(statSync(binary).mode & 0o777).toBe(0o700)
   // A file that passes the check is not downloaded again.
   const before = statSync(binary).mtimeMs
@@ -137,14 +147,14 @@ test("a release with no runner gives no-release", () => {
 
 test("each machine gets the asset of its system, or a clear refusal", () => {
   expect(assetOf({ os: "Linux", cpu: "x86_64", libc: "glibc" })).toEqual({
-    asset: "agents-runner-linux-x64",
+    asset: "tiller-runner-linux-x64",
   })
   // A Raspberry Pi or an ARM server.
   expect(assetOf({ os: "Linux", cpu: "aarch64", libc: "glibc" })).toEqual({
-    asset: "agents-runner-linux-arm64",
+    asset: "tiller-runner-linux-arm64",
   })
   expect(assetOf({ os: "Darwin", cpu: "arm64", libc: null })).toEqual({
-    asset: "agents-runner-darwin-arm64",
+    asset: "tiller-runner-darwin-arm64",
   })
   for (const probe of [
     { os: "Darwin", cpu: "x86_64", libc: null },
@@ -175,7 +185,7 @@ function versionRunner(home: string, version: string, stop: object) {
   const folder = join(home, REMOTE_FOLDER, "versions", version)
   mkdirSync(folder, { recursive: true })
   writeFileSync(
-    join(folder, "agents-runner"),
+    join(folder, "tiller-runner"),
     `#!/bin/sh\nprintf '%s %s\\n' ${version} "$*" >> "$HOME/ran"\nprintf '%s\\n' '${JSON.stringify(stop)}'\n`,
     { mode: 0o755 },
   )
@@ -185,7 +195,7 @@ const OTHER_BINARY = {
   ok: false,
   action: "stop",
   reason: "other-binary",
-  binary: "/old/agents-runner",
+  binary: "/old/tiller-runner",
   error: "The process with pid 7 runs another binary than this command.",
 }
 
@@ -241,7 +251,7 @@ test("a runner that no version started stops the remove, and its binaries stay",
   }
   expect(
     existsSync(
-      join(home, REMOTE_FOLDER, "versions", "0.1.0-pre.9", "agents-runner"),
+      join(home, REMOTE_FOLDER, "versions", "0.1.0-pre.9", "tiller-runner"),
     ),
   ).toBe(true)
 })

@@ -1,4 +1,4 @@
-// `agents-runner start --json` and `stop --json` (runner spec 5.19). The Mac
+// `tiller-runner start --json` and `stop --json` (runner spec 5.19). The Mac
 // app runs them over SSH on a machine that it adds, as a plain process with
 // no service: `start` at each connect, `stop` before a remove or an update.
 // Each prints exactly one JSON line.
@@ -56,6 +56,8 @@ const runFileSchema = z.object({
   build: z.string(),
   binary: z.string(),
   socket: z.string(),
+  /** The version of the runner. A runner from source, or an older one, has none. */
+  version: z.string().nullable().optional(),
 })
 
 export type RunFile = z.infer<typeof runFileSchema>
@@ -75,6 +77,14 @@ export type StartLine =
       socket: string
       id: string
       build: string | null
+      /** The version of the run file, or null with none. */
+      version: string | null
+      /**
+       * `Bun.semver.order` of `version` against the version of this command:
+       * -1 when the runner that serves is older. Null when either one is
+       * missing or is not a version.
+       */
+      order: -1 | 0 | 1 | null
     }
   | {
       ok: true
@@ -88,6 +98,20 @@ export type StartLine =
        * holds the socket, is left, and no second runner starts.
        */
       reason: "start-limit" | "exited" | "timeout"
+      error: string
+    }
+  | {
+      ok: true
+      action: "start"
+      status: "down"
+      /**
+       * A runner of a newer version served this data folder, so it may have
+       * migrated the store. An older runner fails at each start on it, so
+       * `start` starts none.
+       */
+      reason: "newer"
+      /** The version of the served-version file. */
+      version: string
       error: string
     }
   | { ok: false; action: "start"; error: string }
@@ -127,6 +151,8 @@ type Options = {
   command: string[]
   /** The binary that runs this command, which a runner of the run file must run too. */
   execPath: string
+  /** The version of this command, or null from source. */
+  version?: string | null
   startWaitMs?: number
   stopWaitMs?: number
 }
@@ -158,6 +184,58 @@ export function writeRunFile(folder: string, run: RunFile) {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, JSON.stringify(run), { flag: "wx", mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/**
+ * The highest version of a runner that served this data folder. It stays as
+ * long as the folder, so an older runner never starts on a store that a
+ * newer one migrated.
+ */
+export const SERVED_FILE = "served-version"
+
+/**
+ * `Bun.semver.order(a, b)`: -1 when `a` is below `b`. Null when either one is
+ * missing or is not a version, on which `Bun.semver.order` throws.
+ */
+export function versionOrder(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): -1 | 0 | 1 | null {
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return null
+  }
+  try {
+    return Bun.semver.order(a, b)
+  } catch {
+    return null
+  }
+}
+
+/** The version of the served-version file, or null with none. */
+export function readServed(folder: string): string | null {
+  const text = readSmallFile(join(folder, SERVED_FILE), 256)?.trim() ?? ""
+  return text === "" ? null : text
+}
+
+/**
+ * Writes `version` to the served-version file when it is above the one
+ * there, or the file has none or no version. A new file, then a rename, as
+ * for the run file.
+ */
+export function writeServed(folder: string, version: string) {
+  if (versionOrder(version, version) === null) return
+  const served = readServed(folder)
+  const broken = versionOrder(served, served) === null
+  if (!broken && versionOrder(version, served) !== 1) return
+  const path = join(folder, SERVED_FILE)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, `${version}\n`, { flag: "wx", mode: 0o600 })
     renameSync(temp, path)
   } catch (error) {
     rmSync(temp, { force: true })
@@ -310,6 +388,7 @@ function upLine(
   run: RunFile | null,
   started: boolean,
   stale: boolean,
+  own: string | null | undefined,
 ): StartLine {
   return {
     ok: true,
@@ -322,6 +401,8 @@ function upLine(
     socket,
     id,
     build: run?.build ?? null,
+    version: run?.version ?? null,
+    order: versionOrder(run?.version, own),
   }
 }
 
@@ -353,12 +434,20 @@ export async function startRunner(options: Options): Promise<StartLine> {
   const stale = state === "other-binary"
   const info = await readInfo(socket)
   if (info !== null)
-    return upLine(socket, info.id, state === "gone" ? null : run, false, stale)
+    return upLine(
+      socket,
+      info.id,
+      state === "gone" ? null : run,
+      false,
+      stale,
+      options.version,
+    )
   if (run !== null && state !== "gone") {
     // A runner of the run file that does not answer yet: it starts. A runner
     // of another version too, so the store never gets a second runner.
     const up = await waitUp(folder, until, () => false)
-    if (up !== null) return upLine(up.socket, up.id, up.run, false, stale)
+    if (up !== null)
+      return upLine(up.socket, up.id, up.run, false, stale, options.version)
     return {
       ok: true,
       action: "start",
@@ -382,7 +471,22 @@ export async function startRunner(options: Options): Promise<StartLine> {
     }
     await pause(POLL_MS)
     const later = await readInfo(socket)
-    if (later !== null) return upLine(socket, later.id, null, false, false)
+    if (later !== null)
+      return upLine(socket, later.id, null, false, false, options.version)
+  }
+  // A newer runner may have migrated the store. An older runner would fail
+  // at each start on it and use up the start limit (runner issue 27).
+  const own = options.version ?? null
+  const served = readServed(folder)
+  if (served !== null && versionOrder(own, served) === -1) {
+    return {
+      ok: true,
+      action: "start",
+      status: "down",
+      reason: "newer",
+      version: served,
+      error: `A newer runner (${served}) already updated the store on this host, so this app does not start its older runner (${own}). Update the app.`,
+    }
   }
   let child: ReturnType<typeof Bun.spawn>
   try {
@@ -401,7 +505,8 @@ export async function startRunner(options: Options): Promise<StartLine> {
     exit = code
   })
   const up = await waitUp(folder, until, () => exit !== null)
-  if (up !== null) return upLine(up.socket, up.id, up.run, true, false)
+  if (up !== null)
+    return upLine(up.socket, up.id, up.run, true, false, options.version)
   if (exit === 0) {
     // The runner exits 0 before it serves only when it stops the loop.
     return {
@@ -466,7 +571,7 @@ export async function stopRunner(options: Options): Promise<StopLine> {
         action: "stop",
         managed: "other",
         error:
-          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `agents-runner service remove`.",
+          "A runner that `start` did not start serves this data folder. Stop it with the tool that started it, such as `tiller-runner service remove`.",
       }
     }
     return { ok: true, action: "stop", status: "down", stopped: false }
@@ -504,15 +609,16 @@ export async function stopRunner(options: Options): Promise<StopLine> {
 export async function runRemote(
   action: "start" | "stop",
   args: readonly string[],
-  options: { command: string[]; folder?: string },
+  options: { command: string[]; folder?: string; version: string | null },
 ): Promise<number> {
   const line =
     args.length !== 1 || args[0] !== "--json"
-      ? { ok: false, action, error: `Usage: agents-runner ${action} --json` }
+      ? { ok: false, action, error: `Usage: tiller-runner ${action} --json` }
       : await (action === "start" ? startRunner : stopRunner)({
           folder: options.folder ?? defaultDataFolder(),
           command: options.command,
           execPath: process.execPath,
+          version: options.version,
         })
   process.stdout.write(`${JSON.stringify(line)}\n`)
   return line.ok ? 0 : 1

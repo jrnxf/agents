@@ -227,7 +227,7 @@ function imageFile(name: string, bytes: Uint8Array): DriverFile {
     name,
     kind: "image",
     bytes: bytes.byteLength,
-    path: `/home/user/Library/Application Support/agents/threads/t/files/${id.slice(0, 12)}/${name}`,
+    path: `/home/user/Library/Application Support/tiller/threads/t/files/${id.slice(0, 12)}/${name}`,
     mediaType: "image/png",
     width: 16,
     height: 16,

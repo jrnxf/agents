@@ -1,6 +1,6 @@
 # Spec: the owner's git buttons
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-23. Nothing in it is built. 6 issue files are in `issues/`.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-23. Issue 02 is built. The other issues are not built. 10 issue files are in `issues/`.
 Date: 2026-12-24.
 
 The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [thread protocol spec](../thread-protocol/spec.md), the [thread screens spec](../thread-screens/spec.md) section 5.7 and the [hub copy spec](../hub-copy/spec.md) section 5.8.
@@ -101,8 +101,8 @@ A thread with no place, or on the default branch, shows no step. The agent push 
    - If `user.name` or `user.email` is missing from both, the commit refuses with `git_failed`.
    - An agent that can write the global git config can still change the author name. That change runs no program.
    - The name and email go in the environment keys `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`, not in `-c` values. An `author.name` or `committer.name` in the repo's config wins over `-c user.name`. The environment keys win over both.
-   - It runs `git add -N` for new files, then `git commit --only --no-verify --no-gpg-sign -F - -- <paths>`, with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`.
-   - `--no-verify` stops only the `pre-commit` and `commit-msg` hooks. `core.hooksPath=/dev/null` in `SAFE_CONFIG` stops the others of the hooks folder, such as `prepare-commit-msg`, `post-commit` and `reference-transaction`. It does not stop a hook of the config (`hook.<name>.command` with `hook.<name>.event`), which git 2.54 runs, so each git call of the owner commit runs through `git()` of `runner/github/git.ts`, which turns each one off with `hooksOff`. The limit of `hooksOff` holds here too: git reads the config again in the real call, so a hook that an agent adds in that gap still runs, and a commit cannot avoid `reference-transaction`. Before the owner commit ships, it needs a commit path that reads no config an agent can write, or that runs no hook.
+   - It makes the commit with plumbing commands, not `git add -N` and `git commit --only`. `git read-tree <head>` fills a temp index. `git update-index --add --remove -z --stdin` takes the ticked paths: a missing path leaves the index, and a new one joins it. `git write-tree` and `git commit-tree --no-gpg-sign` make the commit, with the message on stdin. `git update-ref` moves the branch from `head` to the new commit. Then `git reset -q <commit> --pathspec-from-file=- --pathspec-file-nul` puts the committed files in the index of the repository, as `git commit --only` does. The ticked paths go on stdin, not as arguments. Each call runs with `SAFE_CONFIG`, `NO_TRACE` and `GIT_LITERAL_PATHSPECS=1`.
+   - The plumbing commands run no `pre-commit`, `commit-msg`, `prepare-commit-msg` or `post-commit` hook. `core.hooksPath=/dev/null` in `SAFE_CONFIG` stops the others of the hooks folder, such as `reference-transaction` and `post-index-change`. It does not stop a hook of the config (`hook.<name>.command` with `hook.<name>.event`), which git 2.54 runs, so each git call of the owner commit runs through `git()` of `runner/github/git.ts`, which turns each one off with `hooksOff`. The limit of `hooksOff` holds here too: git reads the config again in the real call, so a hook that an agent adds in that gap still runs, and a commit cannot avoid `reference-transaction`. Before the owner commit ships, it needs a commit path that reads no config an agent can write, or that runs no hook.
    - `GIT_LITERAL_PATHSPECS=1` makes each path a plain name. Without it, a ticked `[id].tsx` is a glob, and the commit also takes `i.tsx` and `d.tsx`. Each owner git call that takes paths sets it.
 6. The dialog shows two fixed lines: "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push." and "This commit is not signed."
 
@@ -168,7 +168,7 @@ None. Section 6 holds each choice.
 
 ## 8. Waves
 
-The 6 issue files are in `issues/`, one pull request each.
+The 10 issue files are in `issues/`, one pull request each. Issues 07 to 10 came after the waves, and are in no wave.
 
 | Wave | Issues | Waits on |
 |---|---|---|

@@ -113,14 +113,14 @@ export function assetOf(
       return { refused: "This host uses musl libc. The runner needs glibc." }
     }
     if (probe.cpu === "x86_64" || probe.cpu === "amd64") {
-      return { asset: "agents-runner-linux-x64" }
+      return { asset: "tiller-runner-linux-x64" }
     }
     if (probe.cpu === "aarch64" || probe.cpu === "arm64") {
-      return { asset: "agents-runner-linux-arm64" }
+      return { asset: "tiller-runner-linux-arm64" }
     }
   }
   if (probe.os === "Darwin") {
-    if (probe.cpu === "arm64") return { asset: "agents-runner-darwin-arm64" }
+    if (probe.cpu === "arm64") return { asset: "tiller-runner-darwin-arm64" }
     if (probe.cpu === "x86_64") {
       return {
         refused: "An Intel Mac cannot run the runner. It needs Apple silicon.",
@@ -138,7 +138,7 @@ export function missingTool(probe: Probe): string | null {
 }
 
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/
-const ASSET = /^agents-runner-[a-z0-9-]+$/
+const ASSET = /^tiller-runner-[a-z0-9-]+$/
 
 /** A quoted value for sh. The checks let only safe characters through. */
 function quoted(value: string, pattern: RegExp): string {
@@ -148,7 +148,7 @@ function quoted(value: string, pattern: RegExp): string {
 }
 
 function binaryOf(version: string): string {
-  return `"$HOME/${REMOTE_FOLDER}/versions/"${quoted(version, VERSION)}"/agents-runner"`
+  return `"$HOME/${REMOTE_FOLDER}/versions/"${quoted(version, VERSION)}"/tiller-runner"`
 }
 
 /**
@@ -193,7 +193,7 @@ VERSION=${version}
 ASSET=${asset}
 BASE="${RELEASES}/v$VERSION"
 DIR="$HOME/${REMOTE_FOLDER}/versions/$VERSION"
-BIN="$DIR/agents-runner"
+BIN="$DIR/tiller-runner"
 umask 077
 mkdir -p "$DIR" || { printf 'fail other The folder %s cannot be made.\\n' "$DIR"; exit 3; }
 CODE=000
@@ -221,18 +221,18 @@ passes() {
 }
 printf 'step download\\n'
 fetch_or_fail "$BASE/SHA256SUMS" "$DIR/SHA256SUMS" SHA256SUMS
-if [ -x "$BIN" ] && passes agents-runner; then
+if [ -x "$BIN" ] && passes tiller-runner; then
   :
 else
-  rm -f "$DIR/agents-runner.part"
-  fetch_or_fail "$BASE/$ASSET" "$DIR/agents-runner.part" "$ASSET"
-  if ! passes agents-runner.part; then
-    rm -f "$DIR/agents-runner.part"
+  rm -f "$DIR/tiller-runner.part"
+  fetch_or_fail "$BASE/$ASSET" "$DIR/tiller-runner.part" "$ASSET"
+  if ! passes tiller-runner.part; then
+    rm -f "$DIR/tiller-runner.part"
     printf 'fail checksum The download of %s does not match SHA256SUMS, so it was removed.\\n' "$ASSET"
     exit 3
   fi
-  chmod 700 "$DIR/agents-runner.part"
-  mv -f "$DIR/agents-runner.part" "$BIN"
+  chmod 700 "$DIR/tiller-runner.part"
+  mv -f "$DIR/tiller-runner.part" "$BIN"
 fi
 rm -f "$DIR/check.sum" "$DIR/fetch.err"
 printf 'step start\\n'
@@ -249,7 +249,7 @@ export function versionOf(binary: string): string | null {
   const at = binary.lastIndexOf(marker)
   if (at === -1) return null
   const [version, file, ...more] = binary.slice(at + marker.length).split("/")
-  if (version === undefined || file !== "agents-runner" || more.length > 0)
+  if (version === undefined || file !== "tiller-runner" || more.length > 0)
     return null
   return VERSION.test(version) ? version : null
 }
@@ -278,7 +278,7 @@ exec ${bin} start --json
 const STOP_LOOP = `ROOT="$HOME/${REMOTE_FOLDER}"
 stop_runner() {
   others=0
-  for bin in "$ROOT"/versions/*/agents-runner; do
+  for bin in "$ROOT"/versions/*/tiller-runner; do
     [ -x "$bin" ] || continue
     line=$("$bin" stop --json 2>/dev/null)
     case "$line" in
@@ -321,7 +321,7 @@ stop_runner
 exit 0
 `
 
-/** The JSON line of `agents-runner start --json` (runner spec 5.19). */
+/** The JSON line of `tiller-runner start --json` (runner spec 5.19). */
 export const startLineSchema = z.discriminatedUnion("status", [
   z.object({
     ok: z.literal(true),
@@ -335,12 +335,21 @@ export const startLineSchema = z.discriminatedUnion("status", [
     socket: z.string(),
     id: z.string(),
     build: z.string().nullable(),
+    // An older runner gives neither field.
+    version: z.string().nullable().default(null),
+    order: z
+      .union([z.literal(-1), z.literal(0), z.literal(1)])
+      .nullable()
+      .default(null),
   }),
   z.object({
     ok: z.literal(true),
     action: z.literal("start"),
     status: z.literal("down"),
-    reason: z.enum(["start-limit", "exited", "timeout"]),
+    // `newer`: a newer runner served the store, so the runner of this app
+    // does not start. `version` is the one of that newer runner.
+    reason: z.enum(["start-limit", "exited", "timeout", "newer"]),
+    version: z.string().optional(),
     error: z.string(),
   }),
 ])

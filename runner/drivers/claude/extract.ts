@@ -38,7 +38,7 @@ import { pipeline } from "node:stream/promises"
 import { createZstdDecompress } from "node:zlib"
 
 /** The prefix of each extract folder of the runner. */
-const prefix = "agents-runner-cli-"
+const prefix = "tiller-runner-cli-"
 
 export type EmbeddedCli = {
   /** The zstd-compressed CLI. */
@@ -140,7 +140,7 @@ async function writeCopy(file: string, cli: EmbeddedCli) {
 }
 
 /**
- * Removes each `agents-runner-cli-*` folder of `base` but `keep`. It skips a
+ * Removes each `tiller-runner-cli-*` folder of `base` but `keep`. It skips a
  * symlink and a folder of another uid. The SDK's own `claude-agent-sdk-*`
  * folders stay: another SDK app of this user spawns its CLI from one, by a
  * path that it read at its start.
