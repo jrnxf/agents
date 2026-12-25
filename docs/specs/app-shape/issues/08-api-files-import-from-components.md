@@ -19,9 +19,9 @@ An API file that imports a component pulls screen code into each reader of the d
 
 ## What to do
 
-1. Move `effortShown`, `modelShown` and `EffortFace` out of the pickers component, to `web/src/lib/` or to the API layer. The pickers then import them from there.
+1. Move `effortShown`, `modelShown` and `EffortFace` out of the pickers component, to `web/src/lib/`. `new-thread-view.ts:9` already imports from `@/lib/thread-defaults`. The pickers then import them from there.
 2. Raise the toast in the caller of `runner-settings.ts`, not in the API file.
-3. Add a lint rule that refuses an import of `@/components/` in `web/src/api/`.
+3. Add a lint rule that refuses an import of `@/components/` and of `../components/` in `web/src/api/`. A `no-restricted-imports` override replaces the top-level setting, so it must list the `cn` path again, as the `chat/client/threads` override does (`.oxlintrc.json:163-190`).
 
 ## Acceptance check
 
@@ -40,7 +40,7 @@ None.
 <!--
 Sources of each fact:
 - The picker import: read, web/src/api/new-thread-view.ts:4-8 on origin/main 164722353.
-- PR 845 added it: a follow-up list, read again at origin/main 1729d0996.
+- PR 845 added it: commit b0594178 (#845).
 - The toast import and call: read, web/src/api/runner-settings.ts:27 and :112 on origin/main 164722353.
 - The lint rules: read, .oxlintrc.json:113-128 on origin/main 164722353.
 -->
