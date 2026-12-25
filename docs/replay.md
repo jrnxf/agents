@@ -65,6 +65,23 @@ The time of a frame in `frames.json` is `(at - zero) / 1000` seconds. The two cl
 
 The cast costs about 1.4GB of disk for a 327s run, about 19,600 jpgs. It slows the page a little, and a replay that shares the CPU with another one drops frames, so run one at a time. Delete `cast/` when you have read the frames. `frames.json` and `report.md` are small.
 
+## Check the shape of a skeleton
+
+A skeleton must take the shape of the page that loads after it, so nothing moves at the swap. `e2e/shape.ts` checks the protocol new thread page on a narrow phone. It builds a dev web app to `build/web-dev`, which reads the fake thread source in the page, and serves it with the fake service. It holds the fake source for 3s, so the skeleton shows. It opens the page twice: a first visit with an empty browser store, and a repeat visit that reads what the first one saved.
+
+```sh
+bun run shape                # 195x700
+bun run shape --width 390
+```
+
+It writes to `replays/shape-<width>-<time>/`:
+
+- `report.md`: the height and the top of each part (the header, the place label, the chips, the composer) in the skeleton and after load, for each visit.
+- `first-skeleton.png`, `first-loaded.png`, `repeat-skeleton.png`, `repeat-loaded.png`.
+- `shape.json`: each frame where a part moved.
+
+The command exits 1 when a part has another height or top after load. `--hold <ms>` changes the hold, `--height <px>` the height of the page, and `--no-build` uses the build that is there.
+
 ## What a replay does not do
 
 - An approval of the tape is not asked again: the replay runs on as if each call was allowed.
