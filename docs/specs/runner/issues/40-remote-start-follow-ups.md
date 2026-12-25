@@ -58,7 +58,7 @@ Also skip the test on Linux when `statSync("/proc/1").uid === process.getuid()`.
 
 ## Dependencies
 
-None. Runner issue 39 changes the same notice text. The one that lands second rebases on the other. Runner issue 38 adds a test that uses pid 1, so it uses the skip rule of item 3.
+Runner issue 37 changes `stopRunner`, which calls `readInfo` (`runner/remote/start.ts:463`). The one that lands second rebases. Runner issue 39 changes the same notice text. The one that lands second rebases on the other. Runner issue 38 adds a test that uses pid 1, so it uses the skip rule of item 3.
 
 <!--
 Sources of each fact:

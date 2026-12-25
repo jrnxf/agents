@@ -22,7 +22,7 @@ Each claim below names its basis: read, measured or not measured.
 - **Bun has no pidfd call.** On Bun 1.4.5, no key of `Bun`, of `process` or of `os` names a pidfd. `process` has only `kill` for a signal. Basis: measured (on a Mac). So the call needs `bun:ffi`: the functions of glibc 2.36 or newer, or else the raw syscalls through `syscall(2)` of libc.
 - **`bun:ffi` is experimental.** The Bun docs say: "`bun:ffi` is **experimental**, with known bugs and limitations. Do not rely on it in production." They name a Node-API module as the stable path. Basis: read, [Bun FFI](https://bun.sh/docs/api/ffi).
 - **`bun:ffi` in a compiled binary.** The FFI page says nothing on `bun build --compile`. Whether `bun:ffi` works in the compiled binary of `linux-x64` and of `linux-arm64` is not measured. Bun's own FFI test opens `libc.so.6` with `dlopen` under `bun test` (read, [ffi.test.js](https://github.com/oven-sh/bun/blob/main/test/js/bun/ffi/ffi.test.js)), not in a compiled binary.
-- **`syscall(2)` takes a variable count of arguments.** A `dlopen` symbol of `bun:ffi` has a fixed list of arguments. Whether a fixed list works for `syscall` on x64 and on arm64 is not measured. The two glibc functions take a fixed list, so they avoid this question. Basis: read, `sys/pidfd.h` of glibc 2.36.
+- **`syscall(2)` takes a variable count of arguments.** A `dlopen` symbol of `bun:ffi` has a fixed list of arguments. Basis: read, [Bun FFI](https://bun.sh/docs/api/ffi). Whether a fixed list works for `syscall` on x64 and on arm64 is not measured. The two glibc functions take a fixed list, so they avoid this question. Basis of the last sentence: read, [`sys/pidfd.h`](https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/unix/sysv/linux/sys/pidfd.h;hb=glibc-2.36) of glibc 2.36.
 - **The Linux targets use glibc.** `bun-linux-x64` and `bun-linux-arm64` link glibc. Basis: read, [Bun executables](https://github.com/oven-sh/bun/blob/main/docs/compiler/executables.mdx).
 - **CI.** The `check` job runs `bun run check` on `ubuntu-latest`. The `runner-linux` job builds the three targets and runs only the `linux-x64` binary. No job runs the `linux-arm64` binary. Basis: read, `.github/workflows/ci.yml`.
 
@@ -69,4 +69,4 @@ Keep the `bun:ffi` part in one small module that only the Linux path calls.
 
 ## Dependencies
 
-Runner 38 also changes `stopRunner` and `runner/remote/start.ts`. Runner 40 changes `readInfo` in the same file, which `stopRunner` calls. The one that lands second rebases on the other. PR 816 added `stopRunner` and issue 36.
+Runner 38 also changes `stopRunner` and `runner/remote/start.ts`. Runner 40 changes `readInfo` in the same file, which `stopRunner` calls. Each one that lands later rebases on the ones before it. PR 816 added `stopRunner` and issue 36.

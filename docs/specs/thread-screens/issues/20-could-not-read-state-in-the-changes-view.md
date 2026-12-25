@@ -22,7 +22,7 @@ The changes view is how the owner sees what a push will send. A list that goes s
 2. In `readOnce` (`runner/thread/changes.ts:1324`), send that form when a read throws. Keep the timeout backoff as it is.
 3. In the thread panel, show a short line above the list, such as "Could not read the changes. The list may be old." Keep the rows in place, with no layout shift. The next successful read clears it.
 4. Say in the pull request what comparable products show when a git read fails, or say that no data exists.
-5. Decide with the owner whether the `"reading"` form gets an error too, so that the panel can name the cause of a failed first read in place of "Retrying". The panel gets only `changes === "reading"` today (`web/src/components/thread/thread-panel.tsx:756-758`), so it has no cause to name. This is a `chat/protocol` change.
+5. Decide with the owner whether the `"reading"` form gets an error too, so that the panel can name the cause of a failed first read in place of "Retrying". The panel gets only `changes === "reading"` today (`web/src/components/thread/thread-panel.tsx:717` and `:759`), so it has no cause to name. This is a `chat/protocol` change.
 
 `chat/protocol/` was on the stop list of build 3. A change there needs the owner's grant.
 
@@ -30,7 +30,7 @@ The changes view is how the owner sees what a push will send. A list that goes s
 
 - A read that throws after a successful read shows the "could not read" line, and the old rows stay.
 - The next successful read removes the line.
-- A failed first read keeps `"reading"`, as the spec says today.
+- A failed first read keeps `"reading"`, as the spec says today, unless step 5 decides otherwise. A yes in step 5 is built in this pull request or gets a new issue.
 - The pull request records the decision of step 5.
 
 ## Tests
@@ -45,7 +45,7 @@ None. PR 826 (merged) added the lstat check in `unreadable()` and the commit dif
 Sources of each fact:
 - readOnce keeps the last list with no sign of the error: read, runner/thread/changes.ts:1331-1338 on origin/main 16bfeec55 ("Keep the last list, or "reading" until the first successful read."). The re-check cited :1307-1313 on PR 826 head 2b6675bb.
 - An agent could cause this on purpose before PR 826: measured by the PR 826 re-check.
-- The panel gets only changes === "reading" for a first read: read, web/src/components/thread/thread-panel.tsx:756-758 on origin/main 16bfeec55.
+- The panel gets only changes === "reading" for a first read: read, web/src/components/thread/thread-panel.tsx:717 (the type) and :759 (the prop) on origin/main 16bfeec55.
 - On main too: the PR 826 re-check said so before PR 826. After PR 826, the catch block still returns with no sign: read, runner/thread/changes.ts:1331-1338 on origin/main 16bfeec55.
 - PR 826 counts a non-regular file (not a link) as blocked: read, runner/thread/changes.ts:990-996 (doc comment of unreadable) on origin/main 16bfeec55, and measured by the round 3 writer (mutation: lstat removed gives 1 fail).
 - The changes field forms ("reading", object, left out) and "A failed first read keeps reading": read, docs/specs/thread-protocol/spec.md:141-149 on origin/main 16bfeec55.
