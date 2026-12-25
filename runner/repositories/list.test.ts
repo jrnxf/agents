@@ -1154,18 +1154,79 @@ describe("the trust mark", () => {
     const tools = { ...(await import("../system/tools")) }
     mock.module("../system/tools", () => ({
       ...tools,
-      trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+      trustedFile: (path: string) =>
+        path.startsWith("/") ? realpathSync(path) : null,
     }))
     try {
-      for (const program of [
-        join(repo, ".git", "git-crypt"),
-        join(repo, "tools", "git-crypt"),
-      ]) {
+      const away = join(tempFolder("runner-trust-away-"), "git-crypt")
+      writeFileSync(away, "", { mode: 0o755 })
+      for (const [program, target] of [
+        [join(repo, ".git", "git-crypt"), null],
+        [join(repo, "tools", "git-crypt"), null],
+        [join(repo, "link", "git-crypt"), away],
+      ] as const) {
         mkdirSync(dirname(program), { recursive: true })
-        writeFileSync(program, "", { mode: 0o755 })
+        if (target === null) writeFileSync(program, "", { mode: 0o755 })
+        else symlinkSync(target, program)
         git(repo, "config", "filter.git-crypt.clean", `"${program}" clean`)
         const kind = h.core.repositories.trusted(sub).kind
         expect({ program, kind }).toEqual({ program, kind: "commands" })
+      }
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
+  // Bug: the rule took the program of a known tool in the work tree of the
+  // superproject or of the main work tree.
+  test("a known tool program in the superproject or the main work tree is a shell setting", async () => {
+    const h = harness()
+    const git = (cwd: string, ...args: string[]) =>
+      expect(
+        spawnSync("git", [
+          "-c",
+          "user.name=test",
+          "-c",
+          "user.email=test@example.com",
+          "-c",
+          "protocol.file.allow=always",
+          "-C",
+          cwd,
+          ...args,
+        ]).status,
+      ).toBe(0)
+    const source = tempFolder("runner-trust-tool-source-")
+    git(source, "init", "-q")
+    git(source, "commit", "-q", "--allow-empty", "-m", "first")
+    const outer = tempFolder("runner-trust-tool-outer-")
+    git(outer, "init", "-q")
+    git(outer, "submodule", "add", "-q", source, "sub")
+    const docs = join(outer, "docs")
+    mkdirSync(docs)
+    const main = tempFolder("runner-trust-tool-main-")
+    git(main, "init", "-q")
+    git(main, "commit", "-q", "--allow-empty", "-m", "first")
+    const place = tempFolder("runner-trust-tool-place-")
+    const worktree = join(place, "wt")
+    git(main, "worktree", "add", "-q", worktree)
+    await trust(h, docs)
+    await trust(h, place)
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) => (path.startsWith("/") ? path : null),
+    }))
+    try {
+      for (const [folder, config, top] of [
+        [docs, join(outer, "sub"), outer],
+        [worktree, main, main],
+      ] as const) {
+        const program = join(top, "tools", "git-crypt")
+        mkdirSync(dirname(program), { recursive: true })
+        writeFileSync(program, "", { mode: 0o755 })
+        git(config, "config", "filter.git-crypt.clean", `"${program}" clean`)
+        const kind = h.core.repositories.trusted(folder).kind
+        expect({ folder, kind }).toEqual({ folder, kind: "commands" })
       }
     } finally {
       mock.module("../system/tools", () => tools)
@@ -1973,6 +2034,41 @@ describe("a git folder that another thread can write", () => {
 
   // A thread that can write the `.git` file of a worktree can point it to a
   // git folder of its own, with a config that git then runs.
+  // Bug: the rule took the real path of the program of a known tool, past a
+  // link in the folder of another thread.
+  test("a known tool program through a link in another thread's folder is refused", async () => {
+    const folder = repository(tempFolder("runner-trust-tool-"))
+    const other = tempFolder("runner-trust-other-")
+    const target = join(tempFolder("runner-trust-away-"), "git-crypt")
+    writeFileSync(target, "", { mode: 0o755 })
+    const program = join(other, "git-crypt")
+    symlinkSync(target, program)
+    git(folder, "config", "filter.git-crypt.clean", `"${program}" clean`)
+    const { store, repositories } = marked(folder)
+    addThread(store, other)
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      trustedFile: (path: string) =>
+        path.startsWith("/") ? realpathSync(path) : null,
+    }))
+    try {
+      expect(repositories.trusted(folder)).toEqual({
+        kind: "exposed",
+        folder,
+        writer: other,
+        settings: [
+          {
+            key: "filter.git-crypt.clean",
+            file: join(folder, ".git", "config"),
+          },
+        ],
+      })
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
+  })
+
   test("a worktree whose .git file is below another thread is refused", () => {
     const main = repository(tempFolder("runner-trust-main-"))
     const place = tempFolder("runner-trust-place-")

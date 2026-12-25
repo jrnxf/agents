@@ -386,8 +386,9 @@ function addCommand(
  * tool writes for this key, and then only words that the tool writes, with
  * no quote. git-lfs names no path: the shell finds it on the `PATH`. The
  * path of git-crypt is one word, also with a space in it, and must be a
- * file that no agent can write (`trustedFile`): its real path is the one to
- * check. False for each other command: a shell setting.
+ * file that no agent can write (`trustedFile`): the path as written and its
+ * real path both get the check. False for each other command: a shell
+ * setting.
  */
 function commandPaths(
   key: string,
@@ -409,6 +410,7 @@ function commandPaths(
   )
   if (!plain) return false
   if (program.word.includes("/")) {
+    programs.add(program.word)
     programs.add(trustedFile(program.word) ?? program.word)
   }
   return true
@@ -777,6 +779,17 @@ export function findRepository(folder: string): Repository | "none" | null {
   if (!top.ok) return null
   const path = top.out.replace(/\n$/, "")
   return path === "" ? null : { top: path, gitDir, common }
+}
+
+/**
+ * The main work tree of the linked worktree in the folder `folder`, as git
+ * lists it first, or null when git fails.
+ */
+export function mainWorkTree(folder: string): string | null {
+  const run = git(folder, ["worktree", "list", "--porcelain", "-z"])
+  if (!run.ok) return null
+  const first = run.out.split("\0")[0] ?? ""
+  return first.startsWith("worktree ") ? first.slice(9) : null
 }
 
 /**

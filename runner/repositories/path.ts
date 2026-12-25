@@ -28,6 +28,7 @@ import {
 import {
   configPaths,
   findRepository,
+  mainWorkTree,
   readConfig,
   submodulePaths,
   type Setting,
@@ -89,8 +90,9 @@ const MAX_HOPS = 40
  * null when it can write a path of the git folder, and `file`, the old
  * remote file that names a remote with no key, or null.
  * `root` is the root of the work tree of the repository of the thread,
- * from which the refusal names that file, or null. `asks` gives each shell
- * setting of each config that the check read (`ConfigPaths`).
+ * from which the refusal names that file, or null. `main` is the main work
+ * tree of a linked worktree (`mainWorkTree`), or null. `asks` gives each
+ * shell setting of each config that the check read (`ConfigPaths`).
  */
 type Check = {
   seen: Seen[]
@@ -103,6 +105,7 @@ type Check = {
   settings: Setting[] | null
   file: string | null
   root: string | null
+  main: string | null
   asks: (Setting & { value: string })[]
 }
 
@@ -129,6 +132,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     settings: [],
     file: null,
     root: null,
+    main: null,
     asks: [],
   }
 }
@@ -894,8 +898,9 @@ function legacyRemotes(
  * file of the common git folder `common` (`legacyRemotes`). A link to no
  * path on the way to such a repository, outside the work tree, fails closed.
  * A relative program word counts from each folder in `from`. A program of
- * a known tool in the work tree or a git folder of the repository is a
- * shell setting.
+ * a known tool in the work tree or a git folder of the repository, in the
+ * work tree of its superproject (`root`) or in its main work tree (`main`)
+ * is a shell setting.
  * In the config of a git folder that no work tree uses (`unused`), git
  * reads a relative `core.hooksPath` in the work tree that a later `git
  * submodule update` makes, which can be any path of the work tree, so a
@@ -928,7 +933,9 @@ function ownConfig(
     if (!has) check.asks.push(one)
   }
   for (const one of named.asks) ask(one)
-  const folders = [base, gitDir, common].map(spelled)
+  const folders = [base, gitDir, common, check.root, check.main]
+    .filter((one) => one !== null)
+    .map(spelled)
   for (const [program, settings] of named.tools) {
     const ways = follow(program).ways
     if (ways.some((way) => folders.some((folder) => covers(folder, way)))) {
@@ -1125,6 +1132,10 @@ function ownGit(
   // below the `modules` folder of these two (`inside`).
   if (inside === null) {
     check.root = top
+    if (repository.gitDir !== repository.common) {
+      check.main = mainWorkTree(top ?? own)
+      if (check.main === null) return false
+    }
     const paths = [own, common, ...(top === null ? [] : [join(top, ".git")])]
     for (const path of paths) {
       // The thread folders are real paths, as the disk spells them. Git
