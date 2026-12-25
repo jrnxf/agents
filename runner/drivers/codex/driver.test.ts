@@ -876,6 +876,7 @@ test("a Codex thread with no folder takes the read-only sandbox in the auto mode
       startTurn("t1", answer("t1", "Hi.")),
       startTurn("t2", answer("t2", "Hi again.")),
       startTurn("t3", answer("t3", "Once more.")),
+      startTurn("t4", answer("t4", "And again.")),
     ],
     record.sink,
     { options: () => ({ model: "", mode }), folderless: true },
@@ -899,6 +900,13 @@ test("a Codex thread with no folder takes the read-only sandbox in the auto mode
   await driver.start("turn-3", draft("d3", "Once more."))
   await record.ended("turn-3")
   expect(params("turn/start")[2]?.sandboxPolicy).toMatchObject({
+    type: "readOnly",
+  })
+  // A mode that the driver does not know fails closed to read-only.
+  mode = "no-such-mode"
+  await driver.start("turn-4", draft("d4", "And again."))
+  await record.ended("turn-4")
+  expect(params("turn/start")[3]?.sandboxPolicy).toMatchObject({
     type: "readOnly",
   })
 })
