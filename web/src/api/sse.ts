@@ -6,7 +6,6 @@ import {
   follow,
   initialRunView,
   initialSessionView,
-  openStream,
   reduceSessionView,
   segmentOf,
   useSession,
@@ -19,15 +18,17 @@ import * as React from "react"
 
 import { reduceCredentials, type CredentialAction } from "./credential-view"
 import { keys } from "./keys"
+import { initialLiveRuns, parseLiveFrame, reduceLiveRuns } from "./live-frames"
+import { followLive } from "./live-stream"
 import { refresh } from "./refresh"
 import { workspaceChanged } from "./run-changed"
 import { chainSource, oneRun, type ChainRuns } from "./session-source"
+import { tabFetch } from "./tab-streams"
 
 import type {
   ApiCredentialPause,
   ApiLiveFrame,
   ApiLiveRun,
-  ApiRunState,
   RunDetailResponse,
 } from "@platform/http/api-types"
 
@@ -312,94 +313,6 @@ const emptyRunView = initialRunView()
    The live runs stream
 ------------------------------------------------------------------ */
 
-export const initialLiveRuns: ApiLiveRun[] = []
-
-const endedStates = new Set<ApiRunState>(["succeeded", "failed", "cancelled"])
-
-/** The live runs, oldest first. A new snapshot replaces the whole list. */
-export function reduceLiveRuns(
-  runs: ApiLiveRun[],
-  frame: ApiLiveFrame,
-): ApiLiveRun[] {
-  switch (frame.type) {
-    case "snapshot":
-      return frame.runs
-    case "run": {
-      const known = runs.some((r) => r.id === frame.run.id)
-      if (endedStates.has(frame.run.state)) {
-        return known ? runs.filter((r) => r.id !== frame.run.id) : runs
-      }
-      return known
-        ? runs.map((r) => (r.id === frame.run.id ? frame.run : r))
-        : [...runs, frame.run]
-    }
-    case "step": {
-      if (!runs.some((r) => r.id === frame.runId)) return runs
-      return runs.map((r) =>
-        r.id === frame.runId ? { ...r, step: frame.step } : r,
-      )
-    }
-    case "tickets":
-      // No run changed. The hook refreshes the tickets.
-      return runs
-    case "thread":
-      // A snooze, a settle or a title. No run changed. The hook reads the
-      // sidebar.
-      return runs
-    case "workspace":
-      // An ended run, so it is not in the list. The hook reads it again.
-      return runs
-    case "credentials":
-      // No run changed. The hook keeps the open pauses.
-      return runs
-    case "marks":
-      // No run changed. The hook reads the marks again.
-      return runs
-    case "profiles":
-      // No run changed. The hook reads the sidebar and the profiles again.
-      return runs
-  }
-}
-
-// Each frame type of `/api/events`. EventSource hands the hook only the
-// frames whose name it listens to, so a type left out here is dropped with
-// no error. The `satisfies` fails the typecheck when one is missing.
-const liveFrames = {
-  snapshot: true,
-  run: true,
-  step: true,
-  tickets: true,
-  thread: true,
-  workspace: true,
-  credentials: true,
-  marks: true,
-  profiles: true,
-} as const satisfies Record<ApiLiveFrame["type"], true>
-
-const liveEventNames = Object.keys(liveFrames) as ApiLiveFrame["type"][]
-
-const liveFrameTypes = new Set<string>(liveEventNames)
-
-export function parseLiveFrame(
-  event: string,
-  raw: string,
-): ApiLiveFrame | null {
-  let data: unknown
-  try {
-    data = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    return null
-  }
-  if (!("type" in data) || data.type !== event || !liveFrameTypes.has(event)) {
-    return null
-  }
-  // The server wrote the frame. Only its name was checked above.
-  return data as ApiLiveFrame
-}
-
 /**
  * True for each snapshot after the first of one stream: the stream was down,
  * and a run may have ended in the gap that no `run` frame reports.
@@ -454,9 +367,9 @@ export function useLiveRuns(
   React.useEffect(() => {
     if (!enabled) return
     const isResync = snapshotWatch()
-    return openStream({
-      url: () => "/api/events",
-      names: liveEventNames,
+    return followLive({
+      fetch: tabFetch,
+      url: "/api/events",
       onFrame: (name, event) => {
         const frame = parseLiveFrame(name, event.data)
         if (frame === null) return "continue"

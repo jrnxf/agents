@@ -1,6 +1,6 @@
 # A refused systemd install with a linked data path leaves an empty folder
 
-Status: open. Found in the review of PR 780. Not built.
+Status: done in PR 879. Found in the review of PR 780. A refusal of the real path now removes the folders that the install made.
 
 Spec: [the runner](../spec.md), section 5.18, the service command.
 

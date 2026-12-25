@@ -163,6 +163,8 @@ export function RepositoryPicker({
   /** A trigger in place of the picker, as a chip. */
   trigger?: React.ReactElement
 }) {
+  // The item that the keys or the pointer highlight in the menu, if any.
+  const highlighted = React.useRef<ApiRepository | null>(null)
   if (mode.kind === "none") {
     // The label never shrinks: a cut "No repository" loses its meaning. The
     // row of the foot wraps it to a line of its own when it does not fit.
@@ -198,6 +200,9 @@ export function RepositoryPicker({
       onOpenChange={onOpenChange}
       onValueChange={(repository) => {
         if (repository !== null) onPick(repository.name)
+      }}
+      onItemHighlighted={(repository) => {
+        highlighted.current = repository ?? null
       }}
       itemToStringLabel={(repository) => repository.name}
       isItemEqualToValue={(a, b) => a.name === b.name}
@@ -262,6 +267,23 @@ export function RepositoryPicker({
         <ComboboxSearch
           placeholder="Search repositories"
           aria-label="Search repositories"
+          onKeyDown={(event) => {
+            // A start opened the menu, and the list came with the pick of
+            // the last visit but no highlight: Enter starts on that pick,
+            // as the Enter that opened the menu meant.
+            if (
+              event.key !== "Enter" ||
+              asked === null ||
+              highlighted.current !== null ||
+              event.currentTarget.value !== "" ||
+              picked === null
+            ) {
+              return
+            }
+            event.preventBaseUIHandler()
+            event.preventDefault()
+            onPick(picked.name)
+          }}
         />
         {pick.pending ? (
           <div aria-hidden className="flex flex-col gap-1 p-1">

@@ -149,7 +149,7 @@ test("an open thread takes one place: 4 tail streams and its own", async () => {
 
 test("a row answers a second approval and a second failure of its thread", async () => {
   await start()
-  await page.locator('[data-slot="full-list-toggle"]').click()
+  await page.keyboard.press("ControlOrMeta+Shift+L")
   const band = row(w0).locator('[data-slot="band-side"]')
   const approve = band.getByRole("button", { name: "Approve" })
   await expect(approve).toBeEnabled()

@@ -9,18 +9,29 @@ import {
   ArrowRightIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  SearchIcon,
   SquarePenIcon,
 } from "lucide-react"
 import * as React from "react"
 
 import { Lockup } from "@/components/brand"
 import { newThreadPage, newThreadTo } from "@/components/nav"
+import { Kbd } from "@/components/ui/kbd"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
-/** A small icon button of the window bar: 20px, with a 13px icon. */
-export const barButton =
-  "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-fg7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-3.25"
+// A press shrinks a button for 120ms, so each click gets an answer at once.
+// The motion is on transform only. With reduced motion, only the color fades.
+const press =
+  "transition duration-120 ease-out-strong active:scale-94 motion-reduce:transition-colors motion-reduce:active:scale-100"
+
+/** An icon button of the window bar: 24px, with a 16px icon, as each icon of
+ * the sidebar rows. */
+export const barButton = cn(
+  "inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-fg7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-4",
+  press,
+)
 
 /** The lockup of the window bar: 14px tall, the leaf in line with the rows. */
 export function BarLockup() {
@@ -132,7 +143,7 @@ export function WindowCorner({
         aria-label={label}
         aria-keyshortcuts={keyAria(chord)}
         title={`${label} (${keyLabel(chord)})`}
-        className={cn(barButton, "pointer-events-auto ml-1.25")}
+        className={cn(barButton, "pointer-events-auto ml-1.5")}
       >
         {hidden ? (
           <PanelLeftOpenIcon aria-hidden />
@@ -153,7 +164,7 @@ export function CornerSpace() {
       className="invisible flex shrink-0 items-center"
     >
       <BarLockup />
-      <span className="ml-1.25 size-5" />
+      <span className="ml-1.5 size-6" />
     </span>
   )
 }
@@ -167,7 +178,7 @@ export function SidebarTop({ children }: { children?: React.ReactNode }) {
   return (
     <div
       data-slot="sidebar-top"
-      className="flex h-13 shrink-0 items-center pr-2.5 pl-4"
+      className="flex h-13 shrink-0 items-center pr-3 pl-4"
     >
       <CornerSpace />
       {children}
@@ -202,5 +213,64 @@ export function HiddenSidebarBar() {
       </Link>
       <span aria-hidden className="ml-3 h-4 w-px bg-border" />
     </span>
+  )
+}
+
+/**
+ * The row under the top row of a sidebar: Search, which opens the palette,
+ * and New thread at its right. `children` follow them (the key hint of the
+ * full list).
+ */
+export function SearchRow({
+  onSearch,
+  agent,
+  onNavigate,
+  children,
+}: {
+  onSearch: () => void
+  /** The agent of the open page, for the new thread form. */
+  agent?: string
+  onNavigate?: () => void
+  children?: React.ReactNode
+}) {
+  const phone = useIsPhone()
+  const palette = keyRow("palette").chord
+  const newThread = keyRow("new-thread").chord
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-1 px-2">
+      <button
+        type="button"
+        data-slot="search-row"
+        aria-keyshortcuts={keyAria(palette)}
+        onClick={onSearch}
+        className={cn(
+          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md bg-foreground/5 pr-1.5 pl-2.25 text-left text-ui text-muted-foreground outline-none hover:bg-fg7 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+          "transition duration-120 ease-out-strong active:scale-99 motion-reduce:transition-colors motion-reduce:active:scale-100",
+        )}
+      >
+        <SearchIcon aria-hidden className="size-3.5 shrink-0" />
+        Search
+        <Kbd size="sm" className="ml-auto">
+          {keyLabel(palette)}
+        </Kbd>
+      </button>
+      <Link
+        to={newThreadTo(phone)}
+        search={agent === undefined ? {} : { agent }}
+        state={{ startFocus: true }}
+        onClick={onNavigate}
+        data-slot="new-thread-row"
+        aria-label={newThreadPage.label}
+        aria-keyshortcuts={keyAria(newThread)}
+        title={`${newThreadPage.label} (${keyLabel(newThread)})`}
+        className={cn(
+          "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4",
+          press,
+        )}
+      >
+        <SquarePenIcon aria-hidden />
+      </Link>
+      {children}
+    </div>
   )
 }
