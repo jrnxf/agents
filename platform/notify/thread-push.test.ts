@@ -3,8 +3,9 @@
 // watch hears each write through the bus, as in the service.
 //
 // A test that expects no push ends with a new fact on the same thread and
-// waits for its push: the checks of one thread run in order, so that push
-// proves each check before it ran.
+// waits for its push. The checks of one thread run in order. The rename test
+// also waits for the hub ack of the rename: the ack proves that the bus fired
+// for the rename.
 
 import {
   type Entry,
@@ -687,6 +688,66 @@ test("a rename on a stopped thread pushes Failed once", async () => {
       "Stopped: Failed",
       "Stopped: Wants to pr.open",
     ])
+    runner.close()
+  } finally {
+    await watch.stop()
+  }
+})
+
+// A turn after a stop is a new fact, so the next stop pushes again.
+test("a stop after a new turn pushes Failed again", async () => {
+  const fake = fakeChannel()
+  const recent = Date.now() - HOUR
+  const thread = threadOf(
+    "mac-restop",
+    "Restop",
+    [{ at: recent, event: result("success") }],
+    { state: "failed", needsYou: true },
+  )
+  Object.assign(thread.summary, { lastAt: recent, stateSince: recent })
+  const failed = () => fake.sent.filter((n) => n.body === "Failed").length
+  const watch = startThreadPush({
+    db,
+    line,
+    channel: fake.channel,
+    log: () => {},
+  })
+  try {
+    const runner = await connect("mac-restop", [thread])
+    await fake.waitFor(() => failed() === 1)
+    // The provider is back, and a turn ends well.
+    append(runner, thread, [result("success")], {
+      state: "idle",
+      needsYou: false,
+    })
+    const turn = thread.log.entries.length
+    await runner.next(
+      "ack",
+      (a) => a.thread === thread.summary.id && a.seq === turn,
+    )
+    Object.assign(thread.summary, {
+      lastAt: Date.now(),
+      stateSince: Date.now(),
+    })
+    append(runner, thread, [], { state: "failed", needsYou: true })
+    // The second stop claims a new key. Wait 2s at most, so that a test that
+    // fails stops its watch before the next test starts.
+    let keys: string[] = []
+    const until = Date.now() + 2_000
+    while (keys.length < 2 && Date.now() < until) {
+      await Bun.sleep(10)
+      const rows = await db.query(
+        "SELECT key FROM thread_push_claims WHERE thread_id = $1 ORDER BY key",
+        [thread.summary.id],
+      )
+      keys = rows.map((row) => String(row.key))
+    }
+    expect(keys).toEqual([
+      `stop:${thread.log.id}:2`,
+      `stop:${thread.log.id}:${turn}`,
+    ])
+    await fake.waitFor(() => failed() === 2)
+    expect(fake.sent.map(pushOf)).toEqual(["Restop: Failed", "Restop: Failed"])
     runner.close()
   } finally {
     await watch.stop()
