@@ -985,9 +985,13 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
+    // An entry with no turn that `byTurn` put here (a `pr.link` or a
+    // `restart.failed`) does not end the time of the turn.
     const end = running
       ? now
-      : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
+      : (stopAt ??
+        entries.findLast((e) => e.at !== null && e.turn !== null)?.at ??
+        now)
     const steps = shown.map((s) => threadStep(s, folder, waits, end))
     // The end of the turn, by the fold that the runner sets `failed` with,
     // at the time now.
