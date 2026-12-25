@@ -535,3 +535,29 @@ test("each other command is a shell setting", () => {
   // A submodule update with no `!` runs no command.
   expect(read("submodule.lib.update", "rebase").asks).toEqual([])
 })
+
+/** The config of `/r` with the one setting `key` = `value`. */
+function readOne(key: string, value: string) {
+  return configPaths(
+    ["file:/r/.git/config", `${key}\n${value}`, ""].join("\0"),
+    "/h",
+  )
+}
+
+// Bug: git-lfs runs a program of these keys, and the check did not count
+// them as commands.
+test("the lfs keys count as shell settings", () => {
+  for (const key of [
+    "lfs.extension.x.clean",
+    "lfs.extension.x.smudge",
+    "lfs.customtransfer.x.path",
+  ]) {
+    const value = "/usr/local/bin/tool %f"
+    const { asks, commands } = readOne(key, value)
+    expect({ key, asks, commands }).toEqual({
+      key,
+      asks: [{ key, file: "/r/.git/config", value }],
+      commands: true,
+    })
+  }
+})

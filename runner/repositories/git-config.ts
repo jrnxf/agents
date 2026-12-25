@@ -94,6 +94,8 @@ const COMMAND_KEY = new RegExp(
       "imap\\.tunnel",
       "instaweb\\.httpd",
       "svn(-remote\\..+)?\\.authorsprog",
+      "lfs\\.extension\\..+\\.(clean|smudge)",
+      "lfs\\.customtransfer\\..+\\.path",
     ].join("|") +
     ")$",
   "s",
