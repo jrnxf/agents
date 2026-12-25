@@ -362,11 +362,14 @@ export function ProtocolNewThreadPage({
       whileChecking(query.state.data) || retryDown(query),
   })
   const providers = providersQuery.data ?? []
+  // The Usage page shares the providers query, so its cache can hold an old
+  // error. Only an error from this visit counts.
+  const [visitStart] = React.useState(() => Date.now())
+  const providersFailed = failedSoFar(providersQuery, visitStart)
   // The loader does not wait for the providers, so the page can show first.
   // A read again after a failure resets the query to pending, so this keys on
   // a past error, as `repositoriesFailed` does: no bars while the reads fail.
-  const providersLoading =
-    providersQuery.data === undefined && providersQuery.errorUpdateCount === 0
+  const providersLoading = providersQuery.data === undefined && !providersFailed
   const info = infoQuery.data ?? null
   const summaries = threadsQuery.data ?? NO_SUMMARIES
   const missing =
@@ -375,7 +378,7 @@ export function ProtocolNewThreadPage({
     providersQuery.data === undefined
   const failed =
     down ||
-    failedSoFar(providersQuery) ||
+    providersFailed ||
     failedSoFar(infoQuery) ||
     failedSoFar(threadsQuery)
   const unreachable = failed && missing ? RUNNER_DOWN : null
@@ -825,14 +828,18 @@ function TrustDialog({
 /**
  * The read failed. A read again resets a query with no data to pending, so a
  * query with no data keys on a past error: the error line stays through each
- * read again, and the box keeps its height.
+ * read again, and the box keeps its height. An error before `since` (in ms
+ * since the epoch) does not count.
  */
-function failedSoFar(query: {
-  isError: boolean
-  data: unknown
-  errorUpdateCount: number
-}): boolean {
-  return (
-    query.isError || (query.data === undefined && query.errorUpdateCount > 0)
-  )
+function failedSoFar(
+  query: {
+    isError: boolean
+    data: unknown
+    errorUpdateCount: number
+    errorUpdatedAt: number
+  },
+  since = 0,
+): boolean {
+  if (query.errorUpdateCount === 0 || query.errorUpdatedAt < since) return false
+  return query.isError || query.data === undefined
 }
