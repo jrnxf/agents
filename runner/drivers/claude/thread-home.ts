@@ -84,6 +84,15 @@ export async function removeThreadHome(
 ): Promise<void> {
   if (!THREAD.test(thread)) return
   const home = threadHomeOf(dataFolder, thread)
+  // A link or a file at `homes` leads elsewhere: the runner removes nothing
+  // through it.
+  try {
+    if (!(await lstat(dirname(home))).isDirectory()) return
+  } catch (error) {
+    const code = codeOf(error)
+    if (code === "ENOENT" || code === "ENOTDIR") return
+    throw error
+  }
   let isFolder: boolean
   try {
     isFolder = (await lstat(home)).isDirectory()

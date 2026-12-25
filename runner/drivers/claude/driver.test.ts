@@ -2169,6 +2169,7 @@ describe("the deny rules of the checkout of the thread", () => {
       const deny =
         typeof settings === "object" ? settings.permissions?.deny : undefined
       expect(deny).toContain(`Edit(/${tree}/.git)`)
+      expect(settings).toEqual({ permissions: { deny: expect.any(Array) } })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

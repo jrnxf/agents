@@ -420,18 +420,20 @@ const sandboxTail =
 
 /**
  * The first line of a failure of Claude Code or the SDK, with no secret:
- * the owner reads it in the thread and can share it. The runner asks for
- * the sandbox only for a thread with no folder (`folderless`), so a sandbox
- * that cannot start gets a text that says what to do.
+ * the owner reads it in the thread and can share it. For a thread with no
+ * folder (`folderless`), which the runner puts in the sandbox, a sandbox
+ * that cannot start gets a text that says what to do. A thread with a
+ * folder gets the text of Claude Code: only the owner's own settings can
+ * ask for the sandbox there.
  */
-function causeOf(error: unknown): string {
+function causeOf(error: unknown, folderless = false): string {
   const text = error instanceof Error ? error.message : String(error)
   const line = hideProxyUser(text.split("\n")[0] ?? text)
   const safe = scrubSecrets(line, process.env).replace(
     bareUser,
     "$1$2:[redacted]@",
   )
-  if (!sandboxUnavailable(error)) return safe
+  if (!folderless || !sandboxUnavailable(error)) return safe
   return `This thread has no folder, so it runs in a sandbox, and the sandbox cannot start here: ${sandboxCause(safe)}. Start the thread in a folder.`
 }
 
@@ -1254,7 +1256,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       turn,
       failure === null || turn.live.abort.signal.aborted
         ? endResult("driver_failed", unread)
-        : endResult("driver_failed", causeOf(failure), unread),
+        : endResult(
+            "driver_failed",
+            causeOf(failure, config.folderless),
+            unread,
+          ),
     )
     // A Claude Code that did not read a message is stuck: the next message
     // starts a new one.
@@ -1285,7 +1291,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           "driver_failed",
           failure === null
             ? "The Claude Code process ended with no result."
-            : causeOf(failure),
+            : causeOf(failure, config.folderless),
         ),
       )
     }
