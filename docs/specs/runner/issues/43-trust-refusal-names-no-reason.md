@@ -8,8 +8,8 @@ Spec: [the runner](../spec.md), section 5.11, the repository list and the trust 
 
 The trust rule has many reasons to refuse a folder. The code finds the reason, and then drops it. So the text that the owner sees names no cause.
 
-1. **A mark on a folder.** `canHoldMark` (`runner/repositories/path.ts:1273-1295`) checks the home folder, the temp folder, the owner and the write bits of the folder, the files that Claude Code loads, the folders above, the git setup and the ACLs. It returns only a boolean. `add` and `trust` then throw `FolderTooWide` (`runner/repositories/list.ts:143-145` and `:160-162`). Its text is "<folder> is too wide to trust." (`runner/repositories/list.ts:45`). The server sends that text with the code `folder_too_wide` (`runner/server/server.ts:620-622` and `:646-648`).
-2. **A thread in a marked folder.** `trusted` (`runner/repositories/list.ts:176-209`) returns `{ kind: "untrusted" }` with no field (`runner/repositories/list.ts:60`). It returns this kind when no mark covers the folder. It also returns it when a mark covers the folder, but `ownPath` finds a folder or a file on the way that is not the owner's alone (`runner/repositories/path.ts:1219-1244`). The thread host then refuses with "Trust this folder on the Mac first." (`runner/thread/host.ts:678-681` and `:691`). In the second case the folder has a mark already.
+1. **A mark on a folder.** `canHoldMark` (`runner/repositories/path.ts:1278-1300`) checks the home folder, the temp folder, the owner and the write bits of the folder, the files that Claude Code loads, the folders above, the git setup and the ACLs. It returns only a boolean. `add` and `trust` then throw `FolderTooWide` (`runner/repositories/list.ts:145-147` and `:162-164`). Its text is "<folder> cannot be trusted. It failed the trust check, for example because it is too wide, another user can change a part of it, or it holds a path that is not valid UTF-8." (`runner/repositories/list.ts:46`). It lists example causes, but not the one that applies. The server sends that text with the code `folder_too_wide` (`runner/server/server.ts:620-622` and `:646-648`).
+2. **A thread in a marked folder.** `trusted` (`runner/repositories/list.ts:178-211`) returns `{ kind: "untrusted" }` with no field (`runner/repositories/list.ts:62`). It returns this kind when no mark covers the folder. It also returns it when a mark covers the folder, but `ownPath` finds a folder or a file on the way that is not the owner's alone (`runner/repositories/path.ts:1224-1249`). The thread host then refuses with "This folder is not trusted, or it failed the trust check. Trust it again on the Mac." (`runner/thread/host.ts:678-682` and `:692`). In the second case the folder has a mark already.
 
 The spec lists the causes of `folder_too_wide` (`docs/specs/runner/spec.md:563`). With only a boolean, a text can at most repeat that list. It cannot say which cause applies.
 
@@ -23,14 +23,14 @@ The owner cannot fix a refusal without its cause. The text of case 2 asks the ow
 2. Make `ownPath` return the same reason when it refuses with no writer.
 3. Give `FolderTooWide` the reason and the path, and give the `untrusted` kind of `Trust` an optional reason and path.
 4. Write one refusal text for each reason. Each text names the path and the one cause, and says what the owner can do.
-5. Keep "Trust this folder on the Mac first." only for a folder that no mark covers.
+5. Keep "This folder is not trusted, or it failed the trust check. Trust it again on the Mac." only for a folder that no mark covers.
 6. Update section 5.11 with the new texts.
 
 ## Acceptance check
 
 - A folder that another user can write gets a `folder_too_wide` text that names that folder and that cause.
-- A thread in a marked folder, whose folder another user can now write, gets a text that names that folder and that cause, not "Trust this folder on the Mac first."
-- A thread in a folder that no mark covers still gets "Trust this folder on the Mac first."
+- A thread in a marked folder, whose folder another user can now write, gets a text that names that folder and that cause, not "This folder is not trusted, or it failed the trust check. Trust it again on the Mac."
+- A thread in a folder that no mark covers still gets "This folder is not trusted, or it failed the trust check. Trust it again on the Mac."
 - `bun preflight` passes.
 
 ## Tests
@@ -39,18 +39,18 @@ One runner test, bug name "a marked folder that another user can write asks the 
 
 ## Dependencies
 
-Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It does not change `canHoldMark`, the `untrusted` kind or its text. Open PR 853 rewrites both texts that this issue quotes: the `FolderTooWide` text (`list.ts:45`) and the refusal text of the thread host (`host.ts:680`). If PR 853 lands first, the quotes in "What happens", in item 5 of "What to do" and in the acceptance check change to its texts. The one that lands second rebases on the other.
+Open PR 851 changes the `git_folder_exposed` refusal in the same files (`list.ts`, `path.ts` and `host.ts`). It does not change `canHoldMark`, the `untrusted` kind or its text. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:
-- canHoldMark returns a boolean, and its checks: read, runner/repositories/path.ts:1273-1295 on origin/main 16bfeec55.
-- add and trust throw FolderTooWide when canHoldMark is false: read, runner/repositories/list.ts:143-145 and :160-162 on origin/main 16bfeec55.
-- The FolderTooWide text: read, runner/repositories/list.ts:45 on origin/main 16bfeec55.
-- The server sends it as folder_too_wide: read, runner/server/server.ts:620-622 and :646-648 on origin/main 16bfeec55.
-- trusted returns { kind: "untrusted" } with no field: read, runner/repositories/list.ts:60 and :176-209 on origin/main 16bfeec55.
-- ownPath refuses with writer null for a folder or a file that is not the owner's alone: read, runner/repositories/path.ts:1219-1244 on origin/main 16bfeec55.
-- The untrusted refusal text: read, runner/thread/host.ts:678-681 and :691 on origin/main 16bfeec55.
-- The spec lists the causes of folder_too_wide: read, docs/specs/runner/spec.md:563 on origin/main 16bfeec55.
-- The spec quote on git_folder_exposed: read, docs/specs/runner/spec.md:569 on origin/main 16bfeec55.
-- That a marked folder with a folder of another user on the way gets "Trust this folder on the Mac first.": read, not measured.
+- canHoldMark returns a boolean, and its checks: read, runner/repositories/path.ts:1278-1300 on origin/main 18322aa60.
+- add and trust throw FolderTooWide when canHoldMark is false: read, runner/repositories/list.ts:145-147 and :162-164 on origin/main 18322aa60.
+- The FolderTooWide text: read, runner/repositories/list.ts:46 on origin/main 18322aa60.
+- The server sends it as folder_too_wide: read, runner/server/server.ts:620-622 and :646-648 on origin/main 18322aa60.
+- trusted returns { kind: "untrusted" } with no field: read, runner/repositories/list.ts:62 and :178-211 on origin/main 18322aa60.
+- ownPath refuses with writer null for a folder or a file that is not the owner's alone: read, runner/repositories/path.ts:1224-1249 on origin/main 18322aa60.
+- The untrusted refusal text: read, runner/thread/host.ts:678-682 and :692 on origin/main 18322aa60.
+- The spec lists the causes of folder_too_wide: read, docs/specs/runner/spec.md:563 on origin/main 18322aa60.
+- The spec quote on git_folder_exposed: read, docs/specs/runner/spec.md:569 on origin/main 18322aa60.
+- That a marked folder with a folder of another user on the way gets "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.": read, not measured.
 -->

@@ -40,7 +40,7 @@ No new test. Item 1 changes a test. Item 2 changes a comment.
 
 ## Dependencies
 
-None. Runner issue 39 adds a stdout error listener to `runRemote`, in another file.
+No shared code: runner issue 39 adds a stdout error listener to `runRemote`, in another file.
 
 <!--
 Sources of each fact:

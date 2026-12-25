@@ -35,7 +35,7 @@ One runner test, bug name "an E2BIG from long filter driver names blames hooks".
 
 ## Dependencies
 
-Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`).
+Thread protocol issue 22 changes the same file (`runner/thread/changes.ts`). Open PR 859 changes `noFilters` in the same file. The one that lands second rebases on the other.
 
 <!--
 Sources of each fact:

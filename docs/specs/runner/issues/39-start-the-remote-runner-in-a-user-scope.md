@@ -66,7 +66,7 @@ On a Linux host with `KillUserProcesses=yes`:
 
 ## Dependencies
 
-None. PR 816 (merged) added the start and stop commands, the start scripts and the logout notice.
+Runner issue 40 changes the same notice text. The one that lands second rebases on the other. PR 816 (merged) added the start and stop commands, the start scripts and the logout notice.
 
 <!--
 Sources of each fact:
