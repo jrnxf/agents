@@ -38,6 +38,7 @@ import {
   type FakeDriver,
   type FakeTurn,
 } from "../drivers/fake"
+import { LOG_FILE } from "../launchd/log"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
@@ -395,8 +396,38 @@ describe("the server on the Unix socket", () => {
       return { child, info: (await info.json()) as { id: string } }
     }
 
-    return { start, socket }
+    return { start, socket, env }
   }
+
+  // A runner started from a terminal that goes away, or by a parent that
+  // stops reading, died with EPIPE soon after a log line.
+  test("a runner whose stdout closes goes on, and stops cleanly", async () => {
+    const { socket, env } = scriptedRunner()
+    const log = join(env.AGENTS_RUNNER_LOGS, LOG_FILE)
+    const child = Bun.spawn(["bun", join(import.meta.dir, "..", "main.ts")], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    cleanups.push(() => child.kill("SIGKILL"))
+    // Closed before the runner writes its first line.
+    await child.stdout.cancel()
+    const text = () => (existsSync(log) ? readFileSync(log, "utf8") : "")
+    const failed = "stdout failed (EPIPE)"
+    const ready = () =>
+      text().includes("The runner serves") && text().includes(failed)
+    while (!ready() && child.exitCode === null) await Bun.sleep(20)
+    expect(child.exitCode).toBeNull()
+    expect(text()).toContain(failed)
+    const info = await fetch("http://runner/v1/info", {
+      unix: socket,
+    } as RequestInit)
+    expect(info.status).toBe(200)
+    child.kill("SIGTERM")
+    expect(await child.exited).toBe(0)
+    // The stop lines after the failure do not try stdout again.
+    expect(text().split(failed).length - 1).toBe(1)
+  }, 20_000)
 
   test("a thread of an unknown provider cannot start a Claude turn", async () => {
     const { start, socket } = scriptedRunner()

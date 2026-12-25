@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { profileOnPage } from "./profile-view"
+import { fileViews, profileOnPage } from "./profile-view"
 
 import type { RepositoryProfileResponse } from "@platform/http/api-types"
 
@@ -51,4 +51,35 @@ describe("profileOnPage", () => {
     expect(page.profile).toBe(latest)
     expect(page.newer).toBeNull()
   })
+})
+
+// The bug: the profile files are deleted on the default branch, and the
+// page shows no file, though runs still use the approved ones.
+test("a removed profile shows the approved files as removed", () => {
+  const profile: RepositoryProfileResponse = {
+    repository: "example/app",
+    commit: "b".repeat(40),
+    status: "removed",
+    head: null,
+    approved: {
+      files: {
+        fileName: "profile.jsonc",
+        profile: '{ "version": 1 }\n',
+        containerfile: null,
+      },
+      hash: "a".repeat(64),
+      approvedAt: "2026-12-10T00:00:00.000Z",
+      limits: null,
+      overPool: false,
+    },
+    canApprove: false,
+    poolMb: 16_384,
+  }
+
+  const views = fileViews(profile)
+
+  expect(views.map((view) => [view.path, view.state])).toEqual([
+    [".agents/profile.jsonc", "removed"],
+  ])
+  expect(views[0]?.diff?.removed).toBe(1)
 })
