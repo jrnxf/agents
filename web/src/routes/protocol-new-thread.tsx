@@ -62,6 +62,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { type SavedBox, useSavedBox } from "@/hooks/use-saved-box"
 import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
@@ -105,29 +106,6 @@ const CHIP_BARS = [
  * to a second row, so the skeleton takes that height at the same width.
  */
 const DESKTOP_BOX = "new-thread-protocol-composer-box"
-type DesktopBox = { width: number; height: number }
-
-/** Saves the box of the composer while `resting`, and not while hidden. */
-function useSavedDesktopBox(
-  slot: React.RefObject<HTMLDivElement | null>,
-  resting: boolean,
-) {
-  React.useEffect(() => {
-    const root = slot.current?.querySelector<HTMLElement>(
-      "[data-slot=composer]",
-    )
-    if (!resting || !root) return
-    const observer = new ResizeObserver(() => {
-      if (root.clientWidth === 0) return
-      remember(DESKTOP_BOX, {
-        width: root.offsetWidth,
-        height: root.offsetHeight,
-      } satisfies DesktopBox)
-    })
-    observer.observe(root)
-    return () => observer.disconnect()
-  }, [slot, resting])
-}
 
 /**
  * The page while the runner loads: the prompt as it will show, and the box
@@ -144,11 +122,13 @@ function DesktopNewThreadSkeleton() {
   // The saved height, before paint, at the same width.
   React.useLayoutEffect(() => {
     const node = box.current
-    const saved = recall<DesktopBox>(DESKTOP_BOX)
+    const saved = recall<SavedBox>(DESKTOP_BOX)
     if (
       node === null ||
       saved === null ||
       typeof saved.height !== "number" ||
+      // The composer root has no border, so its client width is its whole
+      // width. This box has a border: its whole width is the one to match.
       saved.width !== node.offsetWidth
     ) {
       return
@@ -229,7 +209,10 @@ function recallPhoneShape(): PhoneShape | null {
  * a shape that differs from the saved one is written.
  */
 function useSavedPhoneShape(shape: PhoneShape | null) {
-  const text = shape === null ? null : JSON.stringify(shape)
+  const text = React.useMemo(
+    () => (shape === null ? null : JSON.stringify(shape)),
+    [shape],
+  )
   React.useEffect(() => {
     if (text === null) return
     if (JSON.stringify(recallPhoneShape()) === text) return
@@ -261,13 +244,16 @@ function PhoneNewThreadSkeleton() {
               ))
             : chips.map((label, index) => (
                 // The chip box as the bar: the fill runs under its clear
-                // border, so the bar has the size of the chip. The classes
-                // of the box are the ones of CHIP_BOX.
+                // border, so the bar has the size of the chip. A plain box,
+                // as Skeleton owns its shape: the fill is the one of Skeleton.
                 <div
                   // Two folders can share a label, and the list keeps its order.
                   key={index}
                   aria-hidden
-                  className="inline-flex h-8.5 max-w-full animate-pulse items-center gap-1.5 rounded-lg border border-transparent bg-muted px-3 text-sm text-transparent motion-reduce:animate-none"
+                  className={cn(
+                    CHIP_BOX,
+                    "animate-pulse border-transparent bg-muted text-transparent motion-reduce:animate-none",
+                  )}
                 >
                   <span className="size-4 shrink-0" />
                   <span className="truncate">{label}</span>
@@ -275,12 +261,12 @@ function PhoneNewThreadSkeleton() {
               ))}
         </div>
         {chips !== null && shape?.trust === true && (
-          <p className={TRUST_ROW}>
-            <Skeleton className="size-4 shrink-0" />
+          <p aria-hidden className={TRUST_ROW}>
+            <Skeleton render={<span />} className="size-4 shrink-0" />
             {/* Clear text under a bar: it wraps as the row wraps. */}
             <span className="relative min-w-0 text-transparent">
               {TRUST_ON_MAC}
-              <Skeleton className="absolute inset-0" />
+              <Skeleton render={<span />} className="absolute inset-0" />
             </span>
           </p>
         )}
@@ -524,19 +510,38 @@ export function ProtocolNewThreadPage({
   // trust dialog: a new folder and its trust start on the Mac.
   const phone = useIsPhone()
   const first = listed[0]
-  useSavedPhoneShape(
-    phone && first !== undefined
-      ? {
-          chips: listed.map((one) => one.label),
-          trust: trust.needsTrust(first.folder),
-        }
-      : null,
+  // An empty list saves no chips, so the next skeleton draws no old chips
+  // over "No repository yet". A runner that is down says nothing of the
+  // list, so the last shape stays.
+  const firstNeedsTrust =
+    first !== undefined && phone && trust.needsTrust(first.folder)
+  const phoneShape = React.useMemo<PhoneShape | null>(
+    () =>
+      !phone || missing
+        ? null
+        : {
+            chips: listed.map((one) => one.label),
+            trust: firstNeedsTrust,
+          },
+    [phone, missing, listed, firstNeedsTrust],
   )
+  useSavedPhoneShape(phoneShape)
   const composerSlot = React.useRef<HTMLDivElement>(null)
   const errorLine = reason ?? noProviders ?? error ?? unreachable
-  useSavedDesktopBox(
-    composerSlot,
-    !phone && !missing && errorLine === null && text === "",
+  // The next visit opens on the first folder of the list, the first
+  // provider, and the default mode and place, so a hand pick of any of them
+  // saves no box. The model pick is in the settings, so the next visit
+  // opens with it.
+  const handPicked =
+    (picked !== null && picked.folder !== first?.folder) ||
+    (providerId !== null && providerId !== providers[0]?.id) ||
+    pickedMode !== null ||
+    pickedPlace !== null
+  useSavedBox(
+    DESKTOP_BOX,
+    () =>
+      composerSlot.current?.querySelector<HTMLElement>("[data-slot=composer]"),
+    !phone && !missing && !handPicked && errorLine === null && text === "",
   )
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)

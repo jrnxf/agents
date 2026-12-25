@@ -138,6 +138,34 @@ export function AgentPicker({
  * menu, and the start waits for a pick. An agent with a fixed repository,
  * or with none, shows a plain label.
  */
+/**
+ * Puts focus on `target` when a read again gives the list after a failure,
+ * while `on`. The error line leaves with its Try again control, so focus
+ * that was on it falls to the body. Focus that the owner moved elsewhere
+ * during the read stays there.
+ */
+export function useFocusAfterList(
+  target: React.RefObject<HTMLElement | null>,
+  failed: boolean,
+  listed: boolean,
+  on: boolean,
+) {
+  const wasFailed = React.useRef(false)
+  React.useEffect(() => {
+    if (failed) {
+      wasFailed.current = true
+      return
+    }
+    // A read again in flight: the list may still come.
+    if (!wasFailed.current || !listed) return
+    wasFailed.current = false
+    const active = document.activeElement
+    if (on && (active === null || active === document.body)) {
+      target.current?.focus({ preventScroll: true })
+    }
+  }, [target, failed, listed, on])
+}
+
 export function RepositoryPicker({
   mode,
   pick,
@@ -147,6 +175,7 @@ export function RepositoryPicker({
   asked,
   onPick,
   trigger,
+  listErrorLive,
 }: {
   mode: RepositoryMode
   pick: RepositoryPick
@@ -162,9 +191,20 @@ export function RepositoryPicker({
   onPick: (name: string) => void
   /** A trigger in place of the picker, as a chip. */
   trigger?: React.ReactElement
+  /**
+   * False when the error line of the composer says that the list failed,
+   * so a screen reader hears it once.
+   */
+  listErrorLive: boolean
 }) {
   // The item that the keys or the pointer highlight in the menu, if any.
   const highlighted = React.useRef<ApiRepository | null>(null)
+  // A Try again in the open menu keeps the focus in the menu: on its search
+  // field when the list comes, as the search field holds it at the open.
+  const search = React.useRef<HTMLInputElement>(null)
+  const listShown =
+    !pick.pending && !pick.list.isError && pick.list.data !== undefined
+  useFocusAfterList(search, !pick.pending && !listShown, listShown, open)
   if (mode.kind === "none") {
     // The label never shrinks: a cut "No repository" loses its meaning. The
     // row of the foot wraps it to a line of its own when it does not fit.
@@ -265,6 +305,7 @@ export function RepositoryPicker({
           <p className="border-b px-3 py-2 text-xs font-medium">{asked}</p>
         )}
         <ComboboxSearch
+          ref={search}
           placeholder="Search repositories"
           aria-label="Search repositories"
           onKeyDown={(event) => {
@@ -299,8 +340,7 @@ export function RepositoryPicker({
           </div>
         ) : pick.list.isError || repositories === undefined ? (
           <div className="p-2">
-            {/* The error line of the composer is the live alert. */}
-            <ListError list={pick.list} live={false} />
+            <ListError list={pick.list} live={listErrorLive} />
           </div>
         ) : (
           <>

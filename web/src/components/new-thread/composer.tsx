@@ -29,10 +29,12 @@ import {
   EffortPicker,
   ModelPicker,
   RepositoryPicker,
+  useFocusAfterList,
 } from "@/components/new-thread/pickers"
 import { depart } from "@/components/new-thread/send-motion"
 import { useRepositoryPick } from "@/components/repository-field"
 import { Button } from "@/components/ui/button"
+import { useSavedBox } from "@/hooks/use-saved-box"
 import { useUploads } from "@/hooks/use-uploads"
 import { recall, remember } from "@/lib/remember"
 import {
@@ -60,31 +62,6 @@ export type ComposerHandle = {
  */
 export const COMPOSER_BOX = "new-thread-composer-box"
 export type ComposerBox = { width: number; height: number }
-
-/**
- * Remembers the box of the composer while it is at rest: the shape that the
- * next visit opens with, before the owner types or adds a file.
- */
-function useRestingBox(
-  field: React.RefObject<HTMLTextAreaElement | null>,
-  resting: boolean,
-) {
-  React.useEffect(() => {
-    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
-    if (!resting || !root) return
-    // A hidden composer has no width, and its box must not replace the last
-    // good one.
-    const observer = new ResizeObserver(() => {
-      if (root.clientWidth === 0) return
-      remember(COMPOSER_BOX, {
-        width: root.clientWidth,
-        height: root.offsetHeight,
-      } satisfies ComposerBox)
-    })
-    observer.observe(root)
-    return () => observer.disconnect()
-  }, [field, resting])
-}
 
 /**
  * Where the browser keeps the faces of the foot at rest from the last
@@ -134,31 +111,6 @@ function useHeldBox(
       root.style.minHeight = ""
     }
   }, [field, held])
-}
-
-/**
- * Puts focus on the field when a read again gives the list. The error line
- * leaves with its Try again control, so focus that was on it falls to the
- * body. Focus that the owner moved elsewhere during the read stays there.
- */
-function useFocusAfterList(
-  field: React.RefObject<HTMLTextAreaElement | null>,
-  failed: boolean,
-  listed: boolean,
-) {
-  const wasFailed = React.useRef(false)
-  React.useEffect(() => {
-    if (failed) {
-      wasFailed.current = true
-      return
-    }
-    if (!wasFailed.current) return
-    wasFailed.current = false
-    const active = document.activeElement
-    if (listed && (active === null || active === document.body)) {
-      field.current?.focus({ preventScroll: true })
-    }
-  }, [field, failed, listed])
 }
 
 /** The value, once it has not changed for `ms`. */
@@ -277,6 +229,11 @@ export function NewThreadComposer({
     pickMode &&
     repositoryPick.list.data === undefined &&
     repositoryPick.list.errorUpdateCount > 0
+  // The error line shows one error: a refusal or a failed start comes
+  // before the list error. When the line does not say that the list failed,
+  // the error in the menu is the live alert.
+  const lineSaysListFailed =
+    listFailed && refusal === null && start.error === null
   const listLate =
     pickMode &&
     repositoryPick.pending &&
@@ -293,7 +250,11 @@ export function NewThreadComposer({
     files.uploads.length === 0 &&
     refusal === null &&
     !start.isError
-  useRestingBox(field, resting)
+  useSavedBox(
+    COMPOSER_BOX,
+    () => field.current?.closest<HTMLElement>("[data-slot=composer]"),
+    resting,
+  )
   useRestingFaces(
     agent === undefined
       ? null
@@ -304,7 +265,13 @@ export function NewThreadComposer({
     resting,
   )
   useHeldBox(field, listLate)
-  useFocusAfterList(field, listFailed, repositoryPick.list.data !== undefined)
+  // With the menu open, the menu keeps the focus (RepositoryPicker).
+  useFocusAfterList(
+    field,
+    listFailed,
+    repositoryPick.list.data !== undefined,
+    !repoOpen,
+  )
 
   React.useImperativeHandle(
     ref,
@@ -476,6 +443,7 @@ export function NewThreadComposer({
             pick={repositoryPick}
             cap={agent.workspace?.maxNetwork ?? "none"}
             open={repoOpen}
+            listErrorLive={!lineSaysListFailed}
             onOpenChange={(open) => {
               setRepoOpen(open)
               if (!open) setAsked(null)
@@ -519,7 +487,7 @@ export function NewThreadComposer({
       error={
         refusal ??
         start.error?.message ??
-        (listFailed ? (
+        (lineSaysListFailed ? (
           <>
             Couldn’t read the repositories.
             <Button

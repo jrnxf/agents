@@ -1,4 +1,3 @@
-import { TRUST_KEY } from "@jrnxf/agents/chat/client"
 // The shape check of the protocol new thread page. A dev web build reads
 // the fake thread source in the page, and the fake service serves it. The
 // check holds the fake source a few seconds, so the skeleton shows, then
@@ -13,14 +12,10 @@ import { TRUST_KEY } from "@jrnxf/agents/chat/client"
 //   report.md              the top and the height of each part before and after load
 //
 //   bun run shape [--width 195] [--height 700] [--hold 3000] [--out <dir>]
-//                 [--trusted] [--long] [--no-build]
+//                 [--no-build]
 //
-// With --trusted, the browser trusts every folder, so the page shows no
-// trust row. With --long, the fake repositories get long names.
-//
-// It exits 1 when a part has another top or height after load on the repeat
-// visit, so an agent can loop on it. The report lists the moves of the first
-// visit too. It exits 2 when it cannot measure: a width of 768px or
+// It exits 1 when a part has another top or height after load, so an agent
+// can loop on it. It exits 2 when it cannot measure: a width of 768px or
 // more, a failed build, a timeout or a missing part.
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
@@ -40,26 +35,15 @@ const devDist = join(root, "build/web-dev")
 const PHONE_MAX = 767
 
 // The parts of the page, in the frame that the skeleton and the page share:
-// the header, the repository label, the chips and the trust row of the
-// column, and the composer.
+// the header, the repository label and the chips of the column, and the
+// composer.
 const PARTS = {
   header: `s.children[0]`,
   label: `s.children[1]?.children[0]`,
   chips: `s.children[1]?.children[1]`,
-  trust: `s.children[1]?.children[2]`,
   composer: `s.children[2]?.firstElementChild`,
 }
 type Part = keyof typeof PARTS
-// A part that shows only on some pages: the trust row shows for a folder
-// that the browser does not trust. It must be in both frames or in neither.
-const OPTIONAL: ReadonlySet<Part> = new Set(["trust"])
-
-// The trusted folders of the page: the root holds every folder.
-const TRUST_ALL = `localStorage.setItem(${JSON.stringify(TRUST_KEY)}, '["/"]')`
-
-// The fake repository whose name --long makes long.
-const SHORT_NAME = "example/race-timer"
-const LONG_NAME = "example/race-timer-results-and-split-times-board"
 type Box = { top: number; height: number }
 type Frame = { t: number; busy: boolean } & Partial<Record<Part, Box>>
 
@@ -96,18 +80,12 @@ function log(line: string): void {
 
 /** The parts that are not in the skeleton frame or the loaded frame. */
 function missing(skeleton?: Frame, loaded?: Frame): string[] {
-  return (Object.keys(PARTS) as Part[]).flatMap((part) =>
-    OPTIONAL.has(part)
-      ? []
-      : [
-          ...(skeleton?.[part] === undefined
-            ? [`${part}: not in the skeleton`]
-            : []),
-          ...(loaded?.[part] === undefined
-            ? [`${part}: not on the loaded page`]
-            : []),
-        ],
-  )
+  return (Object.keys(PARTS) as Part[]).flatMap((part) => [
+    ...(skeleton?.[part] === undefined ? [`${part}: not in the skeleton`] : []),
+    ...(loaded?.[part] === undefined
+      ? [`${part}: not on the loaded page`]
+      : []),
+  ])
 }
 
 /** The parts of a loaded frame whose top or height differ in the skeleton. */
@@ -115,10 +93,7 @@ function moved(skeleton: Frame, loaded: Frame): string[] {
   return (Object.keys(PARTS) as Part[]).flatMap((part) => {
     const a = skeleton[part]
     const b = loaded[part]
-    // An optional part that shows on one side only moves the page too.
-    if (a === undefined && b === undefined) return []
-    if (a === undefined) return [`${part}: only on the loaded page`]
-    if (b === undefined) return [`${part}: only in the skeleton`]
+    if (a === undefined || b === undefined) return []
     return a.top === b.top && a.height === b.height
       ? []
       : [
@@ -150,8 +125,6 @@ async function main(): Promise<number> {
       height: { type: "string", default: "700" },
       hold: { type: "string", default: "3000" },
       out: { type: "string" },
-      trusted: { type: "boolean", default: false },
-      long: { type: "boolean", default: false },
       "no-build": { type: "boolean", default: false },
     },
   })
@@ -195,18 +168,11 @@ async function main(): Promise<number> {
       storageState: signedInState(service.session),
     })
     await context.addInitScript(watchParts)
-    if (values.trusted) await context.addInitScript(TRUST_ALL)
     const page = await context.newPage()
     // The skeleton shows while the fake source loads.
     await page.route("**/fake-source-*.js", async (route) => {
       await new Promise((done) => setTimeout(done, Number(values.hold)))
-      if (!values.long) {
-        await route.fallback()
-        return
-      }
-      const response = await route.fetch()
-      const body = (await response.text()).replaceAll(SHORT_NAME, LONG_NAME)
-      await route.fulfill({ response, body })
+      await route.fallback()
     })
     const origin = new URL(service.url).origin
     await page.goto(`${origin}/threads/new`)
@@ -239,14 +205,12 @@ async function main(): Promise<number> {
           ? []
           : moved(skeleton, loaded)
       gaps += lost.length
-      // A first visit has an empty store, so its skeleton cannot know the
-      // shape. Only the repeat visit fails the check.
-      if (name === "repeat") findings += parts.length
+      findings += parts.length
       lines.push("", ...[...lost, ...parts].map((part) => `- ${part}`), "")
     }
     await writeFile(join(out, "report.md"), lines.join("\n"))
     if (gaps > 0) throw new Error(`${gaps} missing parts: ${out}`)
-    log(`${findings} moved parts on the repeat visit: ${out}`)
+    log(`${findings} moved parts: ${out}`)
     return findings > 0 ? 1 : 0
   } finally {
     await browser?.close()
