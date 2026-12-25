@@ -21,7 +21,7 @@ Needs an owner decision. The options:
 
 The reasons for the recommendation:
 
-- Comparable products: the Primer Banner of GitHub draws its primary action as a bordered button, and only a secondary action as plain text ([Banner.tsx](https://github.com/primer/react/blob/main/packages/react/src/Banner/Banner.tsx)). VS Code notifications draw the first action as the primary button ([notificationsViewer.ts](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/browser/parts/notifications/notificationsViewer.ts)). "Try now" is the only action of the row, so both point to a bordered button.
+- Comparable products: the Primer Banner of GitHub draws its primary action as a bordered button, and only a secondary action as plain text ([Banner.tsx](https://github.com/primer/react/blob/4dca8fd23d53c4b5686ac9302d999750942f2590/packages/react/src/Banner/Banner.tsx)). VS Code notifications draw the first action as the primary button ([notificationsViewer.ts](https://github.com/microsoft/vscode/blob/4ae3d1ea094af13320e58b80595a1d7bb1bb5283/src/vs/workbench/browser/parts/notifications/notificationsViewer.ts)). "Try now" is the only action of the row, so both point to a bordered button.
 - In the repo: weak data. The two notice row actions in `web/src` use one ghost (`machines.tsx:542`) and one outline (`machines.tsx:572`). No repo doc holds a button rule.
 
 ## Acceptance check

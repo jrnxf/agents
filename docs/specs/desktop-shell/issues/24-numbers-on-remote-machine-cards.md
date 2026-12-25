@@ -38,7 +38,7 @@ Waits for the tunnel to the socket of the remote runner, the first pull request 
 
 <!--
 Sources of each fact:
-- The card has no numbers: read, docs/specs/desktop-shell/spec.md:644 and :690 (section 5.26, the card) on origin/main 78884c641.
+- The card has no numbers: read, docs/specs/desktop-shell/spec.md:644 and :691 (section 5.26, the card) on origin/main 78884c641.
 - The source of the numbers and the tunnel: read, docs/specs/desktop-shell/spec.md:644 and :684 on origin/main 78884c641.
 - The decision and the route not measured: from the plan of the remote runner build.
 -->

@@ -23,7 +23,7 @@ Needs an owner decision. The options:
 
 The reasons for the recommendation:
 
-- Comparable products: no checked product covers a send during a reconnect. In a near case, Gemini CLI queues a message while the model is busy and sends it when the session is ready ([useMessageQueue.ts](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/ui/hooks/useMessageQueue.ts)). Codex CLI queues a message with Tab while a task runs ([chat_composer.rs](https://github.com/openai/codex/blob/main/codex-rs/tui/src/bottom_pane/chat_composer.rs)).
+- Comparable products: no checked product covers a send during a reconnect. In a near case, Gemini CLI queues a message while the model is busy and sends it when the session is ready ([useMessageQueue.ts](https://github.com/google-gemini/gemini-cli/blob/65067659da4db7a7f354379b7aa118b3cf2b749a/packages/cli/src/ui/hooks/useMessageQueue.ts)). Codex CLI queues a message with Tab while a task runs ([chat_composer.rs](https://github.com/openai/codex/blob/f8cc658d4616a071489aa0d2d67a04b57cb20412/codex-rs/tui/src/bottom_pane/chat_composer.rs)).
 - In the repo: the rule in `AGENTS.md` copies Claude Code, which sends a queued message after a cancel. That is a near case, not the same case, so it is a weak reason. No measure exists of how often the owner sends during a hold.
 
 ## Acceptance check

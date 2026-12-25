@@ -23,8 +23,7 @@ Needs an owner decision. The options:
 
 The reasons for the recommendation:
 
-- Comparable products: Gemini CLI stops the spinner while a tool call waits for confirmation. It shows a still glyph and hides the "Thinking..." text and the timer ([LoadingIndicator.tsx](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/ui/components/LoadingIndicator.tsx), [GeminiRespondingSpinner.tsx](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/ui/components/GeminiRespondingSpinner.tsx)). Codex CLI: not checked.
-- The review of PR 847 said a comparable client drops the work line while it waits for an approval.
+- Comparable products: Gemini CLI stops the spinner while a tool call waits for confirmation. It shows a still glyph and hides the "Thinking..." text and the timer ([LoadingIndicator.tsx](https://github.com/google-gemini/gemini-cli/blob/65067659da4db7a7f354379b7aa118b3cf2b749a/packages/cli/src/ui/components/LoadingIndicator.tsx), [GeminiRespondingSpinner.tsx](https://github.com/google-gemini/gemini-cli/blob/65067659da4db7a7f354379b7aa118b3cf2b749a/packages/cli/src/ui/components/GeminiRespondingSpinner.tsx)). Codex CLI: not checked.
 
 ## Acceptance check
 

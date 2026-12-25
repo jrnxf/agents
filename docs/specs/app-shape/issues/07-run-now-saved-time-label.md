@@ -18,7 +18,9 @@ So on the next visit the skeleton can draw a stale label:
 
 The skeleton shows a wrong time for a moment, and the chip can overflow on a narrow phone.
 
-## Options
+## What to do
+
+Needs an owner decision. The options:
 
 1. Drop the time label below a width.
 2. Move the chip to its own row.
@@ -27,10 +29,10 @@ In both options, save the time, not the text. If a fresh time is needed, compute
 
 Recommended: no data.
 
-- Comparable products: Jenkins computes the next run from the cron spec and shows an absolute time, "would next run at ..." ([TimerTrigger.java](https://github.com/jenkinsci/jenkins/blob/master/core/src/main/java/hudson/triggers/TimerTrigger.java)). How products fit the time in a narrow row: not checked.
+- Comparable products: Jenkins computes the next run from the cron spec and shows an absolute time, "would next run at ..." ([TimerTrigger.java](https://github.com/jenkinsci/jenkins/blob/2677f34e0b9e2ebdd205f723efcd98e86367674f/core/src/main/java/hudson/triggers/TimerTrigger.java)). How products fit the time in a narrow row: not checked.
 - In-app data: none. No measure compares the two options.
 
-## What to do
+The steps:
 
 1. The owner picks an option.
 2. Save the time of each chip, not its label, and make the label at draw time.

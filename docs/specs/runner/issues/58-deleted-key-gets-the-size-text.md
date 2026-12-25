@@ -6,7 +6,7 @@ Spec: [the runner](../spec.md), section 5.2, the store.
 
 ## What happens
 
-`receiptKey` opens the key file and checks it in this order (`runner/store/receipt-key.ts:124-140`):
+`readKey` (`runner/store/receipt-key.ts:105`), which `receiptKey` calls, opens the key file and checks it in this order (`runner/store/receipt-key.ts:124-140`):
 
 1. It is a file (`:126`).
 2. Its size is 32 bytes (`:131`).

@@ -10,7 +10,7 @@ Four tests wait until one Postgres backend waits on a lock. Each one writes its 
 
 - `platform/db/copy.test.ts:281-292`: a `for (;;)` loop that sleeps 10ms. It races the write that should wait (`:293`). When that write wins, the loop has no stop flag, so it polls on after the race.
 - `platform/hub/line.test.ts:728-737`: a `for (;;)` loop with the same query.
-- `platform/tickets/crash.test.ts:227` and `:359`: two `waitUntil` calls, each with its own advisory-lock query.
+- `platform/tickets/crash.test.ts:225` and `:355`: two `waitUntil` calls, each with its own advisory-lock query.
 
 ## Why
 

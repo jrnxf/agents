@@ -8,7 +8,7 @@ Spec: [the desktop shell](../spec.md), section 5.26, a machine over SSH (the ins
 
 The install script puts the runner binary of each app version in its own folder: `$HOME/.tiller/runner/versions/<version>/tiller-runner` (`desktop/main/remote/install.ts:195-196`). It never removes the folder of an older version. So each app update adds one more folder on each remote machine.
 
-The review of PR 816 put each binary at about 200 MB. Not measured here.
+The review of PR 816 put each binary at about 200MB. Not measured here.
 
 ## Why
 
@@ -35,5 +35,5 @@ None.
 <!--
 Sources of each fact:
 - The versions folder and no removal: read, desktop/main/remote/install.ts:6, :190-230 and :281 on origin/main 78884c641.
-- About 200 MB each: from the review of PR 816. Not measured here.
+- About 200MB each: from the review of PR 816. Not measured here.
 -->

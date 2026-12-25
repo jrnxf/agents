@@ -16,7 +16,7 @@ The runner spec says the same: the host "sends it in the `session` frame" (`docs
 
 Each state change of a thread, such as the start or the end of a turn, sends the same list again. That is up to about 36KB per frame for each reader, with no change in it.
 
-Zed and the Agent Client Protocol send the list only when it changes.
+The review of PR 755 says that Zed and the Agent Client Protocol send the list only when it changes. Nobody checked that claim for this issue.
 
 ## What to do
 

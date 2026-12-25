@@ -6,7 +6,7 @@ Spec: [the screens of a thread](../spec.md), section 4, rule 3 (a skeleton in th
 
 ## What happens
 
-`RunSkeleton` draws the run page while it loads: the header, the chat and a composer (`web/src/app/skeletons.tsx:551-596`). It always draws the composer (`skeletons.tsx:584-594`). It saves no state of the last visit that says the page had no composer.
+`RunSkeleton` draws the run page while it loads: the header, the chat and a composer (`web/src/app/skeletons.tsx:551-591`). It always draws the composer (`skeletons.tsx:576-588`). It saves no state of the last visit that says the page had no composer.
 
 So on a run page that shows no composer, the swap from the skeleton to the page moves the content by 39px. The review of open PR 867 measured the 39px on its head.
 
@@ -37,7 +37,7 @@ Open PR 867 changes `RunSkeleton`. If it lands first, this issue builds on it.
 
 <!--
 Sources of each fact:
-- RunSkeleton always draws a composer: read, web/src/app/skeletons.tsx:551-596 on origin/main 78884c641.
+- RunSkeleton always draws a composer: read, web/src/app/skeletons.tsx:551-591 on origin/main 78884c641.
 - The 39px move: measured in the review of PR 867, on its head. Not measured here.
 - A global saved value moves the jump to another kind of run: measured at 195px in PR 867. Not measured here.
 -->
