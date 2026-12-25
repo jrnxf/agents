@@ -299,7 +299,7 @@ export async function noFilters(
     if (match === null) continue
     // The name can be empty: `[filter ""]`, which `filter=` names.
     const [, name = "", kind] = match
-    // Each byte that is not UTF-8 becomes U+FFFD, so the off key would name
+    // Each invalid UTF-8 sequence becomes U+FFFD, so the off key would name
     // another driver.
     if (name.includes("\uFFFD")) throw new GitError(DRIVER_NOT_UTF8)
     names.add(name)
