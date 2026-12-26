@@ -1,6 +1,6 @@
 # A "could not read" state in the changes view
 
-Status: built in branch t3/pick-changes-read-error. Step 5 is a yes (owner pick, 2026-12-26): `changesError` carries the cause next to `"reading"` too, so a failed first read names it in place of "Retrying". The line is 11px, not the 12.5px of the mock, so it stays one 28px row in the panel and two tight lines of 28px at 195px.
+Status: built in PR 1017. Step 5 is a yes (owner pick, 2026-12-26): `changesError` carries the cause next to `"reading"` too, so a failed first read names it in place of "Retrying". The line is 11px, not the 12.5px of the mock, so it stays one 28px row in the panel and two tight lines of 28px at 195px.
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The field is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, "The changes of the place".
 
