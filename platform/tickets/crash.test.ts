@@ -39,6 +39,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { waitForLockWait } from "@/tests/support/lock-wait"
 import {
   spawnService,
   until,
@@ -222,17 +223,14 @@ async function gate(
   let waiting: number | undefined
   return {
     async reached() {
-      waiting = await waitUntil(`a backend at the gate ${name}`, async () => {
-        const [row] = await db.query<{ pid: number }>(
-          `SELECT pid FROM pg_locks
-           WHERE locktype = 'advisory' AND NOT granted
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-             AND classid = 0 AND objid = $1`,
-          [gateKey],
-        )
-        return row?.pid ?? null
+      const pid = await waitForLockWait(db, {
+        what: `backend at the gate ${name}`,
+        advisory: { key: gateKey },
       })
-      return waiting
+      // No signal stops this wait, so it gives a pid or throws.
+      if (pid === null) throw new Error(`The wait at the gate ${name} stopped.`)
+      waiting = pid
+      return pid
     },
     async open() {
       await holder.query("SELECT pg_advisory_unlock($1)", [gateKey])
@@ -352,19 +350,11 @@ test.each([
     const second = await start(setupDone, "finish")
     expect(second.recovered).toEqual([])
     await tick(db)
-    await waitUntil(
-      "the tick that waits for the lock of the loop",
-      async () => {
-        const rows = await db.query(
-          `SELECT 1 FROM pg_locks
-         WHERE locktype = 'advisory' AND NOT granted AND pid <> $1
-           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-           AND NOT (classid = 0 AND objid = $2)`,
-          [dead, gateKey],
-        )
-        return rows.length > 0 ? true : null
-      },
-    )
+    await waitForLockWait(db, {
+      what: "tick that waits for the lock of the loop",
+      advisory: { notKey: gateKey },
+      notPid: dead,
+    })
     await shut.open()
 
     const state = await settled(db)
