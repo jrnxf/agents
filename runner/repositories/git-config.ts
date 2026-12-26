@@ -1219,10 +1219,33 @@ const WRAPPER = new Map<
  * can be the data of git (`filter.x.clean = m4`, `git show x | ed`).
  */
 const RUNS_UNSEEN =
-  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|chrt|taskset|g?tar|bsdtar|cpio|pax|unzip|unar|ditto|7zz?a?|g?patch|ln|rsync|m4|ed|red|ex|sqlite3|dc|bc|gdb|lldb|gnuplot|mysql|psql|mailx?|ftp)$/
+  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|chrt|taskset|g?tar|bsdtar|cpio|pax|unzip|unar|ditto|7zz?a?|g?patch|ln|rsync|m4|ed|red|ex|sqlite3|duckdb|dc|bc|gdb|lldb|gnuplot|mysql|psql|mailx?|s?ftp|lftp|jshell|ghci|octave|julia)$/
 
 /** A path into a git folder, where a file can be a hook (`.git/hooks/x`). */
 const GIT_FOLDER = /(^|\/)\.git(\/|$)/i
+
+/**
+ * True when a part of the glob `word` can match `.git` (`.gi?/hooks`). A
+ * part that starts with `*` or `?` does not match a name that starts with
+ * `.`, but one that starts with `[` counts.
+ */
+function globNamesGit(word: string): boolean {
+  return word.split("/").some((part) => {
+    if (/^[*?]/.test(part)) return false
+    let pattern = ""
+    for (let at = 0; at < part.length; at += 1) {
+      const char = part[at] ?? ""
+      const end = part.indexOf("]", at + 2)
+      if (char === "*") pattern += ".*"
+      else if (char === "?") pattern += "."
+      else if (char === "[" && end > 0) {
+        pattern += "."
+        at = end
+      } else pattern += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    }
+    return new RegExp(`^${pattern}$`, "i").test(".git")
+  })
+}
 
 /**
  * The options of an interpreter or a shell that load more code from a
@@ -1261,7 +1284,8 @@ function plainEnv(word: string): boolean {
 }
 
 /** The keys whose program git gives the file of the work tree as its last word. */
-const APPENDS_FILE = /^(diff\..+\.(textconv|command)|diff\.external)$/s
+const APPENDS_FILE =
+  /^(diff\..+\.(textconv|command)|diff\.external|trailer\..+\.cmd)$/s
 
 /**
  * A simple command with each redirect taken out: `words`, the words left,
@@ -1470,6 +1494,7 @@ function runShape(
       ) {
         blocked = true
       }
+      if ([...globs].some((at) => globNamesGit(words[at] ?? ""))) blocked = true
       // A glob outside quotes that can make a word that starts with `-`
       // makes an option of a file name (`rg x *` with a file `--pre=sh`),
       // also after a `--`, which can be the value of an option (`-e --`).
@@ -1490,7 +1515,8 @@ function runShape(
         continue
       }
       // A wrapper runs the command in its later words (`nice -n 5 sh x`).
-      let name = (words[at] ?? "").split("/").at(-1) ?? ""
+      // The disk of a Mac finds a program in any case (`BASH` runs `bash`).
+      let name = ((words[at] ?? "").split("/").at(-1) ?? "").toLowerCase()
       for (let wrapper = WRAPPER.get(name); wrapper !== undefined;) {
         if (
           name === "env" &&
@@ -1539,7 +1565,7 @@ function runShape(
           else break
         }
         at = next
-        name = (words[at] ?? "").split("/").at(-1) ?? ""
+        name = ((words[at] ?? "").split("/").at(-1) ?? "").toLowerCase()
         wrapper = WRAPPER.get(name)
       }
       const program = words[at]
@@ -1554,6 +1580,14 @@ function runShape(
       if (program.includes("/") || program.startsWith("~")) run(program)
       if (RUNS_UNSEEN.test(name) || SHELL_CHANGE.test(name)) blocked = true
       if (CWD_TOOL.test(name)) cwdCode = true
+      // An editor reads its input as keys (`git show x | vim`), and an
+      // option can make it read commands or load a script (`-es`, `-S x`).
+      if (
+        /^(n?vim?|view|[gm]vim)$/.test(name) &&
+        (/\|/.test(text) || later.some((word) => word.startsWith("-")))
+      ) {
+        blocked = true
+      }
       // A function of the text gets the words of its call as `$1` and `$@`,
       // which count only when git gives them, from the words after the alias.
       if (functions.has(name) && later.length > 0 && positional) blocked = true
@@ -1640,9 +1674,22 @@ function runShape(
         const value = valueOf(word)
         if (value !== null) run(value)
         else if (!word.startsWith("-") && !placeholderIn(word)) run(word)
+        // A value after a letter of a short option (`ssh -Fssh_config`),
+        // which can follow other letters. A value after `=` is read above.
+        if (/^-[A-Za-z]/.test(word) && !word.includes("=")) {
+          for (
+            let letter = 2;
+            letter < word.length && /[A-Za-z]/.test(word[letter - 1] ?? "");
+            letter += 1
+          ) {
+            if (!placeholderIn(word)) run(word.slice(letter))
+          }
+        }
         for (const one of word.split(/[ \t\n"'=,;:()<>|&{}]+/)) {
           if (!one.startsWith("-") && !placeholderIn(one)) run(one)
-          const base = one.split("/").at(-1) ?? ""
+          // An address names no program (`https://x/ftp`).
+          if (word.includes("://")) continue
+          const base = (one.split("/").at(-1) ?? "").toLowerCase()
           if (CWD_TOOL.test(base) || INTERPRETER.test(base)) cwdCode = true
           if (SHELL.test(base)) cwdCode = true
           if (RUNS_UNSEEN.test(base) || SHELL_CHANGE.test(base)) blocked = true
@@ -1699,6 +1746,17 @@ function runShape(
         if (option.kind === "repo") target(option.value)
         if (option.kind === "operand") target(after[at] ?? "")
         else at += option.skip
+      }
+    }
+    // `git mergetool` is a shell script that takes any word that starts
+    // with `--tool` as the tool (`--tools=../x`).
+    if (sub === "mergetool" || sub === "difftool") {
+      for (let at = 0; at < after.length; at += 1) {
+        const word = after[at] ?? ""
+        if (!word.startsWith("--tool")) continue
+        if (word.includes("/") || (after[at + 1] ?? "").includes("/")) {
+          blocked = true
+        }
       }
     }
     // A strategy or a tool with a `/` is a file of the work tree.
@@ -1763,6 +1821,7 @@ function runShape(
       // which is then the code, and GNU ones read on.
       if (
         operands.length > 0 &&
+        !codeOption &&
         data.code !== undefined &&
         (option.kind === "runs" || option.kind === "code")
       ) {
@@ -1905,7 +1964,10 @@ function runShape(
   // shell: no comment, no `;` and no line break end a command.
   if (alias && !command.trimStart().startsWith("!")) {
     const words = gitWords(command)
-    if (words === null || words.some((word) => MOVE_WORD.test(word))) {
+    if (
+      words === null ||
+      words.some((word) => MOVE_WORD.test(word) || GIT_FOLDER.test(word))
+    ) {
       blocked = true
     } else git(words)
     return { runs, cwdCode, blocked }
@@ -2140,7 +2202,8 @@ export function configPaths(
       if (
         /^credential(\..+)?\.helper$/s.test(key) &&
         !/^[!/]/.test(value) &&
-        !addCommand(`git-credential-${value}`, home, mine)
+        (!addCommand(`git-credential-${value}`, home, mine) ||
+          (wordsOf(value)[0] ?? "").includes("/"))
       ) {
         unsafe = true
       }

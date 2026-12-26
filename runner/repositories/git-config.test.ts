@@ -263,6 +263,8 @@ test("a config path that the rule cannot read is unsafe", () => {
     ["core.hooksPath", ":(optional)hooks"],
     ["core.hooksPath", ":(optional)~root/hooks"],
     ["include.path", ":(optional)more.cfg"],
+    // Git runs `git credential-foo/x`, which reads `./git-credential-foo/x`.
+    ["credential.helper", "foo/x"],
   ]
   for (const [key, value] of cases) {
     expect({ key, value, unsafe: unsafe(key ?? "", value ?? "") }).toEqual({
@@ -1004,6 +1006,14 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!awk 'BEGIN{system(\"sh x\")}' -f /dev/null",
     "!sed '1w m3' -f /dev/null f",
     "!awk src/* f",
+    // The tenth review: a Mac finds a program in any case.
+    "!git log | BASH",
+    "!TAR xf a.tar",
+    "!GIT -c alias.y='!./a' y",
+    "!git mergetool --tools=../x",
+    "!git show HEAD:x | vim -es",
+    "worktree add .git/hooks",
+    "!git worktree add .gi?/hooks",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -1019,6 +1029,8 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!ruby -S rake test",
     "!pre-commit run --all-files",
     "!pytest",
+    "!Make",
+    "!PYTHON3 -c 'import foo'",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -1042,6 +1054,7 @@ test("each word of a program that is not a data program may be a file it runs", 
     ["!git push vendor/m HEAD:x", "vendor/m.git"],
     ["!node tools/run", "tools/run.js"],
     ["!awk -f lib /dev/null", "lib.awk"],
+    ["!ssh -Fssh_config host", "ssh_config"],
   ]) {
     expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
       value,
@@ -1074,6 +1087,8 @@ test("each word of a program that is not a data program may be a file it runs", 
     '!git commit -m "fix crash in a.b()"',
     "!git log --grep='Foo.bar()'",
     "!for b in 1 2; do git fetch; done",
+    "!open https://example.com/ftp",
+    "!awk -f prog.awk f -f two.awk",
     "!timeout 5 git fetch",
     "!sed 's/a[0-9]//' f",
   ]) {
@@ -1083,6 +1098,8 @@ test("each word of a program that is not a data program may be a file it runs", 
       cwdCode: false,
     })
   }
+  // Git gives the value of a trailer to its command as a last word.
+  expect(ask("trailer.see.cmd", "env")).toMatchObject({ blocked: true })
   // An option prefix names the file the option runs.
   expect(ask("alias.x", "!less --lesskey-fil=keys")?.runs).toEqual(["keys"])
   // A comment ends at the end of its line.
