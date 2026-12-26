@@ -42,7 +42,7 @@ import { planWindow, resetLabel, wholePercent } from "@/api/usage-view"
 import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
 import { OwnerButtons, useRowCommands } from "@/components/full-list"
 import { SidebarSheetContext } from "@/components/page"
-import { PlaceChip } from "@/components/place-chip"
+import { PlaceLabel } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { useSettings } from "@/components/settings/use-settings"
 import { TaskMark } from "@/components/task-mark"
@@ -322,7 +322,7 @@ function PhoneRow({
       className="flex shrink-0 flex-col gap-0.5 border-b py-2.5 outline-none last:border-b-0 focus-visible:bg-muted active:bg-muted"
     >
       <span className="flex h-4.5 min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <PlaceChip thread={thread} />
+        <PlaceLabel thread={thread} />
         <RepoLabel thread={thread} />
         <RowStatus
           thread={thread}
@@ -472,7 +472,8 @@ function ListSkeleton() {
       {[0, 1, 2].map((n) => (
         <div key={n} className="flex flex-col gap-1.5 border-b py-2.5">
           <div className="flex h-4.5 items-center gap-1.5">
-            <Skeleton shape="chip" className="h-4 w-10" />
+            <Skeleton className="size-3.5" />
+            <Skeleton className="h-3 w-8" />
             <Skeleton className="h-3 w-24" />
             <Skeleton className="ml-auto h-3 w-8" />
           </div>

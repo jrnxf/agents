@@ -1,7 +1,8 @@
-// The place chip of a thread row: "Mac", "Host", or the name of the other
-// Mac that the hub copies the thread from (`owner.name`, hub copy spec
-// 5.13). A hub of today gives no name, so the chip says "Remote". The thin
-// sidebar, the phone list and the Archived view show the same chip.
+// The place of a thread row: a laptop or server icon and "Mac", "Host", or
+// the name of the other Mac that the hub copies the thread from
+// (`owner.name`, hub copy spec 5.13). A hub of today gives no name, so the
+// label says "Remote". The thin sidebar, the phone list and the Archived view
+// show the same label, as T3 Code shows the machine of a thread.
 import { type ListThread } from "@jrnxf/tiller/chat/client"
 import { LaptopIcon, ServerIcon } from "lucide-react"
 
@@ -33,7 +34,7 @@ export function remoteName(thread: ListThread): string | null {
   return name.replace(SHOWS_NOTHING, "") === "" ? null : name
 }
 
-export function PlaceChip({ thread }: { thread: ListThread }) {
+export function PlaceLabel({ thread }: { thread: ListThread }) {
   const PlaceIcon = thread.place === "mac" ? LaptopIcon : ServerIcon
   const name = remoteName(thread)
   const place =
@@ -43,14 +44,14 @@ export function PlaceChip({ thread }: { thread: ListThread }) {
       data-slot="row-place"
       title={name ?? undefined}
       className={cn(
-        "inline-flex h-4 items-center gap-0.75 rounded-xs bg-fg7 pr-1.25 pl-1 chip-size font-medium",
-        // A name keeps its width up to 80px, then ends in an ellipsis. A
-        // chip that shrank with the row would cut a short name and leave a
+        "inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground",
+        // A name keeps its width up to 128px, then ends in an ellipsis. A
+        // label that shrank with the row would cut a short name and leave a
         // long one wide.
-        name === null ? "shrink-0" : "max-w-20 shrink-0",
+        name === null ? "shrink-0" : "max-w-32 shrink-0",
       )}
     >
-      <PlaceIcon aria-hidden className="size-[11px] shrink-0" />
+      <PlaceIcon aria-hidden className="size-3.5 shrink-0" />
       {name === null ? (
         place
       ) : (

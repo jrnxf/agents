@@ -62,6 +62,7 @@ import * as React from "react"
 import { flushSync } from "react-dom"
 
 import { useReportShown, useThreadListSnapshot } from "@/app/thread-list"
+import { AgentMark } from "@/components/agent-mark"
 import {
   BandLead,
   bandsOpenMs,
@@ -74,7 +75,7 @@ import {
   useRowCommands,
   type FullList,
 } from "@/components/full-list"
-import { PlaceChip } from "@/components/place-chip"
+import { PlaceLabel } from "@/components/place-chip"
 import { profileMark, ProfileWaitRows } from "@/components/profile-wait-rows"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
@@ -214,25 +215,15 @@ function useFolds(storageKey: string, max = Number.POSITIVE_INFINITY) {
 }
 
 /**
- * The provider and the model, whole: "claude · Opus 5.5". It is the hover
- * title of a row. A host summary can name no model, and then the row text
- * is already the provider alone, so the row has no title.
+ * The provider and the model, whole: "Claude · Opus 5.5". It is the hover
+ * title and the name of the agent mark of a row. A host summary can name no
+ * model, and then it is the provider alone.
  */
-function engineOf(thread: ListThread): string | undefined {
+function engineOf(thread: ListThread): string {
   const { provider, model } = thread.summary
   return model === ""
-    ? undefined
-    : `${providerLabelOf(provider)} · ${engineText(thread)}`
-}
-
-/**
- * The text of a row at 232px: the model label alone, because the status
- * takes room and the provider would cut the model ("claude · O…"). The
- * provider shows only when the summary names no model.
- */
-function engineText(thread: ListThread): string {
-  const { provider, model } = thread.summary
-  return model === "" ? providerLabelOf(provider) : modelLabel(model)
+    ? providerLabelOf(provider)
+    : `${providerLabelOf(provider)} · ${modelLabel(model)}`
 }
 
 /** The color of the status of a row, by `status.state`: waiting reads in the attention color. */
@@ -281,7 +272,7 @@ export function RowStatus({
       <span
         data-slot="row-status"
         data-state="removed"
-        className="ml-auto flex shrink-0 items-center meta-size text-muted-foreground"
+        className="ml-auto flex shrink-0 items-center text-xs text-muted-foreground"
       >
         Removed
       </span>
@@ -289,7 +280,7 @@ export function RowStatus({
   }
   if (status === null && waiting === 0) return null
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-1.5 meta-size num">
+    <span className="ml-auto flex shrink-0 items-center gap-1.5 text-xs num">
       {waiting > 0 && (
         <span data-slot="row-waiting" className="text-muted-foreground">
           {waiting} waiting
@@ -469,28 +460,12 @@ const ThinRow = React.memo(function ThinRow({
         aria-current={selected ? "page" : undefined}
         title={muted ? "The last state the runner gave" : undefined}
         className={cn(
-          "col-start-1 row-start-1 flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
+          "col-start-1 row-start-1 flex min-w-0 flex-col gap-1 rounded-md px-2 py-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-muted:opacity-55",
           owner === null
             ? "group-hover/row:not-data-holds:not-data-selected:bg-sidebar-accent/60 data-holds:bg-sidebar-accent/40 data-selected:bg-sidebar-accent"
             : "pb-1",
         )}
       >
-        <span className="flex h-4 min-w-0 items-center gap-2 text-xs leading-4">
-          <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <PlaceChip thread={thread} />
-            <span
-              data-slot="row-engine"
-              title={engineOf(thread)}
-              className="truncate font-mono meta-size"
-            >
-              {engineText(thread)}
-            </span>
-          </span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            <TaskMark tasks={summary.tasks} />
-            <RowStatus thread={thread} openCard={openCard} />
-          </span>
-        </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (
             // The room of the fold button, which sits over it: a button
@@ -502,11 +477,19 @@ const ThinRow = React.memo(function ThinRow({
           <span
             data-slot="row-title"
             className={cn(
-              "truncate text-ui text-foreground",
+              "truncate text-sm text-foreground",
               selected && "font-medium",
             )}
           >
             {titleOf(summary)}
+          </span>
+        </span>
+        <span className="flex h-4 min-w-0 items-center gap-2">
+          <PlaceLabel thread={thread} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <TaskMark tasks={summary.tasks} />
+            <RowStatus thread={thread} openCard={openCard} />
+            <AgentMark provider={summary.provider} title={engineOf(thread)} />
           </span>
         </span>
         {owner !== null && <OwnerLine owner={owner} />}
@@ -523,7 +506,7 @@ const ThinRow = React.memo(function ThinRow({
           onClick={() => onToggleFold?.(summary.id)}
           className={cn(
             kidsChip,
-            "absolute top-[26px] left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+            "absolute top-2.5 left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
           )}
         >
           <KidsCount kids={kids} />
@@ -616,13 +599,14 @@ function TreeRows({
                   data-slot="tree-line"
                   className={cn(
                     "absolute -top-0.5 left-[17px] w-px bg-border-strong",
-                    last ? "h-[27px]" : "bottom-0",
+                    last ? "h-[21px]" : "bottom-0",
                   )}
                 />
+                {/* The center of the title line of the child: 8px of row, half of 20px. */}
                 <span
                   aria-hidden
                   data-slot="tree-elbow"
-                  className="absolute top-6 left-[17px] h-px w-[11px] bg-border-strong"
+                  className="absolute top-[18px] left-[17px] h-px w-[11px] bg-border-strong"
                 />
                 <TreeRows node={child} folds={folds} renderRow={renderRow} />
               </div>
@@ -694,7 +678,9 @@ function GroupFace({
         data-slot="group-meta"
         className="ml-auto flex items-center gap-0.5 not-pointer-coarse:group-hover/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger]:focus-visible]/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger][data-popup-open]]/header:invisible"
       >
-        <span className="meta-size font-normal num">{count}</span>
+        <span className="text-xs font-normal text-muted-foreground num">
+          {count}
+        </span>
         <ChevronDownIcon
           aria-hidden
           className={cn(
@@ -708,7 +694,7 @@ function GroupFace({
 }
 
 const headerClass =
-  "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground outline-none"
+  "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-sm font-medium text-foreground/90 outline-none"
 
 /** The header under the pointer while the owner drags it (app shape 06). */
 function LiftedHeader({
@@ -876,14 +862,15 @@ function SkeletonRows() {
         <Skeleton className="h-3 w-24" />
       </div>
       {[0, 1, 2, 3].map((n) => (
-        <div key={n} className="flex flex-col gap-0.5 px-2 py-1.5">
-          <div className="flex h-4 items-center gap-2">
-            <Skeleton shape="chip" className="h-4 w-10" />
-            <Skeleton className="h-3 w-20" />
-            <Skeleton className="ml-auto h-3 w-6" />
-          </div>
+        <div key={n} className="flex flex-col gap-1 px-2 py-2">
           <div className="flex h-5 items-center">
             <Skeleton className={cn("h-3.5", n % 2 === 0 ? "w-40" : "w-32")} />
+          </div>
+          <div className="flex h-4 items-center gap-1.5">
+            <Skeleton className="size-3.5" />
+            <Skeleton className="h-3 w-8" />
+            <Skeleton className="ml-auto h-3 w-6" />
+            <Skeleton shape="mark" className="size-3" />
           </div>
         </div>
       ))}
@@ -918,16 +905,16 @@ type ListItem =
  * header that moves to the top keeps the height that the list measured.
  */
 function estimateOf(item: ListItem | undefined): number {
-  if (item === undefined) return 52
+  if (item === undefined) return 58
   // A node draws its row and each child row under an open fold: an estimate
   // of one row puts the end of the list short until the user scrolls by it.
-  if (item.kind === "node") return 52 * Math.max(1, item.rows.length)
+  if (item.kind === "node") return 58 * Math.max(1, item.rows.length)
   return 36
 }
 
 /** A row of the nav: "Needs you", "Settings", and the rows of the foot slot. */
 export const navRow =
-  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
 
 export function ThinSidebar({
   selectedThread,
@@ -1611,7 +1598,7 @@ export function ThinSidebar({
         }
       }}
       className={cn(
-        "@container/sidebar flex min-h-0 flex-col bg-sidebar text-ui leading-5",
+        "@container/sidebar flex min-h-0 flex-col bg-sidebar text-sm leading-5",
         className,
       )}
     >

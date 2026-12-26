@@ -439,11 +439,6 @@
   font-size: 0.6875rem;
 }
 
-/* The 10.5px of the place chip of a thin row ("Mac", "Host"). */
-@utility chip-size {
-  font-size: 0.65625rem;
-}
-
 /* The dashed ring of a running thin row: 1.25px, in the color of its text.
    It turns with animate-spin-slow. */
 @utility status-ring {
@@ -1045,7 +1040,7 @@
   left: 0;
   z-index: 20;
   /* The aside keeps its 1px border at the right. */
-  width: calc(var(--spacing) * 58 - 1px);
+  width: calc(var(--spacing) * 64 - 1px);
   transition:
     width 280ms cubic-bezier(0.32, 0.72, 0, 1),
     background-color 220ms ease-out;
