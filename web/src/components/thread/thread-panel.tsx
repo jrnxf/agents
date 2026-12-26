@@ -666,9 +666,10 @@ function FileMark({
  * name is the only part of the box that shrinks, so it gets the rest of
  * the box: 40px or more while the box holds the floor and the pills, less
  * when wide counts or "folder not readable" take the room. The marks do
- * not paint over the next part while the box is 72px or wider (the dot
- * and a "new" or "deleted" pill), and every row that the runner makes
- * gets that at 195px. The class names are whole, so Tailwind finds them.
+ * not paint over the next part while the box holds them: 30px plain, 42px
+ * with the dot, 60px with a "new" or "deleted" pill, 72px with both. Every
+ * row that the runner makes has that room in a 195px sheet. The class
+ * names are whole, so Tailwind finds them.
  */
 const QUOTED_ROOM = {
   plain: {
