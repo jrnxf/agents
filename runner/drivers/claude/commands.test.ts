@@ -94,6 +94,24 @@ test("a description shows its HTML escapes as plain text", () => {
   expect(rows[0]?.description).toBe('Wraps <b> & "keeps" it')
 })
 
+test("a link keeps its query, and an escape gives no direction mark", () => {
+  const rows = slashCommands(
+    [
+      sdk("link", {
+        description:
+          "Opens https://example.com/doc?id=1&copy=2 &#x202E;txt.exe",
+        argumentHint: "&lt;file&gt;",
+      }),
+    ],
+    { skills: [], terminal: [] },
+    undefined,
+  )
+  expect(rows[0]?.description).toBe(
+    "Opens https://example.com/doc?id=1&copy=2 txt.exe",
+  )
+  expect(rows[0]?.hint).toBe("<file>")
+})
+
 test("a list goes out once both parts came, and a new list replaces it", () => {
   const sent: SlashCommand[][] = []
   const list = makeCommandList(undefined, (rows) => sent.push(rows))

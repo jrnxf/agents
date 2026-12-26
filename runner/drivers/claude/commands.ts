@@ -4,7 +4,7 @@
 // `commands_changed` message, and the tags (the skills, the commands of the
 // terminal) come in the `init` message. The list goes to the sink once both
 // parts came, and again at each change.
-import { decodeHTML } from "entities"
+import { decodeHTMLStrict } from "entities"
 import { lstatSync } from "node:fs"
 import { join } from "node:path"
 
@@ -76,14 +76,30 @@ function sourceOf(
 }
 
 /**
+ * A control character that is not a space, a zero-width space, a mark of
+ * direction or a byte order mark.
+ */
+const HIDDEN =
+  /(?![\t\n\v\f\r])[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu
+
+/**
+ * The text of a command as the menu shows it. Claude Code sends HTML escapes
+ * (`&lt;`), and the menu shows plain text, never HTML (issue 15). Only a
+ * full escape with its `;` decodes, so `?id=1&copy=2` in a link stays as it
+ * is. A control or direction character that an escape gives is dropped, so
+ * a command of a cloned repository cannot turn its text around.
+ */
+function plain(text: string): string {
+  return decodeHTMLStrict(text).replace(HIDDEN, "")
+}
+
+/**
  * The description on one line, with "…" when it is longer than the cap of
  * the cleaner (`COMMAND_TEXT_MAX`, in code points), so the cleaner keeps it
  * whole.
  */
 function shortened(text: string): string {
-  // Claude Code sends a description with HTML escapes (`&lt;`). The menu
-  // shows plain text, never HTML, so they are decoded here (issue 15).
-  const line = decodeHTML(text).replace(/\s+/g, " ").trim()
+  const line = plain(text).replace(/\s+/g, " ").trim()
   const points = [...line]
   if (points.length <= COMMAND_TEXT_MAX) return line
   return `${points
@@ -107,7 +123,7 @@ export function slashCommands(
     if (tags.terminal.includes(command.name)) continue
     const before = rows.get(command.name)
     if (before !== undefined && command.builtin !== true) continue
-    const hint = command.argumentHint.trim()
+    const hint = plain(command.argumentHint).trim()
     rows.set(command.name, {
       name: command.name,
       description: shortened(command.description),
