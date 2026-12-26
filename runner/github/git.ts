@@ -62,13 +62,17 @@ export const SAFE_CONFIG = [
 /** The lowest git of the runner: git 2.45.0 added `--no-lazy-fetch`. */
 const LOWEST_GIT = { major: 2, minor: 45 }
 
-/** The version problem of each git path, or null when it is new enough. */
-const gitProblems = new Map<string, string | null>()
+/** Each git path whose version is new enough. */
+const goodGits = new Set<string>()
+
+/** The most time that `git --version` may take, as `git-config.ts` gives. */
+const VERSION_LIMIT_MS = 2_000
 
 /**
  * Why the git at `path` cannot take `SAFE_CONFIG`, or null. `git --version`
- * reads no config. An output in another form passes, so the real call
- * still runs and fails with its own text.
+ * reads no config. An output in another form, or a git that takes more
+ * than `VERSION_LIMIT_MS`, passes, so the real call still runs under its
+ * own limit and fails with its own text.
  */
 function gitVersionProblem(path: string): string | null {
   const run = Bun.spawnSync([path, "--version"], {
@@ -76,6 +80,7 @@ function gitVersionProblem(path: string): string | null {
     stdout: "pipe",
     stderr: "ignore",
     env: { ...process.env, LC_ALL: "C", ...NO_TRACE },
+    timeout: VERSION_LIMIT_MS,
   })
   const found = /^git version (\d+)\.(\d+)(\S*)/.exec(run.stdout.toString())
   if (found === null) return null
@@ -93,17 +98,17 @@ function gitVersionProblem(path: string): string | null {
 /**
  * The start of each git call of the runner: the owner's git, then
  * `SAFE_CONFIG`. It throws a `MissingTool` when git is older than 2.45,
- * which refuses `--no-lazy-fetch` with code 129. The version is read once
- * for each git path: an upgrade puts git at another real path.
+ * which refuses `--no-lazy-fetch` with code 129. A good git path is read
+ * once. An old one is read at each call, so an upgrade in place counts at
+ * once.
  */
 export function safeGit(): string[] {
   const path = ownerTool("git")
-  let problem = gitProblems.get(path)
-  if (problem === undefined) {
-    problem = gitVersionProblem(path)
-    gitProblems.set(path, problem)
+  if (!goodGits.has(path)) {
+    const problem = gitVersionProblem(path)
+    if (problem !== null) throw new MissingTool(problem)
+    goodGits.add(path)
   }
-  if (problem !== null) throw new MissingTool(problem)
   return [path, ...SAFE_CONFIG]
 }
 

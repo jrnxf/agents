@@ -35,7 +35,7 @@ import { dirname, join, relative, sep } from "node:path"
 
 import { NO_TRACE, safeGit } from "../github/git"
 import { realFolder } from "../repositories/path"
-import { trustedPath } from "../system/tools"
+import { MissingTool, trustedPath } from "../system/tools"
 
 import type { Runner } from "../core/core"
 
@@ -115,6 +115,17 @@ export function openFileLists(options: {
   }
 
   async function walk(folder: string): Promise<Listed> {
+    try {
+      return await walkOnce(folder)
+    } catch (error) {
+      // A git older than 2.45 gives an empty list, as a failed git does.
+      if (!(error instanceof MissingTool)) throw error
+      console.warn(`The file list of a folder failed: ${error.message}`)
+      return listedOf([], false)
+    }
+  }
+
+  async function walkOnce(folder: string): Promise<Listed> {
     let run = await lsFiles(folder, [])
     if (run.code === 128 && /not a git repository/i.test(run.err)) {
       const repository = await emptyRepository()

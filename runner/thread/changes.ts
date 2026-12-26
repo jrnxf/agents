@@ -136,6 +136,19 @@ export function newChangesMemo(): ChangesMemo {
 }
 
 /**
+ * The start of a git call of the changes view: `safeGit`, with a git older
+ * than 2.45 as a `GitError`, so an owner commit gives its text.
+ */
+function gitStart(): string[] {
+  try {
+    return safeGit()
+  } catch (error) {
+    if (error instanceof MissingTool) throw new GitError(error.message)
+    throw error
+  }
+}
+
+/**
  * Runs git, and gives its output. A code that is not 0 is for the caller.
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
  * aborts. Each call takes `SAFE_CONFIG`, so no hook of a hooks folder,
@@ -241,7 +254,7 @@ async function gitOnce(
   if (signal.aborted) throw new ChangesTimeout()
   const written = typeof input === "string" || input instanceof Uint8Array
   const start = () =>
-    Bun.spawn([...safeGit(), ...args], {
+    Bun.spawn([...gitStart(), ...args], {
       cwd,
       signal,
       stdin: written ? "pipe" : (input ?? "ignore"),
@@ -257,8 +270,6 @@ async function gitOnce(
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
       throw new Error(TOO_MANY_HOOKS, { cause: error })
     }
-    // No git, or one older than 2.45: an owner commit gives the text.
-    if (error instanceof MissingTool) throw new GitError(error.message)
     throw error
   }
   if (names !== undefined) {
@@ -880,7 +891,7 @@ async function countAgainstBlob(
   )
   if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
-  const blob = Bun.spawn([...safeGit(), "cat-file", "blob", before], {
+  const blob = Bun.spawn([...gitStart(), "cat-file", "blob", before], {
     cwd: top,
     signal,
     stdout: "pipe",

@@ -475,7 +475,7 @@ describe("the owner commit", () => {
 
   // Runner issue 44: `SAFE_CONFIG` starts with `--no-lazy-fetch`, which git
   // 2.45 added. An older git exits 129, and no text named the version.
-  test("a git older than 2.45 fails each call with a text that names no version", async () => {
+  test("a git older than 2.45 fails each call with a text that names the version", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
     const real = Bun.which("git") ?? "git"
