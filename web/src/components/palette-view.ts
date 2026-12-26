@@ -16,6 +16,7 @@ import {
   ArchiveIcon,
   InboxIcon,
   Maximize2Icon,
+  MessageCircleIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -25,6 +26,7 @@ import type { KeyId } from "@/lib/keys"
 
 /** A "Go to" item that is not a route: the shell does it. */
 export type PaletteAction =
+  | "new-thread-no-folder"
   | "full-list"
   | "needs-you"
   | "archived"
@@ -62,6 +64,13 @@ export const goToTable: readonly GoTo[] = [
   { id: "needs-you", label: "Needs you", icon: InboxIcon, action: "needs-you" },
   screens.agents,
   { ...newThreadPage, key: "new-thread" },
+  {
+    id: "new-thread-no-folder",
+    label: "New thread with no folder",
+    icon: MessageCircleIcon,
+    key: "new-thread-no-folder",
+    action: "new-thread-no-folder",
+  },
   // The settings dialog opens over the page, each row at its section
   // (settings dialog spec 5.2).
   ...(["machines", "usage", "repositories"] as const).map((id): GoTo => ({
