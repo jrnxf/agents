@@ -1028,6 +1028,21 @@ test("the cause of a failed read hides the folder, the home folder and the user 
   expect(cause("fatal: bad value in=/mnt/alice/x")).toBe(
     "git diff failed: bad value in=/mnt/…/x",
   )
+  // Real git 2.54: the name inside a longer part, in any case, hides the
+  // whole part.
+  expect(
+    cause(
+      "error: unable to normalize alternate object path: /tmp/alice-old/My Old Repo/.git/objects",
+    ),
+  ).toBe(
+    "git diff failed: unable to normalize alternate object path: /tmp/…/My Old Repo/.git/objects",
+  )
+  expect(cause("fatal: unable to read /Volumes/Alice.backup/x: bad")).toBe(
+    "git diff failed: unable to read /Volumes/…/x: bad",
+  )
+  expect(
+    cause("fatal: could not read from remote git@github.com:alice/r.git"),
+  ).toBe("git diff failed: could not read from remote git@github.com:…/r.git")
   expect(cause("fatal: bad config line 3 in file /home/alice/.gitconfig")).toBe(
     "Git cannot read line 3 of the global git config.",
   )
@@ -1036,6 +1051,39 @@ test("the cause of a failed read hides the folder, the home folder and the user 
   expect(
     cause(`error: could not open '${deep}': Permission denied`),
   ).toStartWith("Git may not open a file it needs: could not open 'src/deep/")
+})
+
+// The bug: a user named "app" (common in container images) read
+// "app/[id]/page.tsx" in the folder as "…/[id]/page.tsx". A path in the
+// folder names a file of the place, so it keeps a part named like the user.
+test("a path in the folder keeps a part named like the runner's user", () => {
+  const cause = (user: string, folder: string, err: string) =>
+    readFailure(new GitFailed("diff", 128, gitSaid(err)), {
+      folders: [folder],
+      homes: [`/home/${user}`],
+      user,
+    })
+  // Where the folder ends, and deeper in the path.
+  expect(
+    cause("src", "/home/src/r", "fatal: cannot hash /home/src/r/src/a.ts"),
+  ).toBe("git diff failed: cannot hash src/a.ts")
+  expect(
+    cause(
+      "app",
+      "/srv/w",
+      "fatal: unable to read /srv/w/web/app/[id]/page.tsx: Input/output error",
+    ),
+  ).toBe(
+    "git diff failed: unable to read web/app/[id]/page.tsx: Input/output error",
+  )
+  // A ".." leaves the folder, and another path on the line is not in it.
+  expect(
+    cause(
+      "app",
+      "/srv/w",
+      "fatal: unable to read /srv/w/../app/x and /mnt/app/y",
+    ),
+  ).toBe("git diff failed: unable to read ../…/x and /mnt/…/y")
 })
 
 // The runner's own user, by its real home folder and name.

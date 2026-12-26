@@ -364,7 +364,8 @@ const CONTROL = /[\u0000-\u001f\u007f]/g
 
 /**
  * The first `fatal:` or `error:` line of a git stderr, else its first line,
- * with no prefix and no control character. Uncut, so a match sees all of it.
+ * with no `fatal:`, `error:` or `warning:` prefix and no control character.
+ * Uncut, so a match sees all of it.
  */
 export function gitSaid(err: string): string {
   const lines = err
@@ -373,7 +374,7 @@ export function gitSaid(err: string): string {
     .filter((line) => line !== "")
   const line =
     lines.find((each) => /^(fatal|error): /.test(each)) ?? lines[0] ?? ""
-  return line.replace(/^(fatal|error): /, "").replace(CONTROL, " ")
+  return line.replace(/^(fatal|error|warning): /, "").replace(CONTROL, " ")
 }
 
 /** Text cut to `SAID_CAP` characters. */
@@ -432,12 +433,45 @@ const PATH_ON = /[\p{L}\p{N}_.+\-~@$([{]/u
 /** A character before a path that is not part of a longer path. */
 const PATH_BEFORE = /[\p{L}\p{N}_.+\-/\\]/u
 
+/** A letter or a digit: a user name with one next to it is another word. */
+const LETTER = /[\p{L}\p{N}]/u
+
 /** True when a path part ends at `at`: the end, a "/", or no name goes on. */
 function partEnds(text: string, at: number): boolean {
   const next = text.charAt(at)
   if (next === "") return true
   if (next === ".") return !NAME_ON.test(text.charAt(at + 1))
   return !NAME_ON.test(next)
+}
+
+/** True when the character at `at` is part of a file name ("a-b.c"). */
+function inName(text: string, at: number): boolean {
+  const char = text.charAt(at)
+  if (char === ".") {
+    return (
+      NAME_ON.test(text.charAt(at - 1)) && NAME_ON.test(text.charAt(at + 1))
+    )
+  }
+  return char !== "" && NAME_ON.test(char)
+}
+
+/**
+ * True when a path in the folder ends at `at`: the end, a quote, a URL, or a
+ * new absolute path after a space. So a part with a space ("my dir/a.ts")
+ * stays in the path.
+ */
+function tailEnds(text: string, at: number): boolean {
+  const char = text.charAt(at)
+  if (char === "" || /['"`<>]/.test(char)) return true
+  if (text.startsWith("://", at)) return true
+  if (!/\s/.test(char)) return false
+  const next = text.charAt(at + 1)
+  return (
+    next === "/" ||
+    next === "\\" ||
+    next === "~" ||
+    /^[A-Za-z]:[/\\]/.test(text.slice(at + 1, at + 4))
+  )
 }
 
 /** A place in a text to swap for other text. */
@@ -454,24 +488,56 @@ function each(text: string, needle: string): number[] {
   return found
 }
 
+/** `text` as a pattern that matches it as it is. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")
+}
+
+/**
+ * Where the swap of a root that stands at `start` begins, or -1 when the
+ * root is part of a longer path. A root after "//" or "file://" takes them
+ * along, so "file:///home/<name>/x" reads "~/x".
+ */
+function rootStart(text: string, start: number): number {
+  if (start === 0 || !PATH_BEFORE.test(text.charAt(start - 1))) return start
+  let from = start
+  while (from > 0 && text.charAt(from - 1) === "/") from--
+  if (from === start) return -1
+  if (
+    text.slice(Math.max(0, from - 5), from).toLowerCase() === "file:" &&
+    !NAME_ON.test(text.charAt(from - 6))
+  ) {
+    from -= 5
+  }
+  return from > 0 && PATH_BEFORE.test(text.charAt(from - 1)) ? -1 : from
+}
+
+/** True when `text` holds a ".." part: a path that leaves the folder. */
+const UP = /(^|[/\\])\.\.([/\\]|$)/
+
 /**
  * `text` with the exact prefixes of `roots` swapped (thread protocol spec
  * 5.3): the folder for nothing, so a path in it reads relative ("." for the
- * folder itself), the home folder for "~", and the user name, where it is
- * one path part of its own, for "…". Every other character stays. One
- * `indexOf` scan for each root, so the cost is linear in the text.
+ * folder itself, "this folder" at the end of a sentence), the home folder
+ * for "~", and each path part that holds the user name, in any case, for
+ * "…". A part of a path in the folder keeps the name: it names a file of
+ * the place, not the user. Every other character stays. One scan for each
+ * root, so the cost is linear in the text.
  */
 export function hidePaths(text: string, roots: HiddenRoots): string {
   const swaps: Swap[] = []
+  // The paths in the folder: from the end of the folder to the end of the path.
+  const tails: { start: number; end: number }[] = []
   const prefix = (root: string, to: string) => {
     const path = root.replace(/\/+$/, "")
     if (path === "") return
     for (const start of each(text, path)) {
-      if (start > 0 && PATH_BEFORE.test(text.charAt(start - 1))) continue
+      const from = rootStart(text, start)
+      if (from === -1) continue
       // A drive ("C:/Users/<name>") is a longer path: the name rule hides it.
       if (
         /(^|[^\p{L}\p{N}])[A-Za-z]:$/u.test(
-          text.slice(Math.max(0, start - 3), start),
+          text.slice(Math.max(0, from - 3), from),
         )
       ) {
         continue
@@ -479,26 +545,68 @@ export function hidePaths(text: string, roots: HiddenRoots): string {
       const end = start + path.length
       if (!partEnds(text, end)) continue
       if (to !== "") {
-        swaps.push({ start, end, to })
+        swaps.push({ start: from, end, to })
       } else if (
         text.charAt(end) === "/" &&
         PATH_ON.test(text.charAt(end + 1))
       ) {
         // A path in the folder: "<folder>/src/a.ts" reads "src/a.ts".
-        swaps.push({ start, end: end + 1, to: "" })
+        swaps.push({ start: from, end: end + 1, to: "" })
+        const last = tails.at(-1)
+        let stop = last !== undefined && end < last.end ? last.end : end + 1
+        while (!tailEnds(text, stop)) stop++
+        tails.push({ start: end + 1, end: stop })
+      } else if (
+        text.charAt(end) === "." &&
+        (end + 1 === text.length || /\s/.test(text.charAt(end + 1)))
+      ) {
+        // The folder ends a sentence: "." and the full stop would read "..".
+        swaps.push({ start: from, end, to: "this folder" })
       } else {
-        swaps.push({ start, end, to: "." })
+        swaps.push({ start: from, end, to: "." })
       }
     }
   }
   for (const folder of roots.folders) prefix(folder, "")
   for (const home of roots.homes) prefix(home, "~")
   if (roots.user !== "") {
-    for (const start of each(text, roots.user)) {
+    // The whole part that holds the name, in any case: "/tmp/<Name>-old/x"
+    // reads "/tmp/…/x". A part is read once.
+    let taken = 0
+    const name = new RegExp(literal(roots.user), "giu")
+    for (const match of text.matchAll(name)) {
+      const at = match.index
+      const after = at + match[0].length
+      if (at < taken) continue
+      if (LETTER.test(text.charAt(at - 1)) || LETTER.test(text.charAt(after))) {
+        continue
+      }
+      let start = at
+      while (start > taken && inName(text, start - 1)) start--
+      let end = after
+      while (inName(text, end)) end++
+      taken = end
+      // A part after a separator, or the path of a remote such as
+      // "git@github.com:<name>/r.git".
       const before = text.charAt(start - 1)
-      if (before !== "/" && before !== "\\" && before !== "~") continue
-      const end = start + roots.user.length
-      if (partEnds(text, end)) swaps.push({ start, end, to: "…" })
+      if (
+        !/[/\\~]/.test(before) &&
+        !(
+          before === ":" &&
+          /@[\p{L}\p{N}.-]+$/u.test(
+            text.slice(Math.max(0, start - 256), start - 1),
+          )
+        )
+      ) {
+        continue
+      }
+      // A part of a path in the folder names a file of the place
+      // ("app/[id]/page.tsx"), unless a ".." before it leaves the folder.
+      const tail = tails.find((one) => one.start <= start && start < one.end)
+      if (tail !== undefined && !UP.test(text.slice(tail.start, start))) {
+        continue
+      }
+      swaps.push({ start, end, to: "…" })
     }
   }
   if (swaps.length === 0) return text
@@ -550,7 +658,8 @@ function knownRefusal(said: string, roots: HiddenRoots): string | null {
       config[2] === "blob"
         ? "a git config blob"
         : configScope(config[3] ?? "", roots)
-    return `Git cannot read line ${config[1]} of ${where}.`
+    // A config path of any length: cut as every other cause.
+    return cut(`Git cannot read line ${config[1]} of ${where}.`)
   }
   if (/index file (smaller than expected|corrupt)|bad index file/.test(said)) {
     return "The git index of this folder is damaged."
