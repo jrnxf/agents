@@ -171,6 +171,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
 | `unreadable` | `true` for a name that is not valid UTF-8, starts with `"` or holds a control byte (below 0x20, or 0x7f). `path` is then the name as git quotes it with `core.quotePath=true` (`"n\376"`) |
+| `unsearchable` | `true`, with `uncounted`, for a file in a folder that the runner cannot search (mode 000 or 644): the runner cannot compare the file or open it, and the work tree state is unknown. The row has no `deleted` mark. When the index holds the file as in `HEAD`, the `uncommitted` row is no known change, so the `branch` row of the same path gets no `uncommitted` mark. When the index lacks it (a staged removal) or holds a staged edit, the next commit changes it, so the `branch` row keeps `uncommitted` |
 
 A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: git compares the work tree file with the old blob of each view. Appending one line counts as one addition and no removals. Identical contents count as zero additions and zero removals.
 
@@ -316,6 +317,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Hub to runner | `watch` | An app watches this thread now, or no app does |
 | Runner to hub | `delta`, `snapshot` | The live frames of a watched thread |
 | Hub to runner | `command` | A command from the mailbox |
+| Hub to runner | `files` | After `welcome`: the ids of the files that the entries of the live copies of the runner name and that the hub lacks, at most 1,000 in one frame (hub copy spec 5.10). The runner sends each one that its store holds. A runner of before skips the frame (rule 7), so it needs no new version |
 | Runner to hub | `receipt` | The receipt of a command |
 | Runner to hub | `gone` | The owner deleted this thread |
 | Runner to hub | `machine` | The numbers of the Mac, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }` (hub copy spec 5.12). The hub keeps the last one |

@@ -463,7 +463,7 @@ test("the host threads show once each, in their repository group", async () => {
   }
   const fetch: Fetch = async (input) =>
     Response.json(answers[new URL(input).pathname] ?? {})
-  const rows = await readHostThreads(fetch, "http://host.test")
+  const { rows } = await readHostThreads(fetch, "http://host.test")
   const joined = joinLists(
     [{ source: "host", kind: "host", summaries: rows, loaded: true }],
     null,
@@ -1045,6 +1045,57 @@ test("a host Dismiss resolves and clears the row when the read after it fails", 
   await list.dismiss("chain-failed")
   expect(settles).toEqual(["/api/threads/chain-failed/settle"])
   expect(list.snapshot().needsYou.size).toBe(0)
+})
+
+// Bug: a profile that waits for approval is missing from the Needs you
+// count (desktop shell issue 21).
+test("a run profile that waits for approval counts in Needs you, with no thread that needs you", async () => {
+  const fetch: Fetch = async (input) => {
+    const { pathname } = new URL(input)
+    if (pathname === "/api/threads/sidebar") {
+      return Response.json({
+        needsYou: [],
+        profiles: [
+          {
+            repository: "acme/api",
+            state: "valid",
+            changed: false,
+            since: "2026-12-20T09:00:00.000Z",
+          },
+          // A state of a newer host still needs you.
+          {
+            repository: "acme/site",
+            state: "expired",
+            changed: false,
+            since: "2026-12-21T09:00:00.000Z",
+          },
+        ],
+        working: [],
+        snoozed: [],
+        settled: [hostThread("chain-web")],
+        settledCursor: null,
+      })
+    }
+    return Response.json({ threads: [], nextCursor: null })
+  }
+  const list = createThreadList({
+    sources: [{ key: "host", kind: "host", baseUrl: "http://host.test" }],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  const snapshot = await until(list, (s) => s.loaded)
+
+  expect(snapshot.needsYou.size).toBe(0)
+  expect(snapshot.counts.needYou).toBe(2)
+  // The filter leads to the profiles, newest wait first.
+  expect(snapshot.profileWaits.map((wait) => wait.repository)).toEqual([
+    "acme/site",
+    "acme/api",
+  ])
 })
 
 test("a sign-in change while the list stream is down reaches the panel", async () => {

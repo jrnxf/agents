@@ -186,16 +186,33 @@ export type RepositoryRow = {
 export type RunnerFolder = { folder: string; repository: string | null }
 
 /**
+ * The repositories of the host that no thread may name yet, each list as
+ * the host gives it. Each one is required, so a caller cannot leave one out
+ * (desktop shell issue 22).
+ */
+export type HostRepositories = {
+  /** The repositories with a mark (`/api/repository-marks`). */
+  marks: readonly string[]
+  /** The repositories whose run profile waits for the owner. */
+  waits: readonly string[]
+  /** The repositories with an approved run profile (the same read). */
+  profiled: readonly string[]
+  /** The folders of the runner's repository list. */
+  folders: readonly RunnerFolder[]
+}
+
+/**
  * The rows of the Repositories screen: one for each folder in the places of
  * the summaries, then each folder of the runner's list that no summary
- * names, then each repository of the host list that no row names yet. The
- * groups keep the order of the list, and the others follow by name.
+ * names, then each repository of the host that no row names yet. The groups
+ * keep the order of the list, and the others follow by name. The screen and
+ * the count of its Workspace row both read these rows, so the two agree.
  */
 export function repositoryRows(
   groups: readonly ThreadGroup[],
-  hostRepositories: readonly string[],
-  runnerFolders: readonly RunnerFolder[] = [],
+  host: HostRepositories,
 ): RepositoryRow[] {
+  const hostRepositories = [...host.marks, ...host.waits, ...host.profiled]
   const rows: RepositoryRow[] = groups.map((group) => {
     const repository = group.place.repository?.trim() ?? ""
     return {
@@ -215,7 +232,7 @@ export function repositoryRows(
       group.threads.map((thread) => thread.summary.place.folder),
     ),
   )
-  const added = runnerFolders
+  const added = host.folders
     .filter((one) => !folders.has(one.folder))
     .map((one): RepositoryRow => {
       const name = one.repository?.trim() ?? ""

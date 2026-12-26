@@ -28,13 +28,9 @@ import {
   protocolRepositoriesQuery,
   useRunnerFolders,
 } from "@/api/protocol-source"
-import {
-  repositoryImagesQuery,
-  repositoryMarksQuery,
-  sidebarQuery,
-} from "@/api/queries"
-import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { repositoryImagesQuery } from "@/api/queries"
+import { type RepositoryRow } from "@/api/workspace-view"
+import { useRepositoryRows } from "@/app/repository-rows"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { TrustDialog } from "@/components/trust-dialog"
@@ -44,6 +40,7 @@ import { toast } from "@/components/ui/toast"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
+import { repositoryParams } from "@/lib/repository-params"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
@@ -60,17 +57,6 @@ const columns =
 const wideCell = "hidden truncate text-xs text-muted-foreground sm:block"
 
 const head = "truncate text-xs font-medium text-muted-foreground"
-
-/**
- * The route params of a repository name. The name keeps each slash after
- * the first (`group/sub/app`), and the router encodes it as one segment.
- */
-function repositoryParams(repository: string): { owner: string; name: string } {
-  const slash = repository.indexOf("/")
-  return slash === -1
-    ? { owner: repository, name: "" }
-    : { owner: repository.slice(0, slash), name: repository.slice(slash + 1) }
-}
 
 /**
  * The default mode of the new threads of a row: its own setting, else the
@@ -246,16 +232,6 @@ function Head() {
   )
 }
 
-function useProfileWaits() {
-  const { data } = useQuery({
-    ...sidebarQuery,
-    enabled: readsHost,
-    select: (sidebar) =>
-      sidebar.profiles.map((need) => need.repository.toLowerCase()),
-  })
-  return React.useMemo(() => new Set(data), [data])
-}
-
 /** The line when the runner does not answer "Trust and add". */
 const ADD_RUNNER_DOWN =
   "The runner did not answer. Add it again when it answers."
@@ -412,44 +388,26 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
 }
 
 export function RepositoriesScreen() {
-  const waits = useProfileWaits()
-  const snapshot = useThreadListSnapshot()
-  const { data: marks, isPending: marksPending } = useQuery({
-    ...repositoryMarksQuery,
-    enabled: readsHost,
-  })
-  const settings = useAppSettings()
-  const runnerFolders = useRunnerFolders()
-  const { data: images, isError } = useQuery({
+  const { rows, settled, waits } = useRepositoryRows()
+  // Only this screen needs Podman: each row shows its image placeholder
+  // until this read answers.
+  const { data: images, isError: imagesFailed } = useQuery({
     ...repositoryImagesQuery,
     enabled: readsHost,
   })
-  const rows = React.useMemo(
-    () =>
-      repositoryRows(
-        snapshot.groups,
-        [
-          ...(marks ?? []).map((mark) => mark.repository),
-          ...Object.keys(images ?? {}),
-          ...waits,
-        ],
-        runnerFolders ?? [],
-      ),
-    [snapshot.groups, marks, images, waits, runnerFolders],
-  )
+  const settings = useAppSettings()
+  // Null when the source has no runner list: then "Add a repository" hides.
+  const runnerFolders = useRunnerFolders()
   function imageFor(row: RepositoryRow): ImageStatus {
     const key = row.repository?.toLowerCase()
     if (!key) return null
     if (waits.has(key)) return { state: "waits" }
-    if (isError) return null
+    if (imagesFailed) return null
     return images === undefined ? undefined : (images[key] ?? { state: "none" })
   }
-  if (
-    !snapshot.loaded ||
-    (readsHost && marksPending) ||
-    runnerFolders === undefined
-  )
-    return <RepositoriesSkeleton />
+  // The rows wait for each read of them, so none comes in under the
+  // owner's pointer. The images do not hold them back.
+  if (!settled) return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories">
