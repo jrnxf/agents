@@ -9,7 +9,6 @@ import { describe, expect, test } from "bun:test"
 
 import {
   buildTranscript,
-  formatAmount,
   headLine,
   liveTotals,
   runStateOf,
@@ -567,9 +566,9 @@ describe("formats", () => {
     expect(formatCost(0)).toBe("$0.00")
     expect(formatCost(0.0042)).toBe("$0.004")
     expect(formatCost(0.0231)).toBe("$0.02")
-    expect(formatAmount(0)).toBe("$0.00")
-    expect(formatAmount(0.0003)).toBe("<$0.001")
-    expect(formatAmount(0.004)).toBe("$0.004")
+    expect(formatCost(0.0003)).toBe("<$0.001")
+    // Three decimals round $0.0097 up to a cent, so it takes the cent form.
+    expect(formatCost(0.0097)).toBe("$0.01")
   })
 })
 
