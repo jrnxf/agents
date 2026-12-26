@@ -29,9 +29,12 @@ import {
 import { request as httpsRequest, type Agent } from "node:https"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { createBrotliDecompress, createGunzip } from "node:zlib"
 
 import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../contract"
 import { runnerWatch, type RunnerWatch } from "./runner-watch"
+
+import type { Transform } from "node:stream"
 
 /**
  * The socket of the runner in its data folder (runner spec, section 5.7).
@@ -198,46 +201,84 @@ function answerHeaders(
 }
 
 /**
+ * A decoder for the `Content-Encoding` of an answer that the bridge asked
+ * for (`HUB_ACCEPT_ENCODING`), or null for a body that passes as it is.
+ */
+function decoderOf(answer: IncomingMessage): Transform | null {
+  const encoding = answer.headers["content-encoding"]?.trim().toLowerCase()
+  if (encoding === "br") return createBrotliDecompress()
+  if (encoding === "gzip") return createGunzip()
+  return null
+}
+
+/**
  * The answer body as a web stream, with no buffer: each chunk of the socket
  * goes on as it comes, so an SSE frame reaches the window when the runner
  * writes it. A cancel of the window destroys the request to the socket.
+ * With a decoder, the body is the decoded bytes: the decoder gives out each
+ * chunk that it can decode at once, so a frame that the source flushed is
+ * not held back.
  */
 function streamOf(
   answer: IncomingMessage,
   close: () => void,
+  decoder: Transform | null = null,
 ): ReadableStream<Uint8Array> {
+  const body = decoder ?? answer
+  const end = () => {
+    decoder?.destroy()
+    close()
+  }
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      answer.on("data", (chunk: Buffer) => {
+      if (decoder !== null) answer.pipe(decoder)
+      body.on("data", (chunk: Buffer) => {
         controller.enqueue(new Uint8Array(chunk))
         // Hold the socket while the window has not read the last chunk.
-        if ((controller.desiredSize ?? 0) <= 0) answer.pause()
+        if ((controller.desiredSize ?? 0) <= 0) body.pause()
       })
-      answer.on("end", () => {
+      body.on("end", () => {
         controller.close()
-        close()
+        end()
       })
-      answer.on("error", (error) => {
-        controller.error(error)
-        close()
+      body.on("error", (error) => {
+        try {
+          controller.error(error)
+        } catch {
+          // The stream has ended or was canceled.
+        }
+        end()
       })
-      // The socket closed before the end of the body.
-      answer.on("close", () => {
-        if (!answer.complete) {
+      if (decoder !== null) {
+        answer.on("error", (error) => {
           try {
-            controller.error(new Error("The runner closed the answer."))
+            controller.error(error)
           } catch {
             // The stream has ended or was canceled.
           }
+          end()
+        })
+      }
+      // The socket closed before the end of the body.
+      answer.on("close", () => {
+        if (answer.complete) {
+          // A decoder may still hold the last bytes: its end closes.
+          close()
+          return
         }
-        close()
+        try {
+          controller.error(new Error("The runner closed the answer."))
+        } catch {
+          // The stream has ended or was canceled.
+        }
+        end()
       })
     },
     pull() {
-      answer.resume()
+      body.resume()
     },
     cancel() {
-      close()
+      end()
     },
   })
 }
@@ -261,6 +302,11 @@ type RelayHooks = {
   failed(error: NodeJS.ErrnoException): Response
   /** An answer of the source in place of its own, or null to pass it on. */
   answered(answer: IncomingMessage): Response | null
+  /**
+   * Decode a `br` or `gzip` body, which the request asked for, so the
+   * window gets the plain bytes.
+   */
+  decode?: boolean
 }
 
 /**
@@ -344,13 +390,21 @@ function relay(
       }
       const status = answer.statusCode ?? 502
       const headers = answerHeaders(answer, answerDrop)
-      if (NO_BODY.has(status)) {
+      if (NO_BODY.has(status) || request.method === "HEAD") {
         answer.resume()
         answer.on("end", close)
         resolve(new Response(null, { status, headers }))
         return
       }
-      resolve(new Response(streamOf(answer, close), { status, headers }))
+      const decoder = hooks.decode === true ? decoderOf(answer) : null
+      if (decoder !== null) {
+        // The length and the coding are of the bytes on the wire.
+        headers.delete("content-encoding")
+        headers.delete("content-length")
+      }
+      resolve(
+        new Response(streamOf(answer, close, decoder), { status, headers }),
+      )
     })
 
     const body = chunks ?? request.body
@@ -589,6 +643,14 @@ function releaseOn(upstream: ClientRequest, whole: Whole, budget: BodyBudget) {
 const HUB_ANSWER_DROP: ReadonlySet<string> = new Set(["set-cookie"])
 
 /**
+ * The codings that the bridge asks of the hub, which compresses its JSON
+ * and its SSE streams (platform/http/compress.ts). The bridge decodes them,
+ * so the window gets plain bytes. A link to a hub that is far away carries
+ * 4x to 17x fewer bytes.
+ */
+const HUB_ACCEPT_ENCODING = "br, gzip"
+
+/**
  * An encoded slash, backslash or percent sign in a path. No route of the hub
  * needs one, and a proxy in front of the hub may decode it, so the hub could
  * read another route than the bridge checked: `/v1/pair%2Fredeem` would be a
@@ -739,6 +801,7 @@ export function hubBridge(options: {
       if (HUB_REQUEST_KEEP.has(name)) headers[name] = value
     }
     headers.authorization = `Bearer ${access.credential}`
+    headers["accept-encoding"] = HUB_ACCEPT_ENCODING
     headers[PROTOCOL_VERSION_HEADER.toLowerCase()] ??= String(PROTOCOL_VERSION)
     let body: Whole | undefined
     if (request.body !== null) {
@@ -814,6 +877,7 @@ export function hubBridge(options: {
           console.warn(`[hub] refused a redirect ${status} of the hub`)
           return problem(502, "hub_redirect", "The hub answered a redirect.")
         },
+        decode: true,
       },
       HUB_ANSWER_DROP,
       body?.chunks,
