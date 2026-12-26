@@ -1102,7 +1102,8 @@
 [data-slot="sidebar"][data-full] [data-slot="thin-row"]:hover {
   background-color: color-mix(in oklch, var(--muted) 45%, var(--card));
 }
-[data-slot="sidebar"][data-full] [data-slot="thin-row"][data-marked] {
+[data-slot="sidebar"][data-full] [data-slot="thin-row"][data-marked],
+[data-slot="sidebar"][data-full] [data-slot="profile-wait-row"][data-marked] {
   box-shadow: inset 0 0 0 1.5px
     color-mix(in oklch, var(--foreground) 28%, transparent);
 }
