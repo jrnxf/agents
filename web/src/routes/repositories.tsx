@@ -13,6 +13,7 @@ import {
 } from "@jrnxf/tiller/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import { PlusIcon } from "lucide-react"
 import * as React from "react"
 
 import {
@@ -40,6 +41,7 @@ import { TrustDialog } from "@/components/trust-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
@@ -261,16 +263,41 @@ const ADD_RUNNER_DOWN =
 const LIST_FAILED = "The list did not load again:"
 
 /**
+ * Why the last add or the list read after it failed: under the header, at
+ * the top of the column, so the header keeps its title and its button at
+ * any width.
+ */
+function AddRepositoryLine({ line }: { line: string | null }) {
+  if (line === null) return null
+  return (
+    <p
+      role="alert"
+      data-slot="add-repository-error"
+      className="mb-3 text-xs text-destructive"
+    >
+      {line}
+    </p>
+  )
+}
+
+/**
  * "Add a repository" (thread screens issue 12, item 4): the folder dialog,
  * then "Trust this folder?", then the runner's mark. The new row comes from
  * the list read again. A source with no list hides the button.
  */
-function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
+function AddRepository({
+  chooseFolder,
+  setLine,
+}: {
+  chooseFolder: ChooseFolder
+  /** Sets the line under the header (`AddRepositoryLine`), or clears it. */
+  setLine: (line: string | null) => void
+}) {
   const queries = useQueryClient()
+  const phone = useIsPhone()
   const [folder, setFolder] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [line, setLine] = React.useState<string | null>(null)
 
   async function choose() {
     setLine(null)
@@ -321,23 +348,28 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
 
   return (
     <>
-      {line !== null && (
-        <span
-          role="alert"
-          data-slot="add-repository-error"
-          className="truncate text-xs text-destructive"
+      {/* On a phone only the plus shows, with the same name: the words do
+          not fit beside the title there. */}
+      {phone ? (
+        <Button
+          variant="outline"
+          size="icon-sm"
+          data-slot="add-repository"
+          aria-label="Add a repository"
+          onClick={() => void choose()}
         >
-          {line}
-        </span>
+          <PlusIcon aria-hidden />
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          data-slot="add-repository"
+          onClick={() => void choose()}
+        >
+          Add a repository
+        </Button>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        data-slot="add-repository"
-        onClick={() => void choose()}
-      >
-        Add a repository
-      </Button>
       <TrustDialog
         folder={folder}
         action="Trust and add"
@@ -364,6 +396,7 @@ export function RepositoriesScreen() {
     ...repositoryImagesQuery,
     enabled: readsHost,
   })
+  const [addLine, setAddLine] = React.useState<string | null>(null)
   const rows = React.useMemo(
     () =>
       repositoryRows(
@@ -394,10 +427,11 @@ export function RepositoriesScreen() {
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories">
         {runnerFolders !== null && appChooseFolder !== null && (
-          <AddRepository chooseFolder={appChooseFolder} />
+          <AddRepository chooseFolder={appChooseFolder} setLine={setAddLine} />
         )}
       </PageHeader>
       <WorkspaceColumn>
+        <AddRepositoryLine line={addLine} />
         {rows.length === 0 ? (
           <p
             data-slot="repositories-empty"
