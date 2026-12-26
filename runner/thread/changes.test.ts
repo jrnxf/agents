@@ -1009,6 +1009,30 @@ test("the cause of a failed read names no path outside the folder", () => {
       "error: can't read refs/x from '/home/alice/r/.git/y': Permission denied",
     ),
   ).toBe("Git may not open a file outside the folder.")
+  // The bug: in a linked worktree, where each thread runs, the path took
+  // git's own words with it, so the cause did not say what failed.
+  expect(
+    cause(
+      "fatal: /Users/jane/repo/.git/worktrees/w/index: index file open failed: Input/output error",
+    ),
+  ).toBe(
+    "git diff failed: a file outside the folder: index file open failed: Input/output error",
+  )
+  expect(
+    cause(
+      "error: object directory /home/alice/r/.git/objects does not exist; check .git/objects/info/alternates",
+    ),
+  ).toBe(
+    "git diff failed: object directory a file outside the folder does not exist; check info/alternates",
+  )
+  // The bug: a path glued to a word, or after a quote with no close,
+  // showed the user name.
+  expect(cause("fatal: cannot run core.hooksPath=/home/alice/hooks/x")).toBe(
+    "git diff failed: cannot run core.hooksPath=a file outside the folder",
+  )
+  expect(cause("fatal: could not open '/home/alice/r/x")).toBe(
+    "git diff failed: could not open 'a file outside the folder",
+  )
 })
 
 // The bug: a 40,000-character git line held the runner for 857ms on each
@@ -1402,12 +1426,15 @@ describe("the watch", () => {
   // The bug: a repo that git refuses for good sent a frame, and wrote the
   // hub copy, every 5s: 24 a minute for each open thread. An agent at work
   // sent one for each turn end too: 60 in two minutes at one every 2s.
+  // And a turn end during a failed read doubled the wait once more, so the
+  // first frame said 20s to 60s, not 10s.
   test.each([
-    ["quiet", false],
-    ["busy", true],
-  ])(
+    ["quiet", false, 0],
+    ["busy", true, 0],
+    ["stirred during the read", false, 3],
+  ] as const)(
     "a read that fails for good sends a frame at most once a minute after the backoff (%s tree)",
-    async (_tree, busy) => {
+    async (_tree, busy, stirs) => {
       const folder = repository()
       let reads = 0
       const waits: number[] = []
@@ -1420,6 +1447,7 @@ describe("the watch", () => {
         },
         read: async () => {
           reads++
+          if (reads <= stirs) watch?.turnEnded()
           throw new GitFailed(
             "diff",
             128,
@@ -1445,7 +1473,7 @@ describe("the watch", () => {
         }
         // Frames at 0, 10, 30 and 70s, and the next at 130s: 4 in two minutes.
         expect(waits).toEqual([10_000, 20_000, 40_000, 60_000])
-        if (!busy) expect(reads).toBe(4)
+        if (!busy && stirs === 0) expect(reads).toBe(4)
       } finally {
         watch.stop()
         jest.useRealTimers()

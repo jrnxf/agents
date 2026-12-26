@@ -392,7 +392,25 @@ const OUTSIDE = "a file outside the folder"
 
 /** A path outside the folder: absolute, in the home folder, or above. */
 function outside(path: string): boolean {
-  return /^(\/|~|\.\.(\/|$))/.test(path)
+  return outsideAt(path, 0, path.length) !== -1
+}
+
+/** A character that may be part of a file name before a "/" or "~". */
+const NAME = /[\w.+-]/
+
+/**
+ * Where a path outside the folder starts in `text` from `from` to `to`, or
+ * -1: a "/", "~", "../" or drive letter ("C:/") that does not follow a name
+ * character. So "in=/home/x", "file:///home/x", "x@/home/x" and
+ * "./../x" each hold one, and "src/a.ts" holds none.
+ */
+function outsideAt(text: string, from: number, to: number): number {
+  for (let at = from; at < to; at++) {
+    if (at > from && NAME.test(text.charAt(at - 1))) continue
+    const rest = text.slice(at, Math.min(to, at + 8))
+    if (/^(\.\/)*(\/|~|\.\.(\/|\\|$))|^[A-Za-z]:[/\\]/.test(rest)) return at
+  }
+  return -1
 }
 
 /**
@@ -416,30 +434,41 @@ const SPACE = /\s/
 /** A character that may end a word before the path or follow a path. */
 const BEFORE = /[\s(=[:]/
 const AFTER = /[\s:,.;)\]]/
+const TRAIL = /[:,.;)\]]/
 
 /**
  * The paths in a git message, in one pass. A quote opens only at the start
  * or after a space, and closes only before a space, a stop or the end, so
- * the apostrophe of "can't" pairs with nothing. A path in quotes is one
- * unit, spaces and all. A bare path outside the folder runs to the next
- * ": ", quote or the end, as git prints a path with a space bare
- * ("not a git repository: /Users/Jane Doe/repo/.git"). Other bare words end
- * at a space.
+ * the apostrophe of "can't" pairs with nothing. A quote with no close is
+ * a word break. A path in quotes is one unit, spaces and all. A path
+ * outside the folder may start inside a word ("in=/home/x") and is never
+ * shown. Git prints a path with a space bare ("not a git repository:
+ * /Users/Jane Doe/repo/.git"), so a bare outside path runs to the next
+ * ": " (also one right after it), or, with no ": " after it, on over each
+ * space that a word with a "/" follows. Other bare words end at a space or
+ * a quote.
  */
 function findPaths(said: string): PathAt[] {
   const found: PathAt[] = []
   // A quote with no close after one place has none after a later place.
   const noClose = new Set<string>()
+  // The next ": " at or after a place, found once for each place it passes.
+  let colon = -2
+  const colonFrom = (from: number) => {
+    if (colon !== -1 && colon < from) colon = said.indexOf(": ", from)
+    return colon
+  }
+  let opensAt = 0
   let at = 0
   while (at < said.length) {
     const char = said.charAt(at)
-    const opens = at === 0 || BEFORE.test(said.charAt(at - 1))
+    const opens = at === opensAt || BEFORE.test(said.charAt(at - 1))
     if (!opens || SPACE.test(char) || BEFORE.test(char)) {
       at++
       continue
     }
-    if ((char === "'" || char === '"') && !noClose.has(char)) {
-      let close = said.indexOf(char, at + 1)
+    if (char === "'" || char === '"') {
+      let close = noClose.has(char) ? -1 : said.indexOf(char, at + 1)
       while (
         close !== -1 &&
         close + 1 < said.length &&
@@ -450,10 +479,11 @@ function findPaths(said: string): PathAt[] {
       if (close === -1) {
         noClose.add(char)
         at++
+        opensAt = at
         continue
       }
       const inner = said.slice(at + 1, close)
-      if (inner.includes("/")) {
+      if (inner.includes("/") || outside(inner)) {
         found.push({ start: at, end: close + 1, path: inner, quote: char })
       }
       at = close + 1
@@ -468,13 +498,31 @@ function findPaths(said: string): PathAt[] {
     ) {
       end++
     }
-    if (outside(said.slice(at, end))) {
-      const stop = said.slice(end).search(/: |['"]/)
-      end = stop === -1 ? said.length : end + stop
+    const start = outsideAt(said, at, end)
+    if (start !== -1) {
+      const stop = colonFrom(start)
+      if (stop !== -1) {
+        end = stop
+      } else {
+        end = start
+        for (;;) {
+          while (end < said.length && !SPACE.test(said.charAt(end))) end++
+          let next = end
+          while (next < said.length && SPACE.test(said.charAt(next))) next++
+          let word = next
+          while (word < said.length && !SPACE.test(said.charAt(word))) word++
+          if (next === end || !said.slice(next, word).includes("/")) break
+          end = word
+        }
+      }
+      while (end > start && TRAIL.test(said.charAt(end - 1))) end--
+      found.push({ start, end, path: said.slice(start, end), quote: "" })
+      at = Math.max(end, at + 1)
+      continue
     }
-    while (end > at && /[:,.;)\]]/.test(said.charAt(end - 1))) end--
+    while (end > at && TRAIL.test(said.charAt(end - 1))) end--
     const word = said.slice(at, end)
-    if (word.includes("/") && end > at) {
+    if (word.includes("/")) {
       found.push({ start: at, end, path: word, quote: "" })
     }
     at = Math.max(end, at + 1)
@@ -2162,8 +2210,13 @@ export function makeChangesWatch(options: {
       failed = readFailure(error)
       // Only news sends a frame, and a failed safety read (a timeout too)
       // doubles the next wait. So a repo that git refuses for good sends a
-      // frame at most once a minute, also while an agent writes files.
-      if (!asked || failure === null || failure.reason !== failed) {
+      // frame at most once a minute, also while an agent writes files. One
+      // pass of the read loop counts once: a pass that a stir adds is no
+      // news (`failure` is set only when the loop ends).
+      if (
+        !failNews &&
+        (!asked || failure === null || failure.reason !== failed)
+      ) {
         failNews = true
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
@@ -2171,6 +2224,7 @@ export function makeChangesWatch(options: {
     }
     if (!active() || own !== generation) return
     failed = null
+    failNews = false
     // The panel shows the failure until a read succeeds, so a read that
     // finds the same list still sends the frame that clears it.
     const cleared = failure !== null
