@@ -14,7 +14,7 @@ import {
 
 import { GithubError } from "../github/client"
 import { ownerCommit } from "../github/commit"
-import { GitError, HeadMoved, PUSH_LIMIT_MS } from "../github/git"
+import { GitError, HeadMoved } from "../github/git"
 import {
   checkedPulls,
   openPullRequest,
@@ -30,12 +30,6 @@ export type OwnerGitCommand = Extract<
   { type: "git.commit" | "git.push" | "pr.create" }
 >
 
-/**
- * The whole wait of one push or pull request of the owner: the fetch, the
- * push and the create each have their own limit inside it.
- */
-const OWNER_PUSH_LIMIT_MS = 3 * PUSH_LIMIT_MS
-
 /** The git commands of the owner for the thread, for `HostOptions.git`. */
 export function ownerGit(
   thread: string,
@@ -44,12 +38,14 @@ export function ownerGit(
   return async (command, place) => {
     if (command.type === "git.commit") return ownerCommit(command, place)
     try {
-      const signal = AbortSignal.timeout(OWNER_PUSH_LIMIT_MS)
+      // No signal for the whole: each network step of the push and each
+      // `gh` call has its own limit. One limit for all of them could end
+      // the create after the push landed, and the owner would read a
+      // failure for a branch that is on origin.
       const request = {
         pulls: checkedPulls(pulls()),
         place,
         head: command.head,
-        signal,
       }
       if (command.type === "git.push") {
         await pushPlace(request)
@@ -60,18 +56,17 @@ export function ownerGit(
           title: command.title,
           body: command.body,
           draft: command.draft,
-          linkLater: true,
         })
       }
       return null
     } catch (error) {
-      return refusalOf(error)
+      return refusalOf(command, error)
     }
   }
 }
 
 /** The refusal of a failed push or pull request. */
-function refusalOf(error: unknown): Refusal {
+function refusalOf(command: OwnerGitCommand, error: unknown): Refusal {
   if (error instanceof HeadMoved) {
     return { code: REFUSAL.headMoved, message: error.message }
   }
@@ -84,6 +79,9 @@ function refusalOf(error: unknown): Refusal {
   }
   return {
     code: REFUSAL.gitFailed,
-    message: "The push failed. Look at the changes again.",
+    message:
+      command.type === "pr.create"
+        ? "The pull request failed. Look at the changes and the pull requests of the repository again."
+        : "The push failed. Look at the changes again.",
   }
 }

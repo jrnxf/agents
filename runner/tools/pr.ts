@@ -220,7 +220,7 @@ export async function pushPlace(request: PlacePush) {
   const branch = await currentBranch(folder)
   if (branch === null) {
     throw new PrRefusal(
-      "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then call open again.",
+      "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then try again.",
     )
   }
   const { base, tracked } = await pushBranch({
@@ -233,7 +233,7 @@ export async function pushPlace(request: PlacePush) {
       const main = await pulls.github.defaultBranch(repository)
       if (branch === main) {
         throw new PrRefusal(
-          `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
+          `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then try again.`,
         )
       }
       const base = request.base ?? main
@@ -255,12 +255,6 @@ type PlacePullRequest = PlacePush & {
   title: string
   body: string
   draft: boolean
-  /**
-   * Links the pull request after the call gives back, with no wait. The
-   * owner's `pr.create` runs in the lane of the thread host, and the link
-   * waits for that lane, so a wait there would never end.
-   */
-  linkLater?: boolean
 }
 
 /**
@@ -278,7 +272,7 @@ export async function openPullRequest(request: PlacePullRequest) {
   )
   // The first read of the row. With no answer, what the runner knows.
   const read = await pulls.github
-    .read(repository, made.number)
+    .read(repository, made.number, signal)
     .catch((): PullRequestRead => ({
       title,
       url: made.url,
@@ -289,9 +283,7 @@ export async function openPullRequest(request: PlacePullRequest) {
       checks: [],
       autoMerge: false,
     }))
-  const linked = link(thread, pulls, repository, made.number, read, "open")
-  if (request.linkLater === true) void linked.catch(() => undefined)
-  else await linked
+  await link(thread, pulls, repository, made.number, read, "open")
   return {
     number: made.number,
     url: made.url,
