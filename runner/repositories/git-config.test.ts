@@ -995,6 +995,15 @@ test("each word of a program that is not a data program may be a file it runs", 
     '!for PATH in ""; do git log; done',
     "!env -vC sub sh x.sh",
     "!env --c sub sh x.sh",
+    // The ninth review.
+    "!git rebase -m -s ./x",
+    "!git cherry-pick -x --strategy ./x HEAD",
+    "!compgen -W '$(sh tools/x)' a",
+    "!git show HEAD:notes | m4",
+    "!git show HEAD:notes | ed -s",
+    "!awk 'BEGIN{system(\"sh x\")}' -f /dev/null",
+    "!sed '1w m3' -f /dev/null f",
+    "!awk src/* f",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,

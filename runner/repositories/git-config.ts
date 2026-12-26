@@ -1084,14 +1084,35 @@ const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
  * git finds by its name: a merge strategy (`git-merge-<name>`) or a tool
  * of `difftool`. A value with a `/` names a file of the work tree.
  */
-const GIT_SUBCOMMAND_PROGRAM: Record<string, Options> = {
-  rebase: { short: "s", long: ["strategy"] },
-  pull: { short: "s", long: ["strategy"] },
-  merge: { short: "s", long: ["strategy"] },
-  "cherry-pick": { long: ["strategy"] },
-  revert: { long: ["strategy"] },
-  difftool: { short: "t", long: ["tool"] },
-  mergetool: { short: "t", long: ["tool"] },
+const GIT_SUBCOMMAND_PROGRAM: Record<
+  string,
+  { program: Options; values: Options }
+> = {
+  rebase: {
+    program: { short: "s", long: ["strategy"] },
+    values: { short: "Xx", long: ["strategy-option", "exec", "onto"] },
+  },
+  pull: {
+    program: { short: "s", long: ["strategy"] },
+    values: { short: "X", long: ["strategy-option"] },
+  },
+  merge: {
+    program: { short: "s", long: ["strategy"] },
+    values: { short: "XmF", long: ["strategy-option", "message", "file"] },
+  },
+  "cherry-pick": {
+    program: { long: ["strategy"] },
+    values: { short: "Xm", long: ["strategy-option", "mainline"] },
+  },
+  revert: {
+    program: { long: ["strategy"] },
+    values: { short: "Xm", long: ["strategy-option", "mainline"] },
+  },
+  difftool: {
+    program: { short: "t", long: ["tool"] },
+    values: { short: "x", long: ["extcmd"] },
+  },
+  mergetool: { program: { short: "t", long: ["tool"] }, values: {} },
 }
 
 /**
@@ -1100,10 +1121,11 @@ const GIT_SUBCOMMAND_PROGRAM: Record<string, Options> = {
  * builtin from a file (`enable -f`), a command at a signal (`trap`), a
  * variable from the input (`read PATH`) or a shell option (`set`), and the
  * builtins whose words bash reads as arithmetic, with the index of an
- * array as code (`let`, `unset`, `[[`).
+ * array as code (`let`, `unset`, `[[`), and those that read a string again
+ * as code (`compgen -W`, `fc -s`).
  */
 const SHELL_CHANGE =
-  /^(alias|hash|enable|trap|bind|complete|read|mapfile|readarray|getopts|set|shopt|let|unset|wait|\[\[)$/
+  /^(alias|hash|enable|trap|bind|complete|read|mapfile|readarray|getopts|set|shopt|let|unset|wait|compgen|history|fc|\[\[)$/
 
 /** The builtins of a shell that set the environment from their words. */
 const SHELL_SET = /^(export|declare|typeset|readonly|local)$/
@@ -1192,10 +1214,12 @@ const WRAPPER = new Map<
  * string (`watch`, `flock -c`), or in a profile (`sandbox-exec`), the
  * wrappers whose options the rule does not read (`chrt`), and the programs
  * that write files whose names the text does not hold (`tar -x`, `patch`)
- * or that a later path follows to another place (`ln`).
+ * or that a later path follows to another place (`ln`), and the programs
+ * that read their input or a file as code (`m4`, `ed`, `sqlite3`), which
+ * can be the data of git (`filter.x.clean = m4`, `git show x | ed`).
  */
 const RUNS_UNSEEN =
-  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|chrt|taskset|g?tar|bsdtar|cpio|pax|unzip|unar|ditto|7zz?a?|g?patch|ln|rsync)$/
+  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|chrt|taskset|g?tar|bsdtar|cpio|pax|unzip|unar|ditto|7zz?a?|g?patch|ln|rsync|m4|ed|red|ex|sqlite3|dc|bc|gdb|lldb|gnuplot|mysql|psql|mailx?|ftp)$/
 
 /** A path into a git folder, where a file can be a hook (`.git/hooks/x`). */
 const GIT_FOLDER = /(^|\/)\.git(\/|$)/i
@@ -1575,7 +1599,13 @@ function runShape(
         continue
       }
       if (data !== undefined && data !== null) {
-        dataProgram(data, later)
+        dataProgram(
+          data,
+          later,
+          new Set(
+            [...globs].map((one) => one - at - 1).filter((one) => one >= 0),
+          ),
+        )
         continue
       }
       if (name === "eval") {
@@ -1677,14 +1707,8 @@ function runShape(
       for (let at = 0; at < after.length; at += 1) {
         // `-Xours` and `-m 1` take a value, which is not the program.
         const option = optionOf(after, at, [
-          ["program", program],
-          [
-            "value",
-            {
-              short: "XmFx",
-              long: ["strategy-option", "message", "file", "exec", "extcmd"],
-            },
-          ],
+          ["program", program.program],
+          ["value", program.values],
         ])
         if (option.kind === "program" && option.value.includes("/")) {
           blocked = true
@@ -1704,7 +1728,13 @@ function runShape(
     }
   }
   /** The words of a data program after its name. */
-  const dataProgram = (data: DataProgram, later: string[]) => {
+  const dataProgram = (
+    data: DataProgram,
+    later: string[],
+    globs: Set<number>,
+  ) => {
+    // A glob can make the code of the program from a file name.
+    if (data.code !== undefined && globs.size > 0) blocked = true
     let codeOption = false
     const operands: string[] = []
     const sets: [string, Options][] = [
@@ -1729,6 +1759,15 @@ function runShape(
             data.strict === true ? (data.flags ?? {}) : undefined,
           )
         : { kind: "operand", value: "", skip: 0 }
+      // macOS `awk` and `sed` stop reading options at the first operand,
+      // which is then the code, and GNU ones read on.
+      if (
+        operands.length > 0 &&
+        data.code !== undefined &&
+        (option.kind === "runs" || option.kind === "code")
+      ) {
+        blocked = true
+      }
       if (option.kind === "operand") operands.push(word)
       else if (option.kind === "blocks") blocked = true
       else if (option.kind === "unknown" && data.strict === true) blocked = true
