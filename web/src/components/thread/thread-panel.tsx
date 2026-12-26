@@ -104,13 +104,13 @@ function SectionLabel({
   end?: React.ReactNode
 }) {
   return (
-    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium text-muted-foreground">
+    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium whitespace-nowrap text-muted-foreground">
       {children}
       {count !== undefined && (
         <span className="meta-size font-normal num">{count}</span>
       )}
       {end !== undefined && (
-        <span className="ml-auto flex items-center gap-2 font-normal">
+        <span className="ml-auto flex min-w-0 items-center gap-2 font-normal">
           {end}
         </span>
       )}
@@ -207,6 +207,28 @@ function Toned({ parts }: { parts: readonly TonedPart[] }) {
   ))
 }
 
+/**
+ * A sum of a section head on one line. A part that has no room wraps whole
+ * to a second line that the box clips, with each part after it, so the
+ * head shows the first parts and a screen reader still reads them all. The
+ * empty first item, one line high, lets the first part wrap too.
+ */
+function WrappedSum({ parts }: { parts: readonly TonedPart[] }) {
+  return (
+    <span className="flex h-lh min-w-0 flex-wrap content-start justify-end overflow-hidden meta-size">
+      <span aria-hidden className="h-lh" />
+      {parts.map((part, index) => (
+        <span key={part.text} className="whitespace-pre">
+          {index > 0 && " · "}
+          <span className={part.tone === null ? undefined : TONES[part.tone]}>
+            {part.text}
+          </span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function OpenCard({
   item: { pr, state, fixTurn },
   repository,
@@ -248,25 +270,32 @@ function OpenCard({
       data-slot="thread-panel-card"
       className="my-1 flex flex-col gap-2 rounded-lg border bg-card px-3.25 py-3"
     >
-      <div className="flex h-5 items-center gap-1.5 text-muted-foreground">
-        <PrIcon state={state} muted />
-        <b className="shrink-0 font-semibold text-foreground num">
-          #{pr.number}
-        </b>
-        {/* One line: at a phone width a long state ends in an ellipsis,
+      <div className="flex items-start gap-1.5 text-muted-foreground">
+        <span className="flex h-5 shrink-0 items-center">
+          <PrIcon state={state} muted />
+        </span>
+        {/* The state word is the key fact, so it never gives way to the
+            number. When the line has no room for it whole (a long check
+            name at a phone width), it wraps to its own line under the
+            number. Only a word wider than the card ends in an ellipsis,
             and its title gives it whole. */}
-        <span
-          className={cn(
-            "ml-0.5 min-w-0 truncate text-xs font-medium",
-            state === "running"
-              ? "text-live"
-              : failed
-                ? "text-fail"
-                : "text-pass",
-          )}
-          title={word}
-        >
-          {word}
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          <b className="flex h-5 shrink-0 items-center font-semibold text-foreground num">
+            #{pr.number}
+          </b>
+          <span
+            className={cn(
+              "min-w-0 truncate text-xs leading-5 font-medium",
+              state === "running"
+                ? "text-live"
+                : failed
+                  ? "text-fail"
+                  : "text-pass",
+            )}
+            title={word}
+          >
+            {word}
+          </span>
         </span>
         {url !== null && (
           <a
@@ -274,7 +303,7 @@ function OpenCard({
             target="_blank"
             rel="noreferrer"
             aria-label={`Open #${pr.number} on GitHub`}
-            className="ml-auto inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="mt-px inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <ExternalLinkIcon className="size-3.5" />
           </a>
@@ -523,13 +552,7 @@ function PullRequests({
     <section aria-label="Pull requests" className="flex flex-col gap-0.5">
       <SectionLabel
         count={panel.count}
-        end={
-          sum.length === 0 ? undefined : (
-            <span className="meta-size">
-              <Toned parts={sum} />
-            </span>
-          )
-        }
+        end={sum.length === 0 ? undefined : <WrappedSum parts={sum} />}
       >
         Pull requests
       </SectionLabel>
@@ -657,13 +680,14 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      {/* A quoted name with its marks can be wider than a phone row. Its
-          name gives way first (the high shrink), down to 40px, then the
-          "quoted name" mark. Any other name keeps its width, up to 62%. */}
+      {/* A name with its marks can be wider than a phone row. The name
+          gives way, never a mark or the counts. A quoted name gives way
+          first (the high shrink), down to 40px, then its "quoted name"
+          mark. Any name takes at most 62%. */}
       <span
         className={cn(
-          "max-w-[62%] truncate font-mono text-xs",
-          file.unreadable ? "min-w-10 shrink-[100]" : "shrink-0",
+          "max-w-[62%] min-w-0 truncate font-mono text-xs",
+          file.unreadable && "min-w-10 shrink-[100]",
         )}
       >
         {name}
@@ -683,10 +707,16 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
       {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
-      {/* No empty folder, so its gap goes to the name and the marks. */}
+      {/* No empty folder, so its gap goes to the name and the marks. The
+          folder shows a stub of at least 28px with an ellipsis, or none:
+          under 28px it wraps to a second line that the box clips, so a
+          screen reader still reads it. The empty first item, one line
+          high, lets it wrap, and the negative margin gives its gap back to
+          the name. */}
       {folder !== "" && (
-        <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
-          {folder}
+        <span className="-ml-1.5 flex h-lh min-w-0 flex-1 flex-wrap content-start overflow-hidden meta-size text-muted-foreground">
+          <span aria-hidden className="h-lh" />
+          <span className="ml-1.5 grow basis-7 truncate">{folder}</span>
         </span>
       )}
       {file.binary || file.uncounted ? (
