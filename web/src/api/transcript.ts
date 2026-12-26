@@ -394,7 +394,7 @@ export function headLine(input: {
   const { costUsd, heldUsd } = liveTotals(run, view)
   // The settled spend, from the first frame: "$0.00" before the first
   // result. A cost that showed only later moved the facts after it.
-  const cost = formatAmount(costUsd)
+  const cost = formatCost(costUsd)
   const slot = scheduleSlot(run)
   let start = `${capitalize(TRIGGER_NAMES[run.trigger.kind])}, ${timeLabel(run.startedAt ?? run.createdAt, now)}`
   if (slot !== null) {
@@ -419,7 +419,7 @@ export function headLine(input: {
         ? formatLiveDuration(Math.max(0, now - open.from))
         : worked,
     cost,
-    costCeiling: heldUsd > 0 ? formatAmount(costUsd + heldUsd) : null,
+    costCeiling: heldUsd > 0 ? formatCost(costUsd + heldUsd) : null,
     pool: POOL_WORDS[run.pool],
     // The effort shows with the model, as the router picks both (model pick
     // spec 10).
@@ -675,12 +675,4 @@ export function liveTotals(
     // when the last line of its proxy did not reach the log.
     heldUsd: live && runStateOf(run, view) === "running" ? view.heldUsd : 0,
   }
-}
-
-/**
- * A cost in dollars. A step of a small model costs less than a tenth of a
- * cent, and that must not read as zero.
- */
-export function formatAmount(usd: number): string {
-  return usd > 0 && usd < 0.0005 ? "<$0.001" : formatCost(usd)
 }

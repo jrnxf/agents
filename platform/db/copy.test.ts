@@ -31,6 +31,7 @@ import {
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { hookedDb } from "@/tests/support/faulty-db"
+import { waitForLockWait } from "@/tests/support/lock-wait"
 
 const mac = "mac"
 
@@ -278,19 +279,16 @@ test("a list reader misses a copy change that commits after a later one", async 
   // The write of the second thread takes a later change. It commits, or it
   // waits for the first one.
   const higher = copyState(db, mac, stateOf(second, 1))
-  const waiting = async () => {
-    for (;;) {
-      const [row] = await db.query<{ count: number }>(
-        // Only a backend of this database: the test files share one server.
-        `SELECT count(*)::int AS count FROM pg_locks l
-         JOIN pg_stat_activity a ON a.pid = l.pid
-         WHERE NOT l.granted AND a.datname = current_database()`,
-      )
-      if ((row?.count ?? 0) > 0) return
-      await Bun.sleep(10)
-    }
+  const raceEnd = new AbortController()
+  try {
+    await Promise.race([
+      higher,
+      waitForLockWait(db, { signal: raceEnd.signal }),
+    ])
+  } finally {
+    // The loop stops polling, even when the write throws.
+    raceEnd.abort()
   }
-  await Promise.race([higher, waiting()])
   await readOn()
 
   commit()

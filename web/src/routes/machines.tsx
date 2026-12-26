@@ -53,7 +53,7 @@ import {
   useReinstallMachine,
   useRemoveMachine,
 } from "@/api/remote-machines"
-import { useLive } from "@/app/live-runs"
+import { useLive, useLiveReady } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
 import { PairingSheet } from "@/components/access/pairing-sheet"
 import {
@@ -775,6 +775,14 @@ function HostState({ updatedAt }: { updatedAt: number }) {
 }
 
 function HostCard() {
+  // The card lists the live runs, so it waits for them: a waiting run in
+  // place of "No live runs." pushed the rows under it down after the paint.
+  const ready = useLiveReady()
+  if (!ready) return <HostCardSkeleton />
+  return <HostCardLoaded />
+}
+
+function HostCardLoaded() {
   const { data, dataUpdatedAt } = useSuspenseMachine()
   const live = useLive()
   const [details, setDetails] = React.useState(false)
@@ -1289,38 +1297,45 @@ export function MachinesSkeleton() {
     >
       <PageHeader title="Machines" />
       <WorkspaceColumn className="flex flex-col gap-3">
-        <section className={machineBox.card}>
-          <div className={machineBox.head}>
-            <ServerIcon
-              aria-hidden
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <div className="flex flex-col">
-              <h4 className="text-ui leading-5 font-medium">Host</h4>
-              <span className="flex h-4 items-center">
-                <Skeleton className="h-3 w-48" />
-              </span>
-            </div>
-            <Skeleton className="ml-auto h-5 w-16" />
-          </div>
-          <div className={machineBox.stats}>
-            {["Live runs", "Load", "Memory", "Disk"].map((label) => (
-              <div key={label} className={machineBox.stat}>
-                <span className={machineBox.statLabel}>{label}</span>
-                <span className="flex h-5 items-center">
-                  <Skeleton className="h-3.5 w-14" />
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="flex h-9 items-center border-t px-4">
-            <Skeleton className="h-3 w-20" />
-          </div>
-          <div className="flex h-9 items-center border-t px-4">
-            <Skeleton className="h-3 w-24" />
-          </div>
-        </section>
+        <HostCardSkeleton />
       </WorkspaceColumn>
     </div>
+  )
+}
+
+/** The host card while the host or its live runs answer, at its size. */
+function HostCardSkeleton() {
+  return (
+    <section className={machineBox.card}>
+      <div className={machineBox.head}>
+        <ServerIcon
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <div className="flex flex-col">
+          <h4 className="text-ui leading-5 font-medium">Host</h4>
+          <span className="flex h-4 items-center">
+            <Skeleton className="h-3 w-48" />
+          </span>
+        </div>
+        <Skeleton className="ml-auto h-5 w-16" />
+      </div>
+      <div className={machineBox.stats}>
+        {["Live runs", "Load", "Memory", "Disk"].map((label) => (
+          <div key={label} className={machineBox.stat}>
+            <span className={machineBox.statLabel}>{label}</span>
+            <span className="flex h-5 items-center">
+              <Skeleton className="h-3.5 w-14" />
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="flex h-9 items-center border-t px-4">
+        <Skeleton className="h-3 w-20" />
+      </div>
+      <div className="flex h-9 items-center border-t px-4">
+        <Skeleton className="h-3 w-24" />
+      </div>
+    </section>
   )
 }

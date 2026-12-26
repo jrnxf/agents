@@ -54,6 +54,28 @@ function callMain(call: () => Promise<unknown>, failed: string): void {
   })
 }
 
+/**
+ * The settings of the runner of the app, with a toast when the runner does
+ * not save a change.
+ */
+export function useSavedRunnerSettings() {
+  const settings = useRunnerSettings()
+  const { change } = settings
+  const save = React.useCallback(
+    (patch: Parameters<typeof change>[0]) => {
+      change(patch).catch(() => {
+        toast.add({
+          title: "The runner did not save the setting.",
+          description: "Try again.",
+          timeout: 8_000,
+        })
+      })
+    },
+    [change],
+  )
+  return { ...settings, change: save }
+}
+
 /** The state of the runner, as the row names it (spec 5.5). */
 function stateWords(view: RunnerView): string {
   switch (view.state) {
@@ -263,7 +285,7 @@ export function RunnerSettingsFailed({ retry }: { retry: () => void }) {
  * settings path, shows the default, off, and says why (rule 7).
  */
 function RunnerSettingRows() {
-  const { values, failed, retry, change } = useRunnerSettings()
+  const { values, failed, retry, change } = useSavedRunnerSettings()
   if (failed) return <RunnerSettingsFailed retry={retry} />
   const loading = values === undefined
   const keepAwake = values?.keepAwake

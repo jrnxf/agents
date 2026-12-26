@@ -162,7 +162,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `new` | `true` for a file that the base of the view does not have |
 | `deleted` | `true` for a file that the work tree does not have |
 | `binary` | `true` for a binary file: git counts no lines in it |
-| `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
+| `uncounted` | `true` for a file whose lines the runner did not count, new or not. For example: it or its old copy is over 8MB, it is past the budget of 32MB that one read counts, the runner cannot read it or search its folder, the runner cannot pass its name to git (a name that is not UTF-8), the read names more than 1000 files for one git call, or the file has a committed change that the work tree diff does not show. A later read counts a file that was past the budget |
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
 | `unreadable` | `true` for a name that is not valid UTF-8, starts with `"` or holds a control byte (below 0x20, or 0x7f). `path` is then the name as git quotes it with `core.quotePath=true` (`"n\376"`) |
 | `unsearchable` | `true`, with `uncounted`, for a file in a folder that the runner cannot search (mode 000 or 644): the runner cannot compare the file or open it, and the work tree state is unknown. The row has no `deleted` mark. When the index holds the file as in `HEAD`, the `uncommitted` row is no known change, so the `branch` row of the same path gets no `uncommitted` mark. When the index lacks it (a staged removal) or holds a staged edit, the next commit changes it, so the `branch` row keeps `uncommitted` |
@@ -215,7 +215,7 @@ A later view, such as the changes of the last turn, is one more optional field b
 
 #### The commands of the agent
 
-The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`.
+The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`. A reader of a runner stream that sends the header `Session-Commands: changes` (`COMMANDS_HEADER`) gets the list in its first `session` frame and then only when it changes. Each other frame of that stream has `commandsKept: true` and no `commands`, and keeps the list that the reader has. An empty list clears it. After a `reset`, the next `session` frame holds the list again. A frame with neither field has no list. Each other reader, and the hub, get the list in each frame.
 
 - The driver gives the list (runner spec section 5.3). A new list replaces the one before. The runner keeps it in memory only, never in the log.
 - The field is left out until the driver gives a list. A new thread starts with the last list of its provider and folder, until its own driver gives one.
@@ -268,7 +268,7 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
 | `git.draft` | `kind`: `commit` or `pr`. For a commit, `paths`, the ticked paths. The answer comes in the session field `gitDraft` | New ([owner git spec 5.4](../owner-git/spec.md#54-the-draft)). The runner refuses it with `command_unknown` until owner git issue 04 |
-| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
+| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw. A message that is empty, longer than 65,536 characters or holds a NUL is refused with `command_invalid` and one sentence, such as "The message holds a NUL character, and git cannot store it." | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
 | `git.push` | `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 | `pr.create` | `title`, `body`, `draft` (a boolean) and `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 
