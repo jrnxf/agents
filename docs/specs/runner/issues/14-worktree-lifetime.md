@@ -1,6 +1,6 @@
 # The lifetime of a worktree
 
-Status: not built.
+Status: built.
 
 Wave 8. Spec: [the runner](../spec.md), rule 10, section 5.12 ("The lifetime"), and the owner's pick of question 7.4 (section 6, the picks of the second round).
 
@@ -59,6 +59,11 @@ New: `runner/worktrees/snapshot.ts`. Changed: `runner/worktrees/git.ts` and `run
 Inside this spec: issue 13 (the worktree place and the `worktrees` table). Issue 15 for `endTasks`, the stop of the background tasks at an archive.
 
 Across specs: none. The archive button belongs to the thread screens spec.
+
+## What the build left
+
+- The copy of the ignored files and the setup steps at an unarchive wait for [issue 30](30-worktree-setup.md), which is not built yet. The unarchive makes the folder and puts back the snapshot. Issue 30 adds both steps to the make of a worktree, and the unarchive gets them from there.
+- The archive calls `endTasks` of the driver, which exists already (issue 15).
 
 ## What it does not do
 

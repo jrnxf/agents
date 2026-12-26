@@ -1,0 +1,583 @@
+// The dialogs of the owner's git buttons (owner git spec 5.2 to 5.4): the
+// commit of the ticked files, and the pull request of the branch. Each one
+// asks for a draft when it opens. The draft comes back in the `gitDraft`
+// field of the session, and the dialog takes only the draft of its own ask.
+import {
+  commitTitle,
+  DRAFT_AWAY,
+  draftLine,
+  modelLabelOf,
+  splitPath,
+  type ChangedFile,
+} from "@jrnxf/tiller/chat/client"
+import * as React from "react"
+
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+
+import type {
+  Command,
+  CommandAnswer,
+  GitDraft,
+} from "@jrnxf/tiller/chat/protocol"
+
+/** Sends one command of the thread and gives its answer. */
+export type SendGit = (command: Command) => Promise<CommandAnswer>
+
+/**
+ * How a command went: `waiting` when the hub keeps it in the mailbox
+ * because the Mac is not on the line (hub copy spec 5.8).
+ */
+export type SentState = "accepted" | "waiting"
+
+/** Takes a waiting command back out of the mailbox of the hub. */
+export type TakeBack = (command: string) => Promise<void>
+
+const HOOKS_LINE =
+  "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push."
+const UNSIGNED_LINE = "This commit is not signed."
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * How long the dialog waits for a draft: a bit past the 15s limit of the
+ * runner. A draft that another device asked for later, or one that a
+ * restart dropped, never names this ask, so the box opens after it.
+ */
+const DRAFT_DEADLINE_MS = 20_000
+
+/**
+ * The draft of one ask: `asked` is the id of the `git.draft` command that
+ * the dialog sent. Until the session field names it, the draft runs. A
+ * refused ask, or one that waits in the mailbox for the Mac, fails at
+ * once, and a late one fails at the deadline.
+ */
+function useDraft(
+  draft: GitDraft | undefined,
+  asked: string | null,
+  refused: boolean,
+  away: boolean,
+  late: boolean,
+): GitDraft["state"] | null {
+  if (asked === null) return null
+  if (refused || away) return "failed"
+  const state = draft?.command === asked ? draft.state : "drafting"
+  return state === "drafting" && late ? "failed" : state
+}
+
+/**
+ * Sends `git.draft` once when the dialog opens, and again on "Draft
+ * again". The ref keeps a second effect run (React strict mode) from a
+ * second ask.
+ */
+function useAsk(
+  thread: string,
+  send: SendGit,
+  body: () => { kind: "commit" | "pr"; paths?: string[] },
+  takeBack: TakeBack | undefined,
+) {
+  const [asked, setAsked] = React.useState<string | null>(null)
+  const [refused, setRefused] = React.useState(false)
+  const [away, setAway] = React.useState(false)
+  const [late, setLate] = React.useState(false)
+  // No clear on unmount: React strict mode runs that cleanup after the
+  // first ask, and a late set on a closed dialog does nothing.
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const ask = React.useCallback(() => {
+    const { kind, paths } = body()
+    // With no file ticked, nothing can draft: the owner writes the text.
+    if (paths !== undefined && paths.length === 0) return
+    const id = crypto.randomUUID()
+    setAsked(id)
+    setRefused(false)
+    setAway(false)
+    setLate(false)
+    if (timer.current !== null) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setLate(true), DRAFT_DEADLINE_MS)
+    send({
+      id,
+      thread,
+      type: "git.draft",
+      kind,
+      ...(paths === undefined ? {} : { paths }),
+    }).then(
+      (answer) => {
+        if (answer.state === "refused") setRefused(true)
+        else if (answer.state === "waiting") {
+          // A draft that runs when the Mac wakes has no reader: take it
+          // back, so the Mac makes no model call for it.
+          setAway(true)
+          takeBack?.(id).catch(() => {})
+        }
+      },
+      () => setRefused(true),
+    )
+  }, [thread, send, body, takeBack])
+  const first = React.useRef(false)
+  React.useEffect(() => {
+    if (first.current) return
+    first.current = true
+    ask()
+  }, [ask])
+  return { asked, refused, away, late, ask }
+}
+
+/** The skeleton of a message: a subject line, a blank line, two body lines. */
+function MessageSkeleton({ subject }: { subject: boolean }) {
+  return (
+    <div
+      data-slot="git-draft-skeleton"
+      className="flex h-32 flex-col gap-2 rounded-lg border border-input px-2.5 py-2.5"
+    >
+      {subject && <Skeleton className="h-3.5 w-3/5" />}
+      <Skeleton className={subject ? "mt-3 h-3 w-11/12" : "h-3 w-11/12"} />
+      <Skeleton className="h-3 w-4/5" />
+      <Skeleton className="h-3 w-2/5" />
+    </div>
+  )
+}
+
+function DraftNote({
+  kind,
+  draft,
+  state,
+  onAgain,
+  canAgain,
+  away,
+}: {
+  kind: GitDraft["kind"]
+  draft: GitDraft | undefined
+  state: GitDraft["state"] | null
+  away: boolean
+  onAgain: () => void
+  canAgain: boolean
+}) {
+  const line = away
+    ? DRAFT_AWAY[kind]
+    : state === "ready" && draft !== undefined
+      ? draftLine(draft, modelLabelOf)
+      : state === "failed"
+        ? draftLine({ kind, state }, modelLabelOf)
+        : null
+  return (
+    <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
+      <p
+        data-slot="git-draft-line"
+        role={state === "failed" ? "alert" : undefined}
+        className="min-w-0 flex-1"
+      >
+        {state === "drafting" ? (
+          <Skeleton render={<span />} className="inline-block h-3 w-48" />
+        ) : (
+          line
+        )}
+      </p>
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={onAgain}
+        disabled={!canAgain || state === "drafting"}
+      >
+        Draft again
+      </Button>
+    </div>
+  )
+}
+
+function messageOf(draft: GitDraft): string {
+  const subject = draft.subject ?? ""
+  const body = draft.body?.trim() ?? ""
+  return body === "" ? subject : `${subject}\n\n${body}`
+}
+
+// --- Commit --------------------------------------------------------------------
+
+function CommitForm({
+  thread,
+  takeBack,
+  files: liveFiles,
+  more,
+  head: liveHead,
+  draft,
+  waits,
+  send,
+  onDone,
+}: {
+  thread: string
+  files: readonly ChangedFile[]
+  more: number
+  head: string
+  draft: GitDraft | undefined
+  waits: string | null
+  send: SendGit
+  takeBack?: TakeBack
+  onDone: (state: SentState, command: string) => void
+}) {
+  // The files and the head the owner looks at: a later change makes the
+  // runner refuse with head_moved, so the commit holds what was reviewed.
+  const [files] = React.useState(liveFiles)
+  const [head] = React.useState(liveHead)
+  // A name that is not valid text cannot go in a command: it stays out.
+  const listed = React.useMemo(
+    () => files.filter((file) => !file.unreadable),
+    [files],
+  )
+  const unreadable = files.length - listed.length
+  const [ticked, setTicked] = React.useState<ReadonlySet<string>>(
+    () => new Set(listed.map((file) => file.path)),
+  )
+  const paths = React.useMemo(
+    () => listed.map((file) => file.path).filter((path) => ticked.has(path)),
+    [listed, ticked],
+  )
+  const body = React.useCallback(
+    () => ({ kind: "commit" as const, paths }),
+    [paths],
+  )
+  const { asked, refused, away, late, ask } = useAsk(
+    thread,
+    send,
+    body,
+    takeBack,
+  )
+  const state = useDraft(draft, asked, refused, away, late)
+  const [message, setMessage] = React.useState("")
+  // The ask whose text is in the box: a new ready draft fills it once.
+  const [filled, setFilled] = React.useState<string | null>(null)
+  if (state === "ready" && draft !== undefined && filled !== draft.command) {
+    setFilled(draft.command)
+    setMessage(messageOf(draft))
+  }
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState(false)
+  const canCommit =
+    waits === null && !pending && paths.length > 0 && /\S/.test(message)
+
+  const commit = () => {
+    if (!canCommit) return
+    setPending(true)
+    setFailure(null)
+    const command = crypto.randomUUID()
+    send({
+      id: command,
+      thread,
+      type: "git.commit",
+      paths,
+      message: message.trim(),
+      head,
+    })
+      .then(
+        (answer) => {
+          if (answer.state === "refused") setFailure(answer.reason.message)
+          else onDone(answer.state, command)
+        },
+        (error: unknown) => setFailure(errorText(error)),
+      )
+      .finally(() => setPending(false))
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{commitTitle(paths.length, listed.length)}</DialogTitle>
+        <DialogDescription className="sr-only">
+          Pick the files of the commit and write its message.
+        </DialogDescription>
+      </DialogHeader>
+      <ul
+        data-slot="git-commit-files"
+        className="-mx-1 flex max-h-48 flex-col overflow-y-auto"
+      >
+        {listed.map((file) => {
+          const { name, folder } = splitPath(file.path)
+          return (
+            <li key={file.path}>
+              <label className="flex h-7 cursor-default items-center gap-2 rounded-md px-1 hover:bg-muted">
+                <Checkbox
+                  aria-label={file.path}
+                  checked={ticked.has(file.path)}
+                  onCheckedChange={(on) =>
+                    setTicked((before) => {
+                      const next = new Set(before)
+                      if (on) next.add(file.path)
+                      else next.delete(file.path)
+                      return next
+                    })
+                  }
+                />
+                <span className="min-w-0 truncate">
+                  {name}
+                  {folder !== "" && (
+                    <span className="ml-1.5 text-muted-foreground">
+                      {folder}
+                    </span>
+                  )}
+                </span>
+              </label>
+            </li>
+          )
+        })}
+      </ul>
+      {(more > 0 || unreadable > 0) && (
+        <p className="-mt-2 text-xs text-muted-foreground">
+          {more + unreadable === 1
+            ? "1 more file is not in this list. Commit it from a terminal."
+            : `${more + unreadable} more files are not in this list. Commit them from a terminal.`}
+        </p>
+      )}
+      <div className="flex flex-col gap-1">
+        {state === "drafting" ? (
+          <MessageSkeleton subject />
+        ) : (
+          <Textarea
+            aria-label="Commit message"
+            value={message}
+            onChange={(event) => setMessage(event.target.value)}
+            className="field-sizing-fixed h-32 resize-none"
+          />
+        )}
+        <DraftNote
+          kind="commit"
+          draft={draft}
+          state={state}
+          onAgain={ask}
+          away={away}
+          canAgain={paths.length > 0 && waits === null && !away}
+        />
+      </div>
+      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+        <p>{HOOKS_LINE}</p>
+        <p>{UNSIGNED_LINE}</p>
+      </div>
+      {(failure ?? waits) !== null && (
+        <p role="alert" className="text-xs text-fail">
+          {failure ?? waits}
+        </p>
+      )}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button onClick={commit} disabled={!canCommit}>
+          Commit
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+/**
+ * The commit dialog (owner git spec 5.2). `files` is the uncommitted view
+ * of the place, each one ticked first. `waits` is the line of a turn that
+ * started while the dialog is open: "Commit" is then off.
+ */
+export function CommitDialog({
+  open,
+  onOpenChange,
+  onSent,
+  ...form
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  thread: string
+  files: readonly ChangedFile[]
+  more: number
+  head: string
+  draft: GitDraft | undefined
+  waits: string | null
+  send: SendGit
+  takeBack?: TakeBack
+  /** The command went: the runner took it, or it waits in the mailbox. */
+  onSent?: (state: SentState, command: string) => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent data-slot="git-commit-dialog" className="sm:max-w-lg">
+        <CommitForm
+          {...form}
+          onDone={(state, command) => {
+            onSent?.(state, command)
+            onOpenChange(false)
+          }}
+        />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// --- Pull request -------------------------------------------------------------
+
+function PullRequestForm({
+  thread,
+  takeBack,
+  head: liveHead,
+  base,
+  branch,
+  draft,
+  waits,
+  send,
+  onDone,
+}: {
+  thread: string
+  head: string
+  base: string | null
+  branch: string | null
+  draft: GitDraft | undefined
+  waits: string | null
+  send: SendGit
+  takeBack?: TakeBack
+  onDone: (state: SentState, command: string) => void
+}) {
+  const [head] = React.useState(liveHead)
+  const body = React.useCallback(() => ({ kind: "pr" as const }), [])
+  const { asked, refused, away, late, ask } = useAsk(
+    thread,
+    send,
+    body,
+    takeBack,
+  )
+  const state = useDraft(draft, asked, refused, away, late)
+  const [title, setTitle] = React.useState("")
+  const [text, setText] = React.useState("")
+  const [isDraft, setIsDraft] = React.useState(false)
+  const [filled, setFilled] = React.useState<string | null>(null)
+  if (state === "ready" && draft !== undefined && filled !== draft.command) {
+    setFilled(draft.command)
+    setTitle(draft.title ?? "")
+    setText(draft.body ?? "")
+  }
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState(false)
+  const canCreate = waits === null && !pending && /\S/.test(title)
+  const switchId = React.useId()
+
+  const create = () => {
+    if (!canCreate) return
+    setPending(true)
+    setFailure(null)
+    const command = crypto.randomUUID()
+    send({
+      id: command,
+      thread,
+      type: "pr.create",
+      title: title.trim(),
+      body: text,
+      draft: isDraft,
+      head,
+    })
+      .then(
+        (answer) => {
+          if (answer.state === "refused") setFailure(answer.reason.message)
+          else onDone(answer.state, command)
+        },
+        (error: unknown) => setFailure(errorText(error)),
+      )
+      .finally(() => setPending(false))
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Create a pull request</DialogTitle>
+        <DialogDescription>
+          {branch !== null && base !== null
+            ? `${branch} into ${base}`
+            : "The current branch into its base branch"}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-col gap-2">
+        {state === "drafting" ? (
+          <>
+            <Skeleton data-slot="git-draft-skeleton" className="h-8 w-full" />
+            <MessageSkeleton subject={false} />
+          </>
+        ) : (
+          <>
+            <Input
+              aria-label="Title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+            <Textarea
+              aria-label="Body"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              className="field-sizing-fixed h-32 resize-none"
+            />
+          </>
+        )}
+        <DraftNote
+          kind="pr"
+          draft={draft}
+          state={state}
+          onAgain={ask}
+          away={away}
+          canAgain={waits === null && !away}
+        />
+      </div>
+      <label htmlFor={switchId} className="flex items-center gap-2 text-sm">
+        <Switch id={switchId} checked={isDraft} onCheckedChange={setIsDraft} />
+        Draft
+      </label>
+      {(failure ?? waits) !== null && (
+        <p role="alert" className="text-xs text-fail">
+          {failure ?? waits}
+        </p>
+      )}
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <Button onClick={create} disabled={!canCreate}>
+          Create PR
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
+/** The pull request dialog (owner git spec 5.3). */
+export function PullRequestDialog({
+  open,
+  onOpenChange,
+  onSent,
+  ...form
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  thread: string
+  head: string
+  base: string | null
+  branch: string | null
+  draft: GitDraft | undefined
+  waits: string | null
+  send: SendGit
+  takeBack?: TakeBack
+  /** The command went: the runner took it, or it waits in the mailbox. */
+  onSent?: (state: SentState, command: string) => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent data-slot="git-pr-dialog" className="sm:max-w-lg">
+        <PullRequestForm
+          {...form}
+          onDone={(state, command) => {
+            onSent?.(state, command)
+            onOpenChange(false)
+          }}
+        />
+      </DialogContent>
+    </Dialog>
+  )
+}

@@ -93,16 +93,19 @@ export function needsYouSet(
 /**
  * The counts of the count line of the full list (spec 5.8): open, need you
  * and working. "New" waits on the seen mark in the summary (spec 5.24).
+ * `needYou` is the one count of spec 5.10: the threads that need you and
+ * the run profiles that wait for your approval.
  */
 export type ThreadCounts = { open: number; needYou: number; working: number }
 
 export function countsOf(
   visible: readonly ListThread[],
   needsYou: ReadonlySet<string>,
+  profileWaits: number,
 ): ThreadCounts {
   return {
     open: visible.length,
-    needYou: needsYou.size,
+    needYou: needsYou.size + profileWaits,
     working: visible.filter((thread) => thread.summary.state === "running")
       .length,
   }

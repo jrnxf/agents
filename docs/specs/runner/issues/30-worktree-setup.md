@@ -1,6 +1,6 @@
 # The setup of a new worktree
 
-Status: not built. The owner decided choices 1 and 3 on 2026-12-23 (section "The owner's decisions"). Waits on issue 13.
+Status: built.
 
 Wave 9. Spec: [the runner](../spec.md), rule 9, sections 5.11 and 5.12 ("The setup of a new worktree"). Thread screens: [the screens of a thread](../../thread-screens/spec.md), section 5.13 (the trust step).
 
@@ -105,3 +105,9 @@ Inside this spec: issue 12 (the repository list) and issue 13 (the worktree plac
 - A default copy pattern, such as the `.env*` of Conductor.
 - A setting in the app for the copy list or the script.
 - A wait for the setup before the first turn (section "The time of the setup").
+
+## Notes from the build
+
+- The setup state (running, done, failed, skipped) lives in the memory of the runner. A restart of the runner loses it. The log in `setup-logs/` keeps the record.
+- The app does not send `worktree` in `thread.create` yet. So the setup dialog asks about a script that only a child thread (`worktree: true`) or an unarchive runs today.
+- Through the hub, the app has no repository list (thread screens spec 5.14). So the phone line about the setup shows only on the socket.

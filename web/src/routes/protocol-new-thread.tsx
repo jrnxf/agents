@@ -17,6 +17,8 @@ import {
   repositoryMode,
   createOrRetry,
   needsTrust,
+  approveSetupHash,
+  setupOf,
   trustedFolders,
   trustFolder,
   type RepositoryItem,
@@ -25,7 +27,11 @@ import {
   type ThreadCreate,
   withLastModel,
 } from "@jrnxf/tiller/chat/client"
-import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import {
+  REFUSAL,
+  type Repository,
+  type RepositorySetup,
+} from "@jrnxf/tiller/chat/protocol"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
@@ -54,6 +60,7 @@ import {
   PhoneHeaderSkeleton,
   PlusSheet,
 } from "@/components/thread/thread-phone"
+import { SetupSteps, TrustDialog } from "@/components/trust-dialog"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -317,6 +324,12 @@ const NO_REPOSITORY = "No repository yet. Start the first thread on the Mac."
 /** The phone has no trust dialog: the Mac trusts a folder first. */
 const TRUST_ON_MAC = "Trust it on the Mac first"
 
+/**
+ * The phone has no setup dialog: a thread starts with no setup, and the
+ * Mac approves the script (runner issue 30).
+ */
+const SETUP_ON_MAC = "Approve the setup script on the Mac first"
+
 /** The text of a refusal or a failed request. */
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : "The thread did not start."
@@ -476,6 +489,15 @@ export function ProtocolNewThreadPage({
   // keeps the dialog open.
   const [trusting, setTrusting] = React.useState(false)
   const [trustError, setTrustError] = React.useState<string | null>(null)
+  // The setup step (runner issue 30): "Run this setup script?" before a
+  // thread in a folder whose setup script the owner has not approved.
+  const [settingUp, setSettingUp] = React.useState<{
+    id: string
+    setup: RepositorySetup
+  } | null>(null)
+  const [setupError, setSetupError] = React.useState<string | null>(null)
+  const [approving, setApproving] = React.useState(false)
+  const setup = item === null ? null : setupOf(rows, item.folder)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const field = React.useRef<HTMLDivElement>(null)
@@ -554,17 +576,62 @@ export function ProtocolNewThreadPage({
       setAsking(true)
       return
     }
+    if (setup !== null && !setup.setup.approved) {
+      setSetupError(null)
+      setSettingUp(setup)
+      return
+    }
     void start()
   }
 
-  /** "Trust and start": the mark on the runner first, then the thread. */
-  async function trustAndStart(folder: string) {
+  /** "Approve and start": the hash that the dialog showed, then the thread. */
+  async function approveAndStart(id: string, hash: string) {
+    if (approving) return
+    setApproving(true)
+    setSetupError(null)
+    const outcome = await approveSetupHash(() => client.approveSetup(id, hash))
+    setApproving(false)
+    void queries.invalidateQueries(protocolRepositoriesQuery)
+    if (outcome.kind === "stay") {
+      setSetupError(outcome.message)
+      return
+    }
+    setSettingUp(null)
+    if (outcome.kind === "close") {
+      setError(outcome.message)
+      field.current?.focus()
+      return
+    }
+    void start()
+  }
+
+  /**
+   * "Trust and start": the mark on the runner first, with the setup steps
+   * that the dialog showed, then the thread. A folder whose steps the
+   * dialog did not show gets the setup dialog next, so the owner reads them
+   * first.
+   */
+  async function trustAndStart(folder: string, shown: RepositorySetup | null) {
     if (trusting) return
     setTrusting(true)
     setTrustError(null)
-    const outcome = await trustFolder(folder, (path) =>
-      client.addRepository(path, true),
-    )
+    const answer: { row: Repository | null } = { row: null }
+    let outcome = await trustFolder(folder, async (path) => {
+      answer.row = await client.addRepository(path, true)
+    })
+    const { row } = answer
+    const now = row?.setup ?? null
+    if (
+      outcome.kind === "start" &&
+      row !== null &&
+      shown !== null &&
+      !shown.approved
+    ) {
+      const { id } = row
+      outcome = await approveSetupHash(() =>
+        client.approveSetup(id, shown.hash),
+      )
+    }
     setTrusting(false)
     void queries.invalidateQueries(protocolRepositoriesQuery)
     if (outcome.kind === "stay") {
@@ -575,6 +642,15 @@ export function ProtocolNewThreadPage({
     if (outcome.kind === "close") {
       setError(outcome.message)
       field.current?.focus()
+      return
+    }
+    // Steps that the dialog did not show, or that changed after it showed
+    // them, get the setup dialog, so the owner reads them first.
+    const approvedNow =
+      shown !== null && !shown.approved && shown.hash === now?.hash
+    if (row !== null && now !== null && !now.approved && !approvedNow) {
+      setSetupError(null)
+      setSettingUp({ id: row.id, setup: now })
       return
     }
     void start()
@@ -605,8 +681,15 @@ export function ProtocolNewThreadPage({
   // old chips. It draws the three bars of a first visit, while the page
   // shows "No repository yet" (rare, and as on main). A runner that is down
   // says nothing of the list, so the last shape stays.
+  // The row under the chips: the trust line, or the setup line of a folder
+  // with a setup script that the Mac has not approved. The skeleton keeps
+  // the row, so the chips do not jump.
+  const firstSetup = first === undefined ? null : setupOf(rows, first.folder)
   const firstNeedsTrust =
-    first !== undefined && phone && needsTrust(first.folder, trusted)
+    first !== undefined &&
+    phone &&
+    (needsTrust(first.folder, trusted) ||
+      (firstSetup !== null && !firstSetup.setup.approved))
   const phoneShape = React.useMemo<PhoneShape | null>(
     () =>
       !phone || missing
@@ -652,6 +735,8 @@ export function ProtocolNewThreadPage({
 
   if (phone) {
     const untrusted = item !== null && needsTrust(item.folder, trusted)
+    // A thread starts with no setup: the line says where to approve it.
+    const unapproved = !untrusted && setup !== null && !setup.setup.approved
     const noRepository = listed.length === 0 && unreachable === null
     return (
       <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
@@ -708,6 +793,15 @@ export function ProtocolNewThreadPage({
                 >
                   <ShieldAlertIcon aria-hidden className="size-4" />
                   {TRUST_ON_MAC}
+                </p>
+              )}
+              {unapproved && (
+                <p
+                  data-slot="new-thread-setup-on-mac"
+                  className={cn(TRUST_ROW, "text-muted-foreground")}
+                >
+                  <ShieldAlertIcon aria-hidden className="size-4" />
+                  {SETUP_ON_MAC}
                 </p>
               )}
             </>
@@ -819,61 +913,84 @@ export function ProtocolNewThreadPage({
       </div>
       <TrustDialog
         folder={asking ? (item?.folder ?? null) : null}
+        setup={setup?.setup ?? null}
+        action="Trust and start"
+        slot="new-thread-trust"
         pending={trusting}
         error={trustError}
         onCancel={() => {
           setAsking(false)
           field.current?.focus()
         }}
-        onTrust={(folder) => void trustAndStart(folder)}
+        onTrust={(folder, shown) => void trustAndStart(folder, shown)}
+      />
+      <SetupDialog
+        setup={settingUp?.setup ?? null}
+        pending={approving}
+        error={setupError}
+        onCancel={() => {
+          setSettingUp(null)
+          field.current?.focus()
+        }}
+        onApprove={(hash) => {
+          if (settingUp !== null) void approveAndStart(settingUp.id, hash)
+        }}
+        onSkip={() => {
+          setSettingUp(null)
+          void start()
+        }}
       />
     </div>
   )
 }
 
 /**
- * "Trust this folder?": before the first thread in a folder that the owner
- * has not trusted. "Cancel" keeps the draft.
+/**
+ * "Run this setup script?": before a thread in a folder whose setup script
+ * the owner never approved, or that changed after the approval (runner
+ * issue 30). "Start without it" starts the thread with no setup.
  */
-function TrustDialog({
-  folder,
+function SetupDialog({
+  setup,
   pending,
   error,
   onCancel,
-  onTrust,
+  onApprove,
+  onSkip,
 }: {
-  folder: string | null
-  /** The mark is on its way to the runner. */
+  setup: RepositorySetup | null
+  /** The approval is on its way to the runner. */
   pending: boolean
   /** The refusal of the runner that keeps the dialog open. */
   error: string | null
   onCancel: () => void
-  onTrust: (folder: string) => void
+  onApprove: (hash: string) => void
+  onSkip: () => void
 }) {
-  // The path stays while the dialog closes, so its text does not jump.
-  const [shown, setShown] = React.useState(folder)
-  if (folder !== null && folder !== shown) setShown(folder)
+  // The steps stay while the dialog closes, so its text does not jump.
+  const [shown, setShown] = React.useState(setup)
+  if (setup !== null && setup !== shown) setShown(setup)
   return (
     <AlertDialog
-      open={folder !== null}
+      open={setup !== null}
       onOpenChange={(open) => {
-        if (!open) onCancel()
+        // An approval on its way starts the thread: no cancel races it.
+        if (!open && !pending) onCancel()
       }}
     >
-      <AlertDialogContent data-slot="new-thread-trust">
+      {/* Three buttons need more room than the default width. */}
+      <AlertDialogContent data-slot="new-thread-setup" className="sm:max-w-md">
         <AlertDialogHeader>
-          <AlertDialogTitle>Trust this folder?</AlertDialogTitle>
-          <code className="block rounded-md bg-muted px-2 py-1.5 text-left font-mono text-xs break-all">
-            {shown}
-          </code>
+          <AlertDialogTitle>Run this setup script?</AlertDialogTitle>
           <AlertDialogDescription>
-            The agent runs the hooks and the MCP servers of this repository on
-            its first turn. Only trust a folder whose code you know.
+            A new worktree of this repository runs these steps on this Mac,
+            outside the sandbox. Approve them again after each change.
           </AlertDialogDescription>
+          {shown !== null && <SetupSteps setup={shown} />}
           {error !== null && (
             <p
               role="alert"
-              data-slot="new-thread-trust-error"
+              data-slot="new-thread-setup-error"
               className="text-sm text-destructive"
             >
               {error}
@@ -881,15 +998,18 @@ function TrustDialog({
           )}
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
+          <Button variant="outline" disabled={pending} onClick={onSkip}>
+            Start without it
+          </Button>
           <Button
             autoFocus
             disabled={pending}
             onClick={() => {
-              if (folder !== null) onTrust(folder)
+              if (setup !== null) onApprove(setup.hash)
             }}
           >
-            Trust and start
+            Approve and start
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

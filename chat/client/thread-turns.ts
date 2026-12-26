@@ -13,6 +13,8 @@ import {
   prMergeCancelledEventSchema,
   replayQuestions,
   runCancelEventSchema,
+  taskStoppedEventSchema,
+  tasksEndedEventSchema,
   turnEndFacts,
   turnEndsOf,
   threadStartEventSchema,
@@ -22,11 +24,13 @@ import {
   type SessionState,
   type ThreadPlace,
   type PrLinkEvent,
+  type TasksEndedEvent,
   type ThreadStartEvent,
   type TurnFold,
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
+import { deviceOf } from "./delivery"
 import { failedLineOf, type FailedLine } from "./failed-line"
 import {
   isApprovalEvent,
@@ -143,6 +147,10 @@ export type ThreadLine = {
     | "unanswered"
     /** The owner skipped a question of the agent. */
     | "skipped"
+    /** The owner stopped a task in the background (`task.stopped`). */
+    | "taskStop"
+    /** A new agent process ended tasks in the background (`tasks.ended`). */
+    | "taskEnd"
   text: string
 }
 
@@ -152,6 +160,19 @@ export type ThreadAnswer = ThreadLine | AnsweredQuestion
 export type ThreadTurn = {
   /** The turn id of the runner. */
   id: string
+  /**
+   * Who started the turn when no message did (runner spec 5.13): `task`
+   * for a turn that the agent started at the end of a task in the
+   * background. Such a turn shows its marker line in place of a bubble.
+   * Null for a turn of a message, and for an origin that the app does not
+   * know.
+   */
+  origin: "task" | null
+  /**
+   * The lines under the message, before the work: a new process that the
+   * message started ended tasks in the background (`tasks.ended`).
+   */
+  startLines: ThreadLine[]
   /** The messages of the owner in the turn, in order. */
   messages: UserMessageEvent[]
   /**
@@ -178,8 +199,8 @@ export type ThreadTurn = {
    * The line at the top of the work of the turn: "Working 12s" while `live`,
    * then "Worked for 13s · 2 child threads" in the same place, so the end of
    * the turn moves nothing (the T3 Code model of the streaming survey). Null
-   * for a turn that did no work and said nothing. `children` counts the
-   * `thread.start` calls of the turn.
+   * until the turn has its first step, so a turn of text alone has no fold.
+   * `children` counts the `thread.start` calls of the turn.
    */
   fold: {
     workMs: number
@@ -283,12 +304,13 @@ function isUserMessage(event: SessionEvent): event is UserMessageEvent {
 }
 
 /**
- * Who sent a message, or null for the owner. A message with any `from` is
- * a notice: a kind that this app does not know never reads as the owner's.
+ * Who sent a message, or null for the owner. A message with any other
+ * `from` is a notice: a kind that this app does not know never reads as the
+ * owner's. A `device` is another device of the owner (hub copy spec 6.1.4).
  */
 export function noticeFromOf(message: UserMessageEvent): NoticeFrom | null {
   const from = message.from
-  if (from === undefined) return null
+  if (from === undefined || deviceOf(message) !== null) return null
   if (from.kind === "thread" && "thread" in from) {
     return { kind: "thread", thread: String(from.thread) }
   }
@@ -852,7 +874,9 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
       entry.turn ??
       (type === "pr.link" ||
       type === "pr.merge.cancelled" ||
-      type === "restart.failed"
+      type === "restart.failed" ||
+      type === "task.stopped" ||
+      type === "tasks.ended"
         ? last
         : null)
     if (turn === null) continue
@@ -874,6 +898,87 @@ function startsTurn(entry: ThreadEntry | undefined): boolean {
   return type === "user.message" || type === "run.start"
 }
 
+/** The `run.start` of a turn that the agent started at the end of a task. */
+function isTaskStart(event: { type: string }): boolean {
+  return event.type === "run.start" && field(event, "origin") === "task"
+}
+
+/** The most tasks that one line names. The rest go into a count. */
+const NAMED_TASKS = 3
+
+/** A task description as a code span: one line, no backtick, cut long. */
+function codeSpan(text: string): string {
+  const line = text.replaceAll("`", "'").replace(/\s+/g, " ").trim()
+  const cut = line.length > 60 ? `${line.slice(0, 59)}…` : line
+  return `\`${cut === "" ? "a task" : cut}\``
+}
+
+/** "You stopped `bun run dev`.": the line of a `task.stopped` entry. */
+export function taskStopLine(event: { type: string }): ThreadLine | null {
+  const parsed = taskStoppedEventSchema.safeParse(event)
+  if (!parsed.success) return null
+  return {
+    kind: "taskStop",
+    text: `You stopped ${codeSpan(parsed.data.description)}.`,
+  }
+}
+
+const OPTION_WORDS: Readonly<Record<string, string>> = {
+  model: "model",
+  mode: "mode",
+  effort: "effort",
+}
+
+/** The first sentence of a `tasks.ended` line: why a new process started. */
+function tasksEndedWhy(event: TasksEndedEvent): string {
+  switch (event.reason) {
+    case "option": {
+      const words = (event.options ?? []).flatMap((option) => {
+        const word = OPTION_WORDS[option]
+        return word === undefined ? [] : [word]
+      })
+      if (words.length === 0) return "An option change needed a new process."
+      const named =
+        words.length === 1
+          ? words[0]
+          : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`
+      return `The new ${named} needed a new process.`
+    }
+    case "refused":
+      return "The agent refused an option change, so it needed a new process."
+    case "folder":
+      return "A link took the place of the folder of the copies, so the agent needed a new process."
+    case "trust":
+      return "You took back the trust of the folder, so the agent needed a new process."
+    case "resume":
+      return "A resume of another session needed a new process."
+    default:
+      return "The agent needed a new process."
+  }
+}
+
+/**
+ * "The new model needed a new process. It ended 1 background task: `bun
+ * run dev`.": the line of a `tasks.ended` entry (thread screens issue 13).
+ */
+export function tasksEndedLine(event: { type: string }): ThreadLine | null {
+  const parsed = tasksEndedEventSchema.safeParse(event)
+  if (!parsed.success || parsed.data.tasks.length === 0) return null
+  const { tasks } = parsed.data
+  const named = tasks.slice(0, NAMED_TASKS).map((t) => codeSpan(t.description))
+  const more = tasks.length - named.length
+  const list =
+    more > 0 ? `${named.join(", ")} and ${more} more` : named.join(", ")
+  const count =
+    tasks.length === 1
+      ? "1 background task"
+      : `${tasks.length} background tasks`
+  return {
+    kind: "taskEnd",
+    text: `${tasksEndedWhy(parsed.data)} It ended ${count}: ${list}.`,
+  }
+}
+
 /** The event ends its turn: a stop, or a result that the runner did not defer. */
 function endsTurn(event: { type: string }): boolean {
   return (
@@ -887,11 +992,12 @@ function isEnded(entries: readonly ThreadEntry[]): boolean {
 }
 
 /**
- * The turn that runs now: the turn of the last `user.message`, while no
- * stop and no result that was not deferred ended it. Null when none runs.
- * A cut turn can write entries (a cost, an approval update) after the
- * next message, so only a message starts a turn. The fake source and the
- * thread panel share this rule.
+ * The turn that runs now: the turn of the last `user.message` or task
+ * turn start, while no stop and no result that was not deferred ended it.
+ * Null when none runs. A cut turn can write entries (a cost, an approval
+ * update) after the next message, so only a message or the `run.start` of
+ * a task turn starts a turn. The fake source and the thread panel share
+ * this rule.
  */
 export function runningTurnOf(
   entries: Iterable<{ turn?: string | null; event: { type: string } }>,
@@ -900,7 +1006,7 @@ export function runningTurnOf(
   let last: string | null = null
   for (const { event, turn } of entries) {
     if (turn === undefined || turn === null) continue
-    if (event.type === "user.message") last = turn
+    if (event.type === "user.message" || isTaskStart(event)) last = turn
     if (endsTurn(event)) ended.add(turn)
   }
   return last !== null && !ended.has(last) ? last : null
@@ -1151,10 +1257,13 @@ export function threadTurns(
         !(repeats && s === last),
     )
     const inNotes = new Set(notes)
+    // A text with no word yet is no step: else a reply of text alone shows
+    // a fold for the moment between its start and its first word.
     const shown = own.filter(
       (s) =>
         s !== answerStep &&
         !inNotes.has(s) &&
+        !(s.kind === "text" && s.text.trim() === "") &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
@@ -1186,8 +1295,29 @@ export function threadTurns(
         stepEnds.set(step, entry)
       }
     }
+    // A `tasks.ended` before the end of the turn came with its message: it
+    // shows under the message. One after the end shows at the end, as a
+    // task turn that could not run ended the live query then.
+    const endSeq =
+      entries.find(({ event }) => endsTurn(event))?.seq ??
+      Number.POSITIVE_INFINITY
+    const startLines: ThreadLine[] = []
+    const taskLines: ThreadLine[] = []
+    for (const entry of entries) {
+      const type = entry.event.type as string
+      if (type === "task.stopped") {
+        const line = taskStopLine(entry.event)
+        if (line !== null) taskLines.push(line)
+      } else if (type === "tasks.ended") {
+        const line = tasksEndedLine(entry.event)
+        if (line === null) continue
+        if (entry.seq < endSeq) startLines.push(line)
+        else taskLines.push(line)
+      }
+    }
     const lines = [
       ...refusals,
+      ...taskLines,
       ...entries.flatMap(({ event }): ThreadLine[] => {
         if ((event.type as string) !== "pr.merge.cancelled") return []
         const parsed = prMergeCancelledEventSchema.safeParse(event)
@@ -1244,6 +1374,8 @@ export function threadTurns(
           )
     const turn: ThreadTurn = {
       id,
+      origin: entries.some((e) => isTaskStart(e.event)) ? "task" : null,
+      startLines,
       messages: said.filter((message) => noticeFromOf(message) === null),
       notices,
       calls,
@@ -1251,11 +1383,11 @@ export function threadTurns(
       running,
       waiting,
       workMs,
+      // No fold until the first step: a turn of text alone has nothing to
+      // open, and a turn that shows no fold while it runs moves nothing at
+      // its end.
       fold:
-        !running &&
-        steps.length === 0 &&
-        notes.length === 0 &&
-        answerStep === null
+        steps.length === 0
           ? null
           : {
               workMs,
