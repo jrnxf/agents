@@ -1,4 +1,4 @@
-// What the Usage screen and the quota of the Workspace row show, from GET
+// What the Usage screen and the quota of the sidebar foot show, from GET
 // /api/usage.
 import { formatDuration } from "@jrnxf/tiller/chat/client"
 

@@ -61,8 +61,8 @@ import { useOpenHandoffOnce } from "@/components/handoff-dialog"
 import { PageHeader, ScreenError } from "@/components/page"
 import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
-// The Workspace (desktop shell issue 09): its screens, and the gate that
-// keeps the shell from reading the host API.
+// The gate that keeps the shell from reading the host API (desktop shell
+// issue 09).
 import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
 import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"

@@ -1,6 +1,6 @@
 # The sidebar foot, and the end of the Workspace view
 
-Status: planned.
+Status: in build.
 
 Wave 3. Spec: [the settings dialog](../spec.md), sections 5.2 and 5.4.
 

@@ -48,7 +48,7 @@ export type GoTo = {
 
 /**
  * The "Go to" group, in its order (spec 5.11): the four of the owner's
- * mocks, the Workspace screens, the routes that left the sidebar, and last
+ * mocks, the Agents screen and the sections of the settings dialog, the routes that left the sidebar, and last
  * the Archived view. The screens come from the one list of `nav.ts`. The
  * keys task (issue 11) takes this table over with the key table.
  */

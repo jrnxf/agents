@@ -15,7 +15,7 @@ test("the foot shows no update row while no update is ready", async () => {
   })
   try {
     const { page } = hidden
-    await expect(page.locator('[data-slot="workspace-row"]')).toBeVisible()
+    await expect(page.locator('[data-slot="settings-row"]')).toBeVisible()
     expect(
       await page.evaluate(() =>
         (
