@@ -131,6 +131,13 @@ export type HubPairing = {
    * no hub or cannot be reached. The request carries no credential.
    */
   hubIdAt(url: string): Promise<string | null>
+  /**
+   * The id of the hub of `hub.json`, of a pairing or of a refused one, or
+   * null with no hub. A refused file drops the credential but keeps the
+   * hub, so a pairing again with the same hub keeps the files that wait for
+   * it (hub copy issue 18).
+   */
+  hubId(): Promise<string | null>
 }
 
 export type HubPairingOptions = {
@@ -575,5 +582,6 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     },
     refuse: (code, credential) => serial(() => refuse(code, credential)),
     hubIdAt,
+    hubId: async () => (await current())?.hub.id ?? null,
   }
 }

@@ -69,6 +69,15 @@ export type FileSender = {
    * entries name and that it does not queue already. Returns at once.
    */
   acked(entries: readonly Entry[]): void
+  /**
+   * The hub lacks these files, which the entries of its copies name (the
+   * `files` frame after `welcome`, issue 18): the sender holds and queues
+   * each one that it does not queue already. It skips a file that it put
+   * in this run, as the frame can come after the put ends, and a file that
+   * the store lost. A file that the hub or a proxy refused gets one more
+   * try, as the frame comes once in each connect. Returns at once.
+   */
+  missing(ids: readonly string[]): void
   /** Sends again after a pause: the line opened again. */
   resume(): void
   /**
@@ -100,7 +109,14 @@ export type FileSenderOptions = {
   putDeadline?: (length: number) => number
 }
 
-type Outcome = "sent" | "dropped" | "retry" | "later" | "late" | "pause"
+type Outcome =
+  | "sent"
+  | "lost"
+  | "dropped"
+  | "retry"
+  | "later"
+  | "late"
+  | "pause"
 
 export function createFileSender(options: FileSenderOptions): FileSender {
   const { store } = options
@@ -119,6 +135,11 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
+  // The files that the hub took in this run, and the files that the store
+  // lost in it. The `files` frame skips both: the frame can come after a
+  // put ends, and no put can give the hub a lost file.
+  const sent = new Set<string>()
+  const lost = new Set<string>()
   let paused = false
   let stopped = false
   let running: Promise<void> | null = null
@@ -159,6 +180,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       }
       if (
         outcome === "sent" ||
+        outcome === "lost" ||
         outcome === "dropped" ||
         refused >= proxyRefusals ||
         late >= latePuts
@@ -168,6 +190,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         refusals.delete(id)
         lates.delete(id)
         store.release(HUB_OWNER, id)
+        if (outcome === "sent") sent.add(id)
+        if (outcome === "lost") lost.add(id)
         failures = 0
       } else if (outcome === "pause") {
         paused = true
@@ -207,7 +231,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       // The store has no good bytes of it: no put can give the hub this
       // file. The phone shows it as not copied.
       log(`The file ${id} is not in the store, so it does not go to the hub.`)
-      return "dropped"
+      return "lost"
     }
     // The put ends after the time limit that the hub sets for its body, so
     // a hub or a proxy that takes the bytes and never answers holds back no
@@ -266,16 +290,24 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     return "retry"
   }
 
+  function add(ids: Iterable<string>): void {
+    for (const id of ids) {
+      if (queued.has(id)) continue
+      store.hold(HUB_OWNER, id)
+      queued.add(id)
+      queue.push(id)
+    }
+    kick()
+  }
+
   return {
     acked(entries) {
       if (stopped) return
-      for (const id of namedFiles(entries)) {
-        if (queued.has(id)) continue
-        store.hold(HUB_OWNER, id)
-        queued.add(id)
-        queue.push(id)
-      }
-      kick()
+      add(namedFiles(entries))
+    },
+    missing(ids) {
+      if (stopped) return
+      add(ids.filter((id) => !sent.has(id) && !lost.has(id)))
     },
     resume() {
       paused = false
@@ -289,6 +321,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       queued.clear()
       refusals.clear()
       lates.clear()
+      sent.clear()
+      lost.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
       // finds the queue empty.
       abort.abort()

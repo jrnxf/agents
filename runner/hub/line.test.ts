@@ -177,6 +177,8 @@ function fakePairing(
       await infoGates.shift()
       return info
     },
+    hubId: async () =>
+      paired !== null || refusedCode !== null ? PAIRED.hub.id : null,
   }
   const setInfo = (id: string | null) => {
     info = id
@@ -595,6 +597,7 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     },
     line: async () => paired,
     hubIdAt: async (url) => idAt(url),
+    hubId: async () => paired?.hub.id ?? null,
   }
   const sent: unknown[] = []
   const sockets: FakeSocket[] = []
@@ -755,6 +758,7 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     other,
     welcome,
     thread,
+    hear,
     want,
     ack,
     command,
@@ -980,6 +984,40 @@ test("a runner that pairs with another hub sends its files to that hub only", as
       { auth: "Bearer agr_other", body: "the bytes of a photo" },
     ])
     expect(first).toBe(1)
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: the sender heard only an `ack`, and a thread that the hub copied
+// before it gets no `ack` for its old entries, so the phone showed each
+// image of that thread as "On the Mac. Not copied yet." for good.
+test("an image of a thread that the hub copied before the file sender reaches the hub", async () => {
+  const puts: { path: string; body: string }[] = []
+  const files = startFileLine(async (request) => {
+    puts.push({
+      path: new URL(request.url).pathname,
+      body: await request.text(),
+    })
+    return new Response("{}", { status: 201 })
+  })
+  try {
+    const image = await files.attachments.put(photo(), "photo.png")
+    await settle()
+    await files.welcome()
+    // The copy holds the entry already: the hub sends no `want` for it, and
+    // lists the file that it lacks.
+    await files.hear({ type: "files", ids: [image.id] })
+    await until(() => puts.length > 0)
+    // Bug (review of issue 18): an ack can name the file too, so its put
+    // can end before the frame comes. The file does not go a second time.
+    await until(() => files.attachments.held(HUB_OWNER).length === 0)
+    await files.hear({ type: "files", ids: [image.id] })
+
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
+    expect(puts).toEqual([
+      { path: `/v1/runner/files/${image.id}`, body: "the bytes of a photo" },
+    ])
   } finally {
     await files.stop()
   }
