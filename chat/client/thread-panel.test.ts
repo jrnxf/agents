@@ -217,11 +217,17 @@ describe("the context use", () => {
 })
 
 describe("Spent", () => {
-  test("counts the query cost of each result, not the running total", () => {
-    // Three queries of $1: the running totals are $1, $2 and $3, and a sum
-    // of them would say $6.
-    const spent = threadSpent([cost(1, 1), cost(1, 2), cost(1, 3)], [])
-    expect(spent.usd).toBe(3)
+  // Thread protocol issue 16: a tail of a 30-turn thread showed the cost of
+  // its 2 turns, and the number grew as each page loaded.
+  test("a tail shows the spend of the whole thread", () => {
+    const whole = { usd: 30, steps: 90 }
+    // The tail holds the last 2 of 30 turns of $1.
+    const tail = [cost(1, 29), cost(1, 30)]
+    expect(threadSpent(whole, tail, true)).toEqual(whole)
+    // A page loads: the number stays.
+    expect(threadSpent(whole, [...tail, ...tail], true)).toEqual(whole)
+    // A source with no `spent` waits for the page that reaches `seq` 1.
+    expect(threadSpent(undefined, tail, true)).toBeNull()
   })
 })
 

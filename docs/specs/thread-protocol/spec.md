@@ -575,6 +575,7 @@ The owner picked six flat fields that the source works out (section 6, the picks
 | `lastCardAnswer` | `{ answer, toolName }`, or null | The last answer of the owner to an approval in the turn of the last `result`. It holds `approve` or `deny`, and the tool of the card |
 | `limit` | `{ window, resetsAt }`, or null | The last `rate_limit.sample` with the status `rejected` in the turn of the last `result` |
 | `reason` | A string, optional | Why a `failed` thread cannot run: its provider is gone. No turn failed. A thread that failed in a turn or by a host stop leaves it out |
+| `spent` | `{ usd, steps }`, optional | What the whole thread spent: the sum of `queryCostUsd` of each `cost`, and the count of steps. `usd` is null when the log holds no `cost` (see below) |
 
 - Null means that the log holds none. A missing field means that the source does not say. A reader treats a missing field as today: the fallback of desktop shell spec section 5.24.
 - An unfamiliar `answer` reads as absent, as the values of the pull request view do (section 5.8).
@@ -582,6 +583,14 @@ The owner picked six flat fields that the source works out (section 6, the picks
 - `stateSince` is not folded from entries. The runner sets it from the state change, on its own clock, when the state name changes. It keeps it in its own columns, `state_name` and `state_since` on the `threads` row, so a restart that keeps the state name keeps the time. The runner needs the stored name: the state is not an entry, so at a restart only the stored name tells whether the name changed. Until the restart rule ran, the runner gives the stored time: before it, a turn that the restart cut reads idle. A host that stopped shows `failed`, with the time that it stopped. The `state` frame of the line carries it as `since`, so the hub shows the time of the runner and not the time that the frame came. The hub refuses a `since` that is not a safe whole number (`copy_entry_time_invalid`) and keeps the line open, as for the `at` of an entry.
 - Five fields add about 300 bytes to a summary. `latestEvent` adds about 360 bytes for plain text, and at most about 1 KB. So the six fields add at most about 1.3 KB. A summary goes out again only when a field changes (`runner/core/list.ts`).
 - The worktree fields (`worktree: { changed, ahead, removed }`) are the runner spec second round (its section 5.15).
+
+**`spent` is the spend of the whole log** (issue 16). A view that holds a tail (section 5.13) holds only its last turns, so a sum of the log in the view is not the spend of the thread.
+
+- The same fold, `summaryFacts`, counts it, so the runner, the hub copy and the panel agree. The runner folds each log at load in any case (version 8 of its store), so it needs no column and no new schema version.
+- `usd` sums `cost.queryCostUsd`. The `totalCostUsd` of a `result` is a running total of the session (`chat/server/mapper.ts`), so a sum of it counts each cost again. A driver that writes no `cost` (the ACP and Codex drivers today) gives null.
+- A step counts as the fold of a turn shows it (`threadTurns` of `chat/client`): each call of the agent but the call of a question card, and each thinking step with text. A text is the answer or a note, and a step of a subagent belongs to its call, so neither counts.
+- The panel shows Spent from this field whenever the summary has it. A source with no `spent` gets the same fold of the log in the view, once the log reaches `seq` 1.
+- The hub keeps it in the `gaps` of its copy, with the four facts. A copy that no batch reached since the hub began to fold the spend keeps the `spent` of the runner.
 
 **`seenSeq` is state of the reader.** The four fields of `summaryFacts` are facts of the log: two sources with the same log give the same values. `stateSince` is state of the runner, which the hub copies. `seenSeq` is neither. It is the seen mark of section 5.16, which the owner writes from a device.
 
