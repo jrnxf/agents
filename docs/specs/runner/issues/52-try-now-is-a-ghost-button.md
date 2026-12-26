@@ -1,6 +1,6 @@
 # The "Try now" action of a machine fault row is a ghost button
 
-Status: built in PR PRNUM. Found in the review of PR 816. The owner picked option 1 on 2026-12-26.
+Status: built in PR 1028. Found in the review of PR 816. The owner picked option 1 on 2026-12-26.
 
 Spec: [the runner](../spec.md), section 5.19, the start and stop commands. The card is in [the desktop shell](../../desktop-shell/spec.md), section 5.26.
 
