@@ -1452,3 +1452,29 @@ test("an HTML comment in the code of a hunk cuts the hunk", async () => {
 
   expect(read.value).toMatchObject({ threads: [{ hunk }] })
 })
+
+test("an unsent draft review of the owner reaches the agent", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+  const state = reviewState()
+  const pull = state.pulls?.["acme/widgets#42"] ?? {}
+  pull.reviews = {
+    totalCount: 2,
+    nodes: [
+      { ...said({ login: "alice", body: "Looks good." }), state: "APPROVED" },
+      {
+        ...said({ login: "owner", body: "Draft: not sure yet." }),
+        state: "PENDING",
+      },
+    ],
+  }
+  s.gh.set(state)
+
+  const read = await call(s, id, "comments", { number: 42 })
+
+  expect(read.value).toMatchObject({
+    reviews: [{ body: "Looks good.", state: "approved" }],
+  })
+  expect(JSON.stringify(read.value)).not.toContain("Draft")
+  expect(read.value).not.toHaveProperty("reviewsLeftOut")
+})

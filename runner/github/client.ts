@@ -200,12 +200,7 @@ export type RawReviewThread = {
 
 /** A review, with a verdict and a text. */
 export type RawReview = RawComment & {
-  state:
-    | "approved"
-    | "changes_requested"
-    | "commented"
-    | "dismissed"
-    | "pending"
+  state: "approved" | "changes_requested" | "commented" | "dismissed"
 }
 
 /** One read of the comments of a pull request (pr review tools spec 5.2). */
@@ -751,7 +746,6 @@ const REVIEW_STATE: Record<string, RawReview["state"]> = {
   CHANGES_REQUESTED: "changes_requested",
   COMMENTED: "commented",
   DISMISSED: "dismissed",
-  PENDING: "pending",
 }
 
 /** A whole number of an answer, as a line or an id, or null. */
@@ -805,10 +799,13 @@ export function commentsOf(answer: unknown): PullRequestComments | null {
       return one === null ? [] : (threadOf(one) ?? [])
     }),
     more: asNode(threads?.pageInfo)?.hasNextPage === true,
-    reviews: nodesOf(pr.reviews).map((node) => ({
-      ...commentOf(node),
-      state: REVIEW_STATE[String(node.state)] ?? "commented",
-    })),
+    // A pending review is a draft of the sign-in that nobody else sees.
+    reviews: nodesOf(pr.reviews)
+      .filter((node) => node.state !== "PENDING")
+      .map((node) => ({
+        ...commentOf(node),
+        state: REVIEW_STATE[String(node.state)] ?? "commented",
+      })),
     conversation: nodesOf(pr.comments).map(commentOf),
     ...totals(pr),
   }
@@ -823,8 +820,11 @@ function totals(pr: Node) {
       nodesOf(value).length,
     )
   }
+  const pending = nodesOf(pr.reviews).filter(
+    (node) => node.state === "PENDING",
+  ).length
   return {
-    reviewsTotal: count(pr.reviews),
+    reviewsTotal: count(pr.reviews) - pending,
     conversationTotal: count(pr.comments),
   }
 }
