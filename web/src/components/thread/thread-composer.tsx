@@ -1313,7 +1313,7 @@ function PendingMessage({
             takenBack ? "text-muted-foreground" : "text-destructive",
           )}
         >
-          {message.reason}
+          <span className="min-w-0 wrap-anywhere">{message.reason}</span>
           <Button size="xs" variant="outline" onClick={onRetry}>
             Retry
           </Button>

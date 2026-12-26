@@ -1215,7 +1215,7 @@ function GitChanges({
         onStep={onStep}
       />
       {failure !== null && (
-        <p role="alert" className="-mt-3 text-xs text-fail">
+        <p role="alert" className="-mt-3 text-xs wrap-anywhere text-fail">
           {failure}
         </p>
       )}
@@ -1224,7 +1224,7 @@ function GitChanges({
           data-slot="thread-panel-git-refused"
           className="-mt-3 flex items-center gap-2 text-xs"
         >
-          <p role="alert" className="min-w-0 flex-1 text-fail">
+          <p role="alert" className="min-w-0 flex-1 wrap-anywhere text-fail">
             {refused.line}
           </p>
           <Button
@@ -2050,7 +2050,7 @@ export function ThreadPanel({
         )}
       />
       {failure !== null && (
-        <p role="alert" className="-mt-3 text-xs text-fail">
+        <p role="alert" className="-mt-3 text-xs wrap-anywhere text-fail">
           {failure}
         </p>
       )}
