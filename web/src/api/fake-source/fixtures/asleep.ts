@@ -74,7 +74,11 @@ export const asleep: FakeFixture = {
         how: "auto",
         from: PHONE,
       },
-      runner: "runner-fake-01",
+      // Not the runner of the fake: the fake mailbox sends the commands of a
+      // runner in order, and it never sends this one, so a later message of
+      // this thread would wait behind it for good. The real hub sends it
+      // first when the Mac wakes, and a new message goes after it.
+      runner: "runner-fake-asleep",
       at: now - ago(180),
       state: "waiting",
     },
