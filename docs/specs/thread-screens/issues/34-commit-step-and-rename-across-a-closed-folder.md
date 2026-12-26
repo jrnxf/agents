@@ -9,7 +9,9 @@ Spec: [the owner's git buttons](../../owner-git/spec.md), sections 5.1 and 5.2.
 1. The panel step (`gitStep`, `chat/client/thread-panel.ts:553`) is "Commit" when the uncommitted view has any row. A staged edit or a staged removal of a file in a folder that git cannot search (mode 000 or 644) is such a row: it has the `unsearchable` mark. The commit dialog leaves that row out (PR 1020). When every row is like it, the dialog says "Commit 0 files", with Commit off and no draft. Push and Create PR never show while the folder stays closed.
 2. A rename across a closed folder (`git mv sub/g.txt g.txt`, then `sub` at mode 000) gives two rows. The dialog lists `g.txt` and leaves out `sub/g.txt`. The commit then holds `g.txt` and keeps `sub/g.txt`: the tree holds both files, so the commit holds half of the rename. The source half stays staged, and the note counts it. No data is lost.
 
-Before PR 1020 both cases ended in a refusal of the whole commit ("A ticked path is a folder, or git cannot read it"). PR 1020 also drops an unchanged file in a closed folder from the uncommitted view (the runner's internal `unknown` mark), so a closed folder of unchanged tracked files no longer keeps the step on "Commit".
+Before PR 1020 both cases ended in a refusal of the whole commit ("A ticked path is a folder, or git cannot read it"). PR 1020 also drops an unchanged file in a closed folder from the uncommitted view (the runner's internal `unknown` mark), so a closed folder of unchanged tracked files no longer keeps the step on "Commit". The branch view keeps such a row only when a commit of the branch changes the file, so the folder gives no false "Create PR" either.
+
+An unstaged edit in a closed folder also has the `unknown` mark, so the uncommitted view gives no sign of it. Git cannot commit it while the folder stays closed. The panel shows no hint that a closed folder exists, except as rows of the branch view.
 
 ## What to do
 
