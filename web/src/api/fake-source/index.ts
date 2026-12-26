@@ -142,6 +142,7 @@ export function loadFixture(
     })
   }
   if (fixture.gaps !== undefined) store.setGaps(fixture.id, fixture.gaps(now))
+  if (fixture.hub !== undefined) store.setState(fixture.id, fixture.hub(now))
   for (const file of fixture.files ?? []) {
     seedFile(file.id, file.name, file.text)
   }

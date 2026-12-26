@@ -5,6 +5,7 @@
 // `failedLineOf` and `deliveryOf` of `chat/client`) give the data. This
 // file draws it and runs its actions.
 import {
+  deliveryText,
   resetClockTime,
   type CutLine,
   type Delivery,
@@ -24,6 +25,7 @@ import * as React from "react"
 import { useThreadActions } from "./thread-actions"
 import { useConversationFollow } from "@/components/ai/conversation"
 import { Button } from "@/components/ui/button"
+import { useClockValue } from "@/lib/clock"
 import { isTextTarget } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
@@ -188,26 +190,38 @@ const deliveryIcons: Record<Delivery["kind"], LucideIcon> = {
 
 /** "Take back" of a waiting command, or "Remove" of a refused one. */
 export type DeliveryAction = {
+  /** The stable id of the command: `take-back` or `remove-refused`. */
+  id: "take-back" | "remove-refused"
   label: string
   run: () => void
   pending: boolean
 }
 
 /**
- * The delivery line under a message that this device sent, as round 12
- * draws it: small, to the right, close under the message.
+ * The delivery line under a message that went through the mailbox of the
+ * hub, as round 12 draws it: small, to the right, close under the message.
+ * A waiting command shows its age, which the clock moves on: "Waiting for
+ * Studio Mac · 3h" (hub copy spec 5.8).
  */
 export function DeliveryLine({
   delivery,
   action,
+  offsetMs = 0,
   className,
 }: {
   delivery: Delivery
   action?: DeliveryAction | undefined
+  /** The clock of the hub less the clock of the page, for the age. */
+  offsetMs?: number
   className?: string
 }) {
   const Icon = deliveryIcons[delivery.kind]
   const refused = delivery.kind === "refused"
+  const aged = delivery.kind === "waiting" && delivery.since !== null
+  const text = useClockValue(
+    (now) => deliveryText(delivery, now + offsetMs),
+    aged,
+  )
   return (
     <p
       data-slot="thread-delivery"
@@ -220,7 +234,7 @@ export function DeliveryLine({
       )}
     >
       <Icon aria-hidden className="size-2.75 shrink-0" />
-      <span className="min-w-0">{delivery.text}</span>
+      <span className="min-w-0 num">{text}</span>
       {delivery.kind === "taken" && delivery.at !== null && (
         <span className="num">{resetClockTime(delivery.at / 1000)}</span>
       )}
@@ -229,6 +243,7 @@ export function DeliveryLine({
         // with the bubble, as round 12 draws the line.
         <button
           type="button"
+          data-command={action.id}
           className={cn(
             "ml-1 rounded-sm font-medium underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
             !refused && "text-foreground",

@@ -8,6 +8,7 @@
 import {
   deliveryOf,
   formatDuration,
+  fromDeviceText,
   formatLiveDuration,
   formatStepDuration,
   isFileId,
@@ -22,7 +23,7 @@ import {
   type ThreadStep,
   type ThreadTurn,
 } from "@jrnxf/tiller/chat/client"
-import { cutsOf } from "@jrnxf/tiller/chat/protocol"
+import { cutsOf, type UserMessageEvent } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   BanIcon,
@@ -41,7 +42,9 @@ import {
   HourglassIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
+  MonitorIcon,
   SearchIcon,
+  SmartphoneIcon,
   SparklesIcon,
   TerminalIcon,
   Trash2Icon,
@@ -564,27 +567,51 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
 }
 
 /**
- * The delivery line of a message that this device sent through the hub:
- * "Taken by the Mac 14:21" (spec 5.10). Another device sent the rest, or
- * no hub held them, so they show none.
+ * The line under a message that went through the hub (spec 5.10). On the
+ * device that sent it: "From your phone · Taken by Studio Mac 14:21", as
+ * round 12 draws it. On each other device: "From your phone" alone (hub copy
+ * spec 6.1.4). A message that no hub held shows none.
  */
-function TakenLine({ draft }: { draft: string | undefined }) {
+function MessageLine({
+  message,
+  summaries,
+}: {
+  message: UserMessageEvent
+  summaries: ReadonlyMap<string, ThreadRow>
+}) {
   const actions = useThreadActions()
-  const sent = useSentCommands(actions?.threadId ?? null)
+  const threadId = actions?.threadId ?? null
+  const sent = useSentCommands(threadId)
   const entries = useThreadViewEntries()
+  const draft = message.draftId
   const own =
     draft === undefined ? undefined : sent.find((s) => s.draft === draft)
-  if (own === undefined || entries === null) return null
+  const from = fromDeviceText(message.from)
+  if (own !== undefined && entries !== null) {
+    const name =
+      threadId === null ? null : (summaries.get(threadId)?.owner?.name ?? null)
+    const delivery = deliveryOf(own, { mailbox: [], queued: [], entries, name })
+    return (
+      <DeliveryLine
+        // Close under the message, as round 12 draws it.
+        className="-mt-2"
+        delivery={from === null ? delivery : { ...delivery, from }}
+      />
+    )
+  }
+  if (from === null) return null
+  const Icon =
+    (message.from as { client?: unknown } | undefined)?.client === "phone-app"
+      ? SmartphoneIcon
+      : MonitorIcon
   return (
-    <DeliveryLine
-      // Close under the message, as round 12 draws it.
-      className="-mt-2"
-      delivery={deliveryOf(own, {
-        mailbox: [],
-        queued: [],
-        entries,
-      })}
-    />
+    <p
+      data-slot="thread-from"
+      className="-mt-2 flex items-center gap-1.25 self-end meta-size text-muted-foreground"
+    >
+      <Icon aria-hidden className="size-2.75 shrink-0" />
+      <span className="min-w-0">{from}</span>
+    </p>
   )
 }
 
@@ -1026,7 +1053,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
               )}
             </div>
           )}
-          <TakenLine draft={message.draftId} />
+          <MessageLine message={message} summaries={summaries} />
         </React.Fragment>
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}

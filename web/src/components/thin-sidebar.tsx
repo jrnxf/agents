@@ -184,6 +184,9 @@ export function RowStatus({
   )
   const status = statusOfKey(key)
   if (status === null) return null
+  // The commands of the thread that wait in the mailbox of the hub, next to
+  // the state (hub copy spec 5.8): "1 waiting".
+  const waiting = thread.summary.mailboxWaiting ?? 0
   return (
     <span
       data-slot="row-status"
@@ -193,6 +196,12 @@ export function RowStatus({
         statusTone[status.state],
       )}
     >
+      {waiting > 0 && (
+        <span data-slot="row-mailbox" className="text-muted-foreground">
+          {waiting} waiting
+          {(status.ring || status.text !== "") && <span aria-hidden> ·</span>}
+        </span>
+      )}
       {status.ring && (
         <span
           aria-hidden

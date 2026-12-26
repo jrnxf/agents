@@ -42,6 +42,11 @@ export type FakeFixture = {
   reason?: string
   /** The changes of the place, as the runner reads them from git. */
   changes?: PlaceChanges
+  /**
+   * The fields that a hub adds to the state (protocol 5.3): the runner with
+   * its name, and the mailbox. Times are ms, from `now`.
+   */
+  hub?: (now: number) => Pick<ThreadState, "owner" | "mailbox">
   /** Files that the source holds, as the file of a cut entry. */
   files?: { id: string; name: string; text: string }[]
 }

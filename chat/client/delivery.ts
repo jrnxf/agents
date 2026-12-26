@@ -2,13 +2,18 @@
 // of the hub (thread screens spec 5.10, issue 07). The line follows the
 // command: at the hub, sent down the line, taken by the Mac, or refused.
 // Only the device that sent the command knows its id, so only that device
-// shows the line (spec 5.14). Pure, so `bun test` covers it.
+// follows it through each state. Each other device sees a waiting command
+// in the `mailbox` of the state, with the device that sent it and its age
+// (hub copy spec 5.8, issue 08). Pure, so `bun test` covers it.
 import {
   mailboxCommandSchema,
+  threadOwnerSchema,
   type MailboxCommand,
+  type MessageFrom,
   type QueuedDraft,
   type Refusal,
 } from "../protocol"
+import { shortAge } from "./threads/band"
 
 import type { ThreadEntry } from "./thread-log"
 
@@ -43,17 +48,73 @@ export type SentCommand = {
  * - taken: in the queue or in the conversation, with the time.
  * - refused: the runner refused it. "Remove" sends the `DELETE` too.
  */
-export type Delivery =
-  | { kind: "waiting"; text: string }
+export type Delivery = (
+  | {
+      kind: "waiting"
+      text: string
+      /**
+       * When the hub took the command, on its clock, for the age:
+       * "Waiting for Studio Mac · 3h" (hub copy spec 5.8). Null when no
+       * frame lists the command yet.
+       */
+      since: number | null
+    }
   | { kind: "sent"; text: string }
   | { kind: "taken"; text: string; at: number | null }
   | { kind: "refused"; text: string; reason: Refusal }
+) & {
+  /** "From your phone": the device that sent the command, when known. */
+  from?: string
+}
 
 /**
- * The name of the runner in the line. Through the hub it is a gap (spec
- * 5.14), so the line says "the Mac", as the place pill does.
+ * The name of the runner in the line when the hub gives none (hub copy spec
+ * 5.12): "the Mac", as the place pill says.
  */
-const MAC = "the Mac"
+const defaultName = "the Mac"
+
+/**
+ * The name of the runner of a thread, from `owner.name` of the state of the
+ * hub (hub copy spec 5.12), such as "Studio Mac". Null when the hub gives
+ * none: the line then says "the Mac".
+ */
+export function runnerNameOf(state: unknown): string | null {
+  if (typeof state !== "object" || state === null) return null
+  const parsed = threadOwnerSchema.safeParse(
+    (state as { owner?: unknown }).owner,
+  )
+  const name = parsed.success ? parsed.data.name?.trim() : undefined
+  return name === undefined || name === "" ? null : name
+}
+
+/**
+ * "From your phone", or "From <device name>", for a message or a command
+ * that a device sent through the hub (hub copy spec 6.1.4). Null for any
+ * other sender: the Mac itself, a thread or the watch of a pull request.
+ */
+export function fromDeviceText(from: MessageFrom | undefined): string | null {
+  if (from === undefined || from.kind !== "device") return null
+  const { client, name } = from as { client?: unknown; name?: unknown }
+  if (client === "phone-app") return "From your phone"
+  return typeof name === "string" && name.trim() !== ""
+    ? `From ${name.trim()}`
+    : "From another device"
+}
+
+/**
+ * The text of a delivery line at a time on the clock of the hub: the device,
+ * the line, and the age of a waiting command ("Waiting for Studio Mac · 3h").
+ * The time of a taken command is not part of it: the screen sets it apart.
+ */
+export function deliveryText(delivery: Delivery, now: number): string {
+  const age =
+    delivery.kind === "waiting" && delivery.since !== null
+      ? shortAge(now - delivery.since)
+      : null
+  return [delivery.from ?? null, delivery.text, age]
+    .filter((part): part is string => part !== null)
+    .join(" · ")
+}
 
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
@@ -65,6 +126,8 @@ export type DeliveryInput = {
   /** The `queued` of the latest `session` frame. */
   queued: readonly QueuedDraft[]
   entries: readonly ThreadEntry[]
+  /** The name of the runner (`runnerNameOf`), or null for "the Mac". */
+  name?: string | null
 }
 
 /** The `user.message` of a draft, by its draft id. */
@@ -81,6 +144,7 @@ function messageOf(
 
 /** The delivery line of a command that this device sent. */
 export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
+  const MAC = input.name ?? defaultName
   const message = messageOf(input.entries, sent.draft)
   if (message !== undefined) {
     return { kind: "taken", text: `Taken by ${MAC}`, at: message.at }
@@ -102,11 +166,11 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     // device cannot tell it from an accepted one.
     return sent.listed
       ? { kind: "sent", text: `Sent to ${MAC}` }
-      : { kind: "waiting", text: `Waiting for ${MAC}` }
+      : { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
   }
   switch (held.state) {
     case "waiting":
-      return { kind: "waiting", text: `Waiting for ${MAC}` }
+      return { kind: "waiting", text: `Waiting for ${MAC}`, since: held.at }
     case "sent":
       return { kind: "sent", text: `Sent to ${MAC}` }
     case "refused":
@@ -130,5 +194,44 @@ export function mailboxOf(state: unknown): MailboxCommand[] {
   return list.flatMap((item) => {
     const parsed = mailboxCommandSchema.safeParse(item)
     return parsed.success ? [parsed.data as MailboxCommand] : []
+  })
+}
+
+/** A message of another device that waits in the mailbox of the hub. */
+export type OtherWaiting = {
+  /** The command id: "Take back" sends the `DELETE` of the mailbox by it. */
+  command: string
+  text: string
+  delivery: Delivery
+}
+
+/**
+ * The messages that another device sent and that wait in the mailbox of the
+ * hub (hub copy spec 5.8): the screen shows each one as pending, with "From
+ * your phone", its age and "Take back". A command of this device has its own
+ * line (`deliveryOf`), so it is left out.
+ */
+export function otherWaitingOf(
+  mailbox: readonly MailboxCommand[],
+  sent: readonly SentCommand[],
+  name: string | null,
+): OtherWaiting[] {
+  return mailbox.flatMap((held): OtherWaiting[] => {
+    const { command } = held
+    if (held.state !== "waiting" || command.type !== "message.send") return []
+    if (sent.some((s) => s.command === command.id)) return []
+    const from = fromDeviceText(command.from)
+    return [
+      {
+        command: command.id,
+        text: command.draft.text,
+        delivery: {
+          kind: "waiting",
+          text: `Waiting for ${name ?? defaultName}`,
+          since: held.at,
+          ...(from === null ? {} : { from }),
+        },
+      },
+    ]
   })
 }

@@ -21,14 +21,17 @@ import {
   notePlace,
   openCardOf,
   optionCommand,
+  otherWaitingOf,
   outgoingLanded,
   removeCommand,
   removeDraftNote,
   retryOutgoing,
+  runnerNameOf,
   sendCommand,
   sendHowOf,
   uniqueNotes,
   type Delivery,
+  type OtherWaiting,
   type Outgoing,
   type PickView,
 } from "@jrnxf/tiller/chat/client"
@@ -230,6 +233,11 @@ export function ThreadComposer({
   // mailbox of the latest frame (spec 5.10).
   const sentCommands = useSentCommands(threadId)
   const mailbox = React.useMemo(() => mailboxOf(state), [state])
+  // "Studio Mac" in the line, from `owner.name` of the hub, else "the Mac".
+  const runnerName = runnerNameOf(state)
+  // The messages of the other devices that wait in the mailbox (hub copy
+  // spec 5.8): pending, with the device, the age and "Take back".
+  const othersWaiting = otherWaitingOf(mailbox, sentCommands, runnerName)
   // The ids as one string, so a new frame with the same ids does not write.
   const listed = mailbox
     .map((m) => m.command.id)
@@ -580,6 +588,31 @@ export function ThreadComposer({
     }
   }
 
+  /**
+   * Takes back a message that another device sent and that waits in the
+   * mailbox (hub copy spec 5.8): any signed-in device may. The text is not
+   * this device's draft, so it does not come back to the field.
+   */
+  async function takeBackOther(command: string) {
+    setTakingBack(command)
+    setError(null)
+    try {
+      await client.takeBack(threadId, command)
+    } catch (failure) {
+      // The hub sent it in the meantime, or it left the mailbox: the next
+      // frame drops it from the list.
+      if (!(
+        failure instanceof ProtocolError &&
+        (failure.code === MAILBOX_REFUSAL.sent ||
+          failure.code === MAILBOX_REFUSAL.unknown)
+      )) {
+        setError(reasonOf(failure))
+      }
+    } finally {
+      setTakingBack(null)
+    }
+  }
+
   async function cancel() {
     if (turn === null) return
     setCancelling(true)
@@ -686,7 +719,9 @@ export function ThreadComposer({
                   mailbox,
                   queued: state?.queued ?? [],
                   entries: log.entries,
+                  name: runnerName,
                 })}
+                offsetMs={log.clockOffsetMs}
               />
             ),
           }),
@@ -725,6 +760,19 @@ export function ThreadComposer({
       className={cn(COMPOSER_COLUMN, phone && PHONE_COMPOSER)}
     >
       <div className="mx-auto flex max-w-(--chat-width) flex-col gap-2">
+        {othersWaiting.map((other) => (
+          <OtherPendingMessage
+            key={other.command}
+            other={other}
+            offsetMs={log.clockOffsetMs}
+            takeBack={{
+              id: "take-back",
+              label: "Take back",
+              pending: takingBack === other.command,
+              run: () => void takeBackOther(other.command),
+            }}
+          />
+        ))}
         {shown.map((message) => {
           const own = sentCommands.find((s) => s.command === message.command.id)
           const delivery =
@@ -733,6 +781,7 @@ export function ThreadComposer({
                   mailbox,
                   queued: state?.queued ?? [],
                   entries: log.entries,
+                  name: runnerName,
                 })
               : null
           return (
@@ -740,9 +789,14 @@ export function ThreadComposer({
               key={message.command.draft.id}
               message={message}
               delivery={delivery}
+              offsetMs={log.clockOffsetMs}
               takeBack={
                 delivery?.kind === "waiting" || delivery?.kind === "refused"
                   ? {
+                      id:
+                        delivery.kind === "waiting"
+                          ? "take-back"
+                          : "remove-refused",
                       label:
                         delivery.kind === "waiting" ? "Take back" : "Remove",
                       pending: takingBack === message.command.id,
@@ -1006,6 +1060,42 @@ export function Pick({
 }
 
 /**
+ * A message of another device that waits in the mailbox of the hub (hub copy
+ * spec 5.8): faded as a pending message, with "From your phone", its age and
+ * "Take back".
+ */
+function OtherPendingMessage({
+  other,
+  offsetMs,
+  takeBack,
+}: {
+  other: OtherWaiting
+  offsetMs: number
+  takeBack: DeliveryAction
+}) {
+  return (
+    <div
+      data-slot="thread-pending-message"
+      data-state="held"
+      data-from="device"
+      className="flex flex-col items-end gap-1"
+    >
+      <p
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- the size of a message of the thread view (round 12), between two steps of the scale
+        className="max-w-[84%] rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap opacity-60"
+      >
+        <ThreadMessage text={other.text} />
+      </p>
+      <DeliveryLine
+        delivery={other.delivery}
+        action={takeBack}
+        offsetMs={offsetMs}
+      />
+    </div>
+  )
+}
+
+/**
  * A message on its way: faded until the stream returns it. A refused one
  * shows its reason under it, with a retry and a remove.
  */
@@ -1013,6 +1103,7 @@ function PendingMessage({
   message,
   delivery,
   takeBack,
+  offsetMs,
   onRetry,
   onRemove,
 }: {
@@ -1021,6 +1112,8 @@ function PendingMessage({
   delivery: Delivery | null
   /** "Take back" or "Remove" of the mailbox. */
   takeBack: DeliveryAction | undefined
+  /** The clock of the hub less the clock of the page, for the age. */
+  offsetMs: number
   onRetry: () => void
   onRemove: () => void
 }) {
@@ -1052,7 +1145,11 @@ function PendingMessage({
         )}
       </p>
       {delivery !== null && (
-        <DeliveryLine delivery={delivery} action={takeBack} />
+        <DeliveryLine
+          delivery={delivery}
+          action={takeBack}
+          offsetMs={offsetMs}
+        />
       )}
       {message.state === "refused" && (
         <p

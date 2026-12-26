@@ -235,6 +235,18 @@ export function makeFakeStore(options: { runner: string }) {
       lastAt: thread.entries.at(-1)?.at ?? null,
       seq: thread.entries.length,
       archived: facts.archived,
+      // A hub gives the runner and the count of waiting commands (protocol
+      // 5.3, hub copy spec 5.8). A runner leaves them out.
+      ...(thread.state.owner === undefined
+        ? {}
+        : { owner: thread.state.owner }),
+      ...(thread.state.mailbox === undefined
+        ? {}
+        : {
+            mailboxWaiting: thread.state.mailbox.filter(
+              (m) => m.state === "waiting",
+            ).length,
+          }),
     })
   }
 

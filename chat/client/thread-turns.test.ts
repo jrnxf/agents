@@ -1566,6 +1566,28 @@ describe("the child steps", () => {
       },
     ])
   })
+
+  test("a message from the phone shows as a notice on the Mac", () => {
+    const from = {
+      kind: "device",
+      device: "d7c1a2b3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      name: "Safari on iPhone",
+      client: "phone-app",
+    }
+    const log = play([
+      { turn: "a", at: 0, body: message("Also check the race page", { from }) },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Checking it.", 1 * s),
+      { turn: "a", at: 3 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 5 * s, clock })
+    // The owner's words, in the owner's bubble, with the device kept for
+    // "From your phone" (hub copy spec 6.1.4): never a notice.
+    expect(turn?.notices).toEqual([])
+    expect(turn?.messages.map((m) => [m.text, m.from])).toEqual([
+      ["Also check the race page", from],
+    ])
+  })
 })
 
 describe("the batched load", () => {

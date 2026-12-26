@@ -3,7 +3,7 @@
 // the issue: the table of the line, from the hub to the Mac.
 import { expect, test } from "bun:test"
 
-import { deliveryOf, type SentCommand } from "./delivery"
+import { deliveryOf, deliveryText, type SentCommand } from "./delivery"
 
 import type { MailboxCommand } from "../protocol"
 import type { ThreadEntry } from "./thread-log"
@@ -48,10 +48,22 @@ const message: ThreadEntry = {
 test("a message that waits for the Mac shows as sent", () => {
   const none = { mailbox: [], queued: [], entries: [] }
   // At the hub: "Waiting for the Mac", which "Take back" can take back.
-  expect(deliveryOf(sent, { ...none, mailbox: held("waiting") })).toEqual({
+  const waiting = deliveryOf(sent, { ...none, mailbox: held("waiting") })
+  expect(waiting).toEqual({
     kind: "waiting",
     text: "Waiting for the Mac",
+    since: 1,
   })
+  // With the name of the runner and the age, which the spec fixes (hub copy
+  // spec 5.8): "Waiting for Studio Mac · 3h".
+  const named = deliveryOf(sent, {
+    ...none,
+    mailbox: held("waiting"),
+    name: "Studio Mac",
+  })
+  expect(deliveryText(named, 1 + 3 * 3_600_000)).toBe(
+    "Waiting for Studio Mac · 3h",
+  )
   // The hub answered `waiting`, and no frame lists it yet: it waits still.
   expect(deliveryOf({ ...sent, listed: false }, none).kind).toBe("waiting")
   // Sent down the line: no "Take back", as the hub refuses it.

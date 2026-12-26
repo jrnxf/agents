@@ -1,6 +1,8 @@
 # Waiting commands on screen
 
-Status: not built.
+Status: built in this PR.
+
+Gap: the list row shows "1 waiting" next to the age of the state, not the age of the oldest waiting command. The summary gives only the count (`mailboxWaiting`). The age in the list needs one more summary field on the hub.
 
 Wave 4. Spec: [the hub copy and the mailbox](../spec.md), sections 5.8 ("How the owner sees a waiting command") and 5.12, rule 5, and the owner's pick 6.1.4.
 
