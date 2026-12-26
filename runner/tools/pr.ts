@@ -624,13 +624,16 @@ export const prComments = defineTool({
       /** The answer with the first `count` threads. */
       const answer = (count: number) => {
         const kept = threads.slice(0, count)
-        const last = kept.at(-1)
-        // The cursor of the last thread shown: the next page starts after
-        // it. With no thread shown, the next page starts where this began.
-        const more = read.more || count < wanted.length
-        const cursor = !more
-          ? undefined
-          : (last?.cursor ?? read.threads.at(-1)?.cursor ?? input.cursor)
+        // A cut thread comes again on the next page: the cursor is that of
+        // the last thread shown, never one past a thread that was cut.
+        // With every wanted thread shown, the next page starts after the
+        // last thread that GitHub gave.
+        const cursor =
+          count < wanted.length
+            ? (kept.at(-1)?.cursor ?? input.cursor)
+            : read.more
+              ? (read.threads.at(-1)?.cursor ?? input.cursor)
+              : undefined
         return {
           repository: formatRepository(repository),
           number,
@@ -643,18 +646,19 @@ export const prComments = defineTool({
           ...(cursor === undefined ? {} : { cursor }),
         }
       }
+      // The threads are what the agent must handle, so the oldest reviews
+      // and conversation comments leave first. Then threads leave from the
+      // end, and the cursor brings them back on the next page.
       let count = threads.length
-      while (count > 0 && size(answer(count)) > COMMENTS_RESULT_CHARS) {
-        count -= 1
-      }
-      // With no thread left, the oldest reviews and comments leave too.
       while (size(answer(count)) > COMMENTS_RESULT_CHARS) {
-        if (conversation.length >= reviews.length && conversation.length > 0) {
+        if (conversation.length > 0 && conversation.length >= reviews.length) {
           conversation = conversation.slice(1)
           conversationLeftOut += 1
         } else if (reviews.length > 0) {
           reviews = reviews.slice(1)
           reviewsLeftOut += 1
+        } else if (count > 1) {
+          count -= 1
         } else {
           break
         }

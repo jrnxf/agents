@@ -1289,3 +1289,32 @@ test("pr.rerun starts a macOS job with no card", async () => {
   expect((await rerun).error).toContain("did not approve")
   expect(s.gh.calls().filter(({ args }) => args[1] === "rerun")).toHaveLength(0)
 })
+
+test("a long conversation hides the unresolved threads behind a cursor", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+  const state = reviewState()
+  const pull = state.pulls?.["acme/widgets#42"] ?? {}
+  pull.comments = {
+    nodes: Array.from({ length: 30 }, (_, n) =>
+      said({ login: "alice", body: `${n} ${"y".repeat(2_000)}` }),
+    ),
+  }
+  s.gh.set(state)
+
+  const read = await call(s, id, "comments", { number: 42 })
+
+  const value = read.value as {
+    threads: { id: string }[]
+    conversationLeftOut?: number
+    cursor?: string
+  }
+  expect(value.threads.map((one) => one.id)).toEqual([
+    "PRRT_a",
+    "PRRT_b",
+    "PRRT_c",
+  ])
+  expect(value.cursor).toBeUndefined()
+  expect(value.conversationLeftOut).toBeGreaterThan(0)
+  expect(JSON.stringify(value).length).toBeLessThanOrEqual(30_000)
+})
