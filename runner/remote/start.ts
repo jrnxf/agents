@@ -338,8 +338,8 @@ export async function runState(
  * clock (NTP) can move it past the tolerance of `sameStart` while the runner
  * still runs. The binary check works on Linux and macOS alike. When it gives
  * no binary (such as a failed `lsof`), the run file stays. When `ps` gives
- * no start time, signal 0 tells whether the pid lives: only ESRCH means that
- * it is gone. EPERM is a live process of another user.
+ * no start time, signal 0 tells whether the pid lives: ESRCH means that it
+ * is gone, and EPERM is a live process of another user, so not the runner.
  *
  * A process of another user is never the runner: `start` runs it as the
  * user of the command. Its binary is hidden (EACCES on `/proc/<pid>/exe`, no
@@ -352,11 +352,15 @@ async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
     try {
       process.kill(run.pid, 0)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+      const code = (error as NodeJS.ErrnoException).code
+      // EPERM: a live process of another user, as under `hidepid`.
+      if (code === "ESRCH" || code === "EPERM") return false
     }
   }
-  const uid = await processUid(run.pid)
-  if (uid !== null && uid !== process.getuid?.()) return false
+  // Root can stop the runner of any user, so a uid tells it nothing.
+  const own = process.geteuid?.()
+  const uid = own === undefined || own === 0 ? null : await processUid(run.pid)
+  if (uid !== null && uid !== own) return false
   const binary = await processBinary(run.pid)
   return (
     binary === null ||

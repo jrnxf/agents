@@ -46,9 +46,15 @@ function kill(pid: number) {
 }
 
 /** Whether pid 1 runs as the user of the test, as in some containers. */
+/** Whether pid 1 is ours, or ps cannot tell: the test of another user skips. */
 function pidOneIsOurs(): boolean {
-  const ps = Bun.spawnSync(["/bin/ps", "-o", "uid=", "-p", "1"])
-  return ps.stdout.toString().trim() === String(process.getuid?.())
+  try {
+    const ps = Bun.spawnSync([tools.systemTool("ps"), "-o", "uid=", "-p", "1"])
+    const uid = ps.stdout.toString().trim()
+    return uid === "" || uid === String(process.geteuid?.())
+  } catch {
+    return true
+  }
 }
 
 function alive(pid: number): boolean {
@@ -619,7 +625,7 @@ test("a runner that ignores the signal keeps its run file when ps fails after th
 // pid the system gave to such a process got start-changed on every stop,
 // and the remove refused too. Pid 1 belongs to root, except as root or in a
 // container whose pid 1 is the test user.
-test.skipIf(process.getuid?.() === 0 || pidOneIsOurs())(
+test.skipIf(process.geteuid?.() === 0 || pidOneIsOurs())(
   "a stale run file whose pid belongs to another user is removed by a stop",
   async () => {
     const folder = mkdtempSync(join(tmpdir(), "rs-"))
@@ -639,10 +645,12 @@ test.skipIf(process.getuid?.() === 0 || pidOneIsOurs())(
   20_000,
 )
 
-// Signal 0 to a live pid of another user gives EPERM. That pid lives, so a
-// ps that fails must not make it gone. Root gets no EPERM, so it skips.
-test.skipIf(process.getuid?.() === 0)(
-  "a live pid of another user keeps its run file when ps fails",
+// Signal 0 to a live pid of another user gives EPERM. That pid lives, but
+// it is not the runner, which runs as the user of the command, so the run
+// file is stale even when ps cannot see the pid (as under `hidepid`, runner
+// issue 38). Root gets no EPERM, so it skips.
+test.skipIf(process.geteuid?.() === 0)(
+  "a live pid of another user is not the runner when ps fails",
   async () => {
     const folder = mkdtempSync(join(tmpdir(), "rs-"))
     cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
@@ -666,8 +674,8 @@ test.skipIf(process.getuid?.() === 0)(
     try {
       expect(
         await stopRunner({ folder, command: [], execPath: process.execPath }),
-      ).toMatchObject({ ok: false, reason: "start-changed" })
-      expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+      ).toMatchObject({ ok: true, stopped: false })
+      expect(existsSync(join(folder, RUN_FILE))).toBe(false)
     } finally {
       void mock.module(path, () => real)
     }
