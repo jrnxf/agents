@@ -93,6 +93,7 @@ const STRAY = [
   { thread: "00000000-0000-4000-8000-0000000000ec", name: "empty" },
 ]
 const WORKTREE_THREAD = "00000000-0000-4000-8000-0000000000ed"
+const FIFO_THREAD = "00000000-0000-4000-8000-0000000000ee"
 const fromApp = { senderFrame: { origin: "app://app", parent: null } }
 
 let root: string
@@ -184,6 +185,13 @@ beforeAll(async () => {
   )
   await mkdir(join(root, "wt", "sub"))
   await writeFile(join(root, "wt", "sub", "c.ts"), "c")
+  // A repository whose `HEAD` is a FIFO, as another user can put in a
+  // shared folder. An open of it for reading waits for a writer.
+  await mkdir(join(root, "fifo", "x"), { recursive: true })
+  gitInit(join(root, "fifo"))
+  await rm(join(root, "fifo", ".git", "HEAD"))
+  realChildProcess.execFileSync("mkfifo", [join(root, "fifo", ".git", "HEAD")])
+  await writeFile(join(root, "fifo", "x", "a.ts"), "a")
   // A plain repository keeps its top under any umask.
   for (const dir of [
     repo,
@@ -226,6 +234,10 @@ beforeAll(async () => {
           place: { folder: join(repo, "stray", name, "x") },
         }),
       ),
+      fakeSummary({
+        id: FIFO_THREAD,
+        place: { folder: join(root, "fifo", "x") },
+      }),
       fakeSummary({
         id: WORKTREE_THREAD,
         place: { folder: join(root, "wt", "sub") },
@@ -347,7 +359,7 @@ test("an open call opens a file outside the thread's work tree", async () => {
 // that stops at that `.git` reads `stray/link/x/a.ts` from
 // `repo/stray/link`, so the row shows "The file is gone.". A linked
 // worktree has a `.git` file that git reads, so its top stays there.
-test("a stray .git entry below the repository breaks a Changes row", async () => {
+test("a stray .git entry below the repository does not break a Changes row", async () => {
   const rows = [
     ...STRAY.map(({ thread, name }) => ({
       thread,
@@ -375,6 +387,22 @@ test("a stray .git entry below the repository breaks a Changes row", async () =>
       join(folder, file),
     ]),
   )
+})
+
+// A `.git` folder with a FIFO for `HEAD` is no repository. A plain open of
+// the FIFO waits for a writer that never comes, so "Open in" never answers.
+test("a FIFO in a .git folder above the thread hangs Open in", async () => {
+  expect(
+    await open({
+      thread: FIFO_THREAD,
+      editor: "vscode",
+      path: "a.ts",
+      base: "top",
+    }),
+  ).toEqual({ ok: true })
+  expect(launched).toEqual([
+    ["-a", join(apps, "vscode.app"), join(root, "fifo", "x", "a.ts")],
+  ])
 })
 
 // A `#`, a `?` or a `%` that stays raw in the URL ends the path there, or

@@ -210,14 +210,17 @@ async function folderOf(thread: string): Promise<string | Refusal> {
 /**
  * The top of the work tree of a thread folder. The rule: walk up from the
  * thread folder to the first folder with a `.git` that git would read (see
- * gitEntry). A stray `.git` below the real top, such as an empty file or a
- * dangling link, would make each Changes row resolve from the wrong
- * folder. If that folder is the home folder or above it, the top is the
+ * gitEntry). Git passes over a stray `.git` below the real top, such as
+ * a dangling link or an empty folder, and a walk that stopped there would
+ * make each Changes row resolve from the wrong folder. Git stops with an
+ * error at a `.git` file that it cannot read, such as an empty file. The
+ * walk passes over that file too, and the thread has no Changes rows. If
+ * the folder with `.git` is the home folder or above it, the top is the
  * thread folder. If a folder from there down to the thread folder has an
  * owner other than this user or root, is writable by group or others, or
- * has the sticky bit, the top is the thread folder too. It applies with or without a repository: a
- * "Choose a folder" thread has none, and its Changes paths start at the
- * git top too.
+ * has the sticky bit, the top is the thread folder too. It applies with or
+ * without a repository: a "Choose a folder" thread has none, and its
+ * Changes paths start at the git top too.
  *
  * topOf gives two folders. `git` is the folder that holds the `.git`, or
  * the thread folder when there is none. Git names each Changes path from
@@ -247,6 +250,12 @@ async function topOf(folder: string): Promise<{ git: string; top: string }> {
 
 /** The most bytes git reads of a `.git` file (`read_gitfile_gently`). */
 const GITFILE_MAX = 1 << 20
+
+/** The most bytes read of a `commondir` file, which holds one path. */
+const COMMONDIR_MAX = 4096
+
+/** The bytes of `HEAD` that git reads (`validate_headref`). */
+const HEAD_MAX = 255
 
 /**
  * True when git would take `entry`, a `.git` path, as a repository, as
@@ -283,7 +292,7 @@ async function gitEntry(entry: string): Promise<boolean> {
 async function gitDirectory(dir: string): Promise<boolean> {
   if (!(await validHead(join(dir, "HEAD")))) return false
   let common = dir
-  const named = await readStart(join(dir, "commondir"), GITFILE_MAX)
+  const named = await readStart(join(dir, "commondir"), COMMONDIR_MAX)
   if (named !== undefined) {
     const path = named.trimEnd()
     if (path === "") return false
@@ -304,17 +313,18 @@ async function gitDirectory(dir: string): Promise<boolean> {
 /**
  * True when `head` passes `validate_headref` in git's `setup.c`: a link
  * into `refs/`, a file that starts with `ref:` and names a path in
- * `refs/`, or a file that starts with an object id (SHA-1 or SHA-256).
+ * `refs/`, or a file that starts with an object id (SHA-1 or SHA-256). A
+ * link to any other place fails, as it does in git.
  */
 async function validHead(head: string): Promise<boolean> {
   try {
     if ((await lstat(head)).isSymbolicLink()) {
-      if ((await readlink(head)).startsWith("refs/")) return true
+      return (await readlink(head)).startsWith("refs/")
     }
   } catch {
     return false
   }
-  const text = await readStart(head, 255)
+  const text = await readStart(head, HEAD_MAX)
   if (text === undefined) return false
   if (text.startsWith("ref:")) {
     return text.slice("ref:".length).trimStart().startsWith("refs/")
@@ -322,16 +332,24 @@ async function validHead(head: string): Promise<boolean> {
   return /^(?:[0-9a-f]{64}|[0-9a-f]{40})/i.test(text)
 }
 
-/** The first `max` bytes of a file as text, or undefined if it cannot be read. */
+/**
+ * The first `max` bytes of a regular file as text, or undefined if it is
+ * no regular file or cannot be read. It opens with `O_NONBLOCK` and checks
+ * the type of what it opened, so a FIFO that another user put in a shared
+ * folder cannot hang the main process.
+ */
 async function readStart(
   path: string,
   max: number,
 ): Promise<string | undefined> {
   let file
   try {
-    file = await open(path, "r")
-    const buffer = Buffer.alloc(max)
-    const { bytesRead } = await file.read(buffer, 0, max, 0)
+    file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const info = await file.stat()
+    if (!info.isFile()) return undefined
+    const size = Math.min(info.size, max)
+    const buffer = Buffer.alloc(size)
+    const { bytesRead } = await file.read(buffer, 0, size, 0)
     return buffer.subarray(0, bytesRead).toString("utf8")
   } catch {
     return undefined
