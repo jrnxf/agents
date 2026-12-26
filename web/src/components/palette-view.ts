@@ -16,7 +16,7 @@ import {
   ArchiveIcon,
   InboxIcon,
   Maximize2Icon,
-  MessageCircleIcon,
+  SquareDashedIcon,
   type LucideIcon,
 } from "lucide-react"
 
@@ -67,7 +67,7 @@ export const goToTable: readonly GoTo[] = [
   {
     id: "new-thread-no-folder",
     label: "New thread with no folder",
-    icon: MessageCircleIcon,
+    icon: SquareDashedIcon,
     key: "new-thread-no-folder",
     action: "new-thread-no-folder",
   },

@@ -58,8 +58,8 @@ The owner picked each part in a mock review on 2026-12-26 (choice A in each of f
 
 ### 4.1 Start (issue 01)
 
-- The folder menu of the new-thread page gets a first item, "No folder", with the line "An empty sandboxed folder" under it and a chat mark. A separator follows it. The search keeps it, as it keeps "Choose a folder".
-- With "No folder" picked, the chip shows the chat mark and "No folder". Send starts the thread with a place that has no `folder` and no `repository`. The trust step and the setup step do not apply.
+- The folder menu of the new-thread page gets a first item, "No folder", with the line "An empty sandboxed folder" under it and a dashed square, as T3 Code draws it. A separator follows it. The search keeps it, as it keeps "Choose a folder".
+- With "No folder" picked, the chip shows the dashed square and "No folder". Send starts the thread with a place that has no `folder` and no `repository`. The trust step and the setup step do not apply.
 - `⌥⌘N` (`new-thread-no-folder`) opens the new-thread page with "No folder" picked. `⌘N` keeps its pick: the folder used last.
 - The palette gets a "New thread with no folder" command with the same key.
 
