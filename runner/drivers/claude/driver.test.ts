@@ -645,6 +645,107 @@ describe("the Claude driver", () => {
     await driver.endTasks()
   })
 
+  // Bug: a stop that Claude Code took after the stop grace wrote no stop
+  // line, and a stop sent again after one that hung never reached Claude
+  // Code, so the owner could not stop the task (re-reviews of PR 929). Each
+  // stop goes, gives its own answer, and the task gets one line.
+  test("a stop sent again reaches Claude Code and writes no second line", async () => {
+    const record = recordingSink()
+    const answers = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ]
+    let asked = 0
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnFirstEnd + 1,
+        stopTask: () => {
+          const answer = answers[asked]
+          asked += 1
+          return answer?.promise ?? Promise.resolve()
+        },
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => true,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    const hung = driver.stopTask?.(taskTurnShell)
+    const refused = driver.stopTask?.(taskTurnShell)
+    const again = driver.stopTask?.(taskTurnShell)
+    expect(fake.calls[0]?.stoppedTasks).toEqual([
+      taskTurnShell,
+      taskTurnShell,
+      taskTurnShell,
+    ])
+    answers[1]?.reject(new Error("refused"))
+    expect(await refused).toBe(false)
+    answers[2]?.resolve()
+    expect(await again).toBe(true)
+    answers[0]?.resolve()
+    expect(await hung).toBe(true)
+    expect(await driver.stopTask?.(taskTurnShell)).toBe(true)
+    expect(record.calls.filter((c) => c.kind === "taskStopped")).toEqual([
+      {
+        kind: "taskStopped",
+        stopped: { task: taskTurnShell, description: "sleep 3; echo done" },
+      },
+    ])
+    fake.release()
+    await driver.endTasks()
+  })
+
+  // Bug: a task that ended by itself while its stop hung got a stop line
+  // when the stop answered after, so the log said "You stopped" for a task
+  // that completed (re-review of PR 929).
+  test("a task that completes while its stop hangs gets no stop line", async () => {
+    const record = recordingSink()
+    const answer = Promise.withResolvers<void>()
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnFirstEnd + 1,
+        stopTask: () => answer.promise,
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => true,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    const hung = driver.stopTask?.(taskTurnShell)
+    // The shell completes: its notice says `completed`, and the task turn
+    // of Claude Code runs to its end.
+    fake.release()
+    const task = await beganTurn(record)
+    await record.ended(task)
+    answer.resolve()
+    expect(await hung).toBe(true)
+    expect(record.calls.some((c) => c.kind === "taskStopped")).toBe(false)
+    await driver.endTasks()
+  })
+
   // Bug: perTaskStopAffordance let a cancel spare a background subagent,
   // which ran on with no turn of the thread, in the mode it started in.
   test("a cancel ends a background subagent", async () => {
@@ -1592,11 +1693,22 @@ describe("the Claude driver", () => {
     // No bypass, and the model and the effort stay: only the stricter
     // mode reached the live query.
     expect(live?.changes).toEqual([{ mode: "default" }])
+    // The composer says that the mode waits for the next message.
+    const pending = () => record.calls.filter((c) => c.kind === "pending")
+    expect(pending().at(-1)).toEqual({ kind: "pending", list: ["mode"] })
     // The next message starts the new process.
     await driver.start("turn-2", { id: "d2", text: "Say hi." })
     for (let i = 0; i < 200 && fake.calls.length < 2; i += 1) await tick()
     expect(fake.calls).toHaveLength(2)
     await record.ended("turn-2")
+    // The owner sees why the task went away, and nothing waits any more.
+    const ended = record.calls.filter((c) => c.kind === "tasksEnded")
+    expect(ended).toHaveLength(1)
+    expect(ended[0]).toMatchObject({
+      ended: { reason: "option", options: ["mode"] },
+    })
+    expect(ended[0]).toMatchObject({ ended: { tasks: [expect.anything()] } })
+    expect(pending().at(-1)).toEqual({ kind: "pending", list: [] })
   })
 
   // Bug: a task turn ended the live query, with the tasks of the owner, for

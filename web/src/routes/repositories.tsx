@@ -6,18 +6,28 @@ import {
   placeDefault,
   repositoryMode,
   shortAge,
+  TRUST_RUNNER_DOWN,
+  trustFolder,
   type AppSettings,
   type RunsOn,
 } from "@jrnxf/tiller/chat/client"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
+import { PlusIcon } from "lucide-react"
 import * as React from "react"
 
 import {
   HOST_SPEAKS,
   RUNS_ON_LABELS,
+  appChooseFolder,
   useAppSettings,
+  type ChooseFolder,
 } from "@/api/new-thread-ports"
+import {
+  protocolClient,
+  protocolRepositoriesQuery,
+  useRunnerFolders,
+} from "@/api/protocol-source"
 import {
   repositoryImagesQuery,
   repositoryMarksQuery,
@@ -27,9 +37,12 @@ import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
+import { TrustDialog } from "@/components/trust-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { toast } from "@/components/ui/toast"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
+import { useIsPhone } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
 import { repositoryParams } from "@/lib/repository-params"
 import { readsHost } from "@/lib/shell"
@@ -233,6 +246,161 @@ function useProfileWaits() {
   return React.useMemo(() => new Set(data), [data])
 }
 
+/** The line when the runner does not answer "Trust and add". */
+const ADD_RUNNER_DOWN =
+  "The runner did not answer. Add it again when it answers."
+
+/** A step of "Add a repository" that can fail, with a toast of its own. */
+type AddStep = "folder" | "add" | "list"
+
+/** The id of the toast that each step shows now, if any. */
+const shownToast: Partial<Record<AddStep, string>> = {}
+
+/**
+ * The number of the last "Trust and add" that reached its toasts. It sits
+ * beside `shownToast`, so an add on a screen the owner left and came back to
+ * still sees the newer add.
+ */
+let latestAdd = 0
+
+/** Closes the toast of a step, if one shows. */
+function closeAddToast(step: AddStep) {
+  const id = shownToast[step]
+  if (id === undefined) return
+  delete shownToast[step]
+  toast.close(id)
+}
+
+/**
+ * Why an add or the list read after it failed, in a toast: it shows at any
+ * scroll of the list, it moves no row, and it has a Close button. It stays
+ * until Close, because a failed add puts no row in the list, and a screen
+ * reader reads it at once. A repeat closes the old toast and adds a new one
+ * with a new id, so it shows again and is read out again, and one Close
+ * still clears it.
+ */
+function addFailed(step: AddStep, title: string, failure: unknown) {
+  closeAddToast(step)
+  shownToast[step] = toast.add({
+    title,
+    description: failure instanceof Error ? failure.message : String(failure),
+    timeout: 0,
+    priority: "high",
+  })
+}
+
+/**
+ * "Add a repository" (thread screens issue 12, item 4): the folder dialog,
+ * then "Trust this folder?", then the runner's mark. The new row comes from
+ * the list read again. A source with no list hides the button.
+ */
+function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
+  const queries = useQueryClient()
+  const phone = useIsPhone()
+  const [folder, setFolder] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+
+  async function choose() {
+    try {
+      const picked = await chooseFolder()
+      // The dialog opened, also when the owner cancels it, so an old failure
+      // to open it no longer holds.
+      closeAddToast("folder")
+      if (picked === null) return
+      setError(null)
+      setFolder(picked)
+    } catch (failure) {
+      addFailed("folder", "The folder dialog did not open.", failure)
+    }
+  }
+
+  async function trust(path: string) {
+    if (pending) return
+    setPending(true)
+    setError(null)
+    const client = await protocolClient()
+    const outcome =
+      client === null
+        ? ({ kind: "start" } as const)
+        : await trustFolder(path, (one) => client.addRepository(one, true))
+    setPending(false)
+    if (outcome.kind === "stay") {
+      setError(outcome.message)
+      return
+    }
+    // An older add whose list read ends later must not close the toasts of
+    // this one. A "stay" touches no toast, so it takes no number.
+    const run = ++latestAdd
+    setFolder(null)
+    if (outcome.kind === "close") {
+      addFailed(
+        "add",
+        "The repository was not added.",
+        outcome.message === TRUST_RUNNER_DOWN
+          ? ADD_RUNNER_DOWN
+          : outcome.message,
+      )
+    }
+    // The new row comes from the list read again. A read that fails keeps
+    // the last rows and the button, and says so in a toast, unless the add
+    // failed first: its toast says more, and a runner that is down fails
+    // both.
+    await queries.invalidateQueries(protocolRepositoriesQuery)
+    const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
+    if (outcome.kind === "close") return
+    // A newer add started while this read ran: its outcome rules the
+    // toasts.
+    if (run !== latestAdd) return
+    // The add worked, so an old "not added" leaves, also when the read
+    // failed. With a read that worked it leaves in the frame of the new row.
+    closeAddToast("add")
+    if (read?.status === "error") {
+      addFailed("list", "The list did not load again.", read.error)
+      return
+    }
+    // The read worked: the new row shows, so an old read failure leaves
+    // with it.
+    closeAddToast("list")
+  }
+
+  return (
+    <>
+      {/* On a phone only the plus shows, with the same name: the words do
+          not fit beside the title there. */}
+      {phone ? (
+        <Button
+          variant="outline"
+          size="icon-sm"
+          data-slot="add-repository"
+          aria-label="Add a repository"
+          onClick={() => void choose()}
+        >
+          <PlusIcon aria-hidden />
+        </Button>
+      ) : (
+        <Button
+          variant="outline"
+          size="sm"
+          data-slot="add-repository"
+          onClick={() => void choose()}
+        >
+          Add a repository
+        </Button>
+      )}
+      <TrustDialog
+        folder={folder}
+        action="Trust and add"
+        slot="add-repository-trust"
+        pending={pending}
+        error={error}
+        onCancel={() => setFolder(null)}
+        onTrust={(path) => void trust(path)}
+      />
+    </>
+  )
+}
+
 export function RepositoriesScreen() {
   const waits = useProfileWaits()
   const snapshot = useThreadListSnapshot()
@@ -241,18 +409,23 @@ export function RepositoriesScreen() {
     enabled: readsHost,
   })
   const settings = useAppSettings()
+  const runnerFolders = useRunnerFolders()
   const { data: images, isError } = useQuery({
     ...repositoryImagesQuery,
     enabled: readsHost,
   })
   const rows = React.useMemo(
     () =>
-      repositoryRows(snapshot.groups, [
-        ...(marks ?? []).map((mark) => mark.repository),
-        ...Object.keys(images ?? {}),
-        ...waits,
-      ]),
-    [snapshot.groups, marks, images, waits],
+      repositoryRows(
+        snapshot.groups,
+        [
+          ...(marks ?? []).map((mark) => mark.repository),
+          ...Object.keys(images ?? {}),
+          ...waits,
+        ],
+        runnerFolders ?? [],
+      ),
+    [snapshot.groups, marks, images, waits, runnerFolders],
   )
   function imageFor(row: RepositoryRow): ImageStatus {
     const key = row.repository?.toLowerCase()
@@ -261,11 +434,19 @@ export function RepositoriesScreen() {
     if (isError) return null
     return images === undefined ? undefined : (images[key] ?? { state: "none" })
   }
-  if (!snapshot.loaded || (readsHost && marksPending))
+  if (
+    !snapshot.loaded ||
+    (readsHost && marksPending) ||
+    runnerFolders === undefined
+  )
     return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Repositories" />
+      <PageHeader title="Repositories">
+        {runnerFolders !== null && appChooseFolder !== null && (
+          <AddRepository chooseFolder={appChooseFolder} />
+        )}
+      </PageHeader>
       <WorkspaceColumn>
         {rows.length === 0 ? (
           <p

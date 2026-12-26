@@ -60,6 +60,7 @@ import { profileMark, ProfileWaitRows } from "@/components/profile-wait-rows"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
+import { TaskMark } from "@/components/task-mark"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
 import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
@@ -185,23 +186,34 @@ export function RowStatus({
     statusKey(thinStatusOf(thread.summary, openCard, now)),
   )
   const status = statusOfKey(key)
-  if (status === null) return null
+  // Hub only: the commands of the thread that wait at the hub (hub copy
+  // spec 5.8), next to the state. It sits outside `row-status`, so it stays
+  // in the full sidebar, where `row-status` fades out: part 1 holds the
+  // state, but no part holds the count.
+  const waiting = thread.summary.mailboxWaiting ?? 0
+  if (status === null && waiting === 0) return null
   return (
-    <span
-      data-slot="row-status"
-      data-state={status.state}
-      className={cn(
-        "ml-auto flex shrink-0 items-center gap-1 meta-size num",
-        statusTone[status.state],
+    <span className="ml-auto flex shrink-0 items-center gap-1.5 meta-size num">
+      {waiting > 0 && (
+        <span data-slot="row-waiting" className="text-muted-foreground">
+          {waiting} waiting
+        </span>
       )}
-    >
-      {status.ring && (
+      {status !== null && (
         <span
-          aria-hidden
-          className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
-        />
+          data-slot="row-status"
+          data-state={status.state}
+          className={cn("flex items-center gap-1", statusTone[status.state])}
+        >
+          {status.ring && (
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
+            />
+          )}
+          {status.text}
+        </span>
       )}
-      {status.text}
     </span>
   )
 }
@@ -378,7 +390,10 @@ const ThinRow = React.memo(function ThinRow({
               {engineText(thread)}
             </span>
           </span>
-          <RowStatus thread={thread} openCard={openCard} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <TaskMark tasks={summary.tasks} />
+            <RowStatus thread={thread} openCard={openCard} />
+          </span>
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (
