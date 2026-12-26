@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store, the fire task, the API and the service as a sender are built. The API has no `/run` route yet.
+Status: in progress. The automation store, the fire task, the API and the service as a sender are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -280,7 +280,7 @@ Four of eight comparable products use a floor of one hour. No data on the owner'
 | `detail` | One line of at most 200 characters: the reason of a quiet run, the start of the final answer, how long the runner was offline, or why no turn started |
 | `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
 | `thread`, `command` | The thread of the run, and the id of its command |
-| `by` | `trigger` or `owner` (Run now) |
+| `by` | `trigger`, or `owner` for each "Run now". A runner that asks for one acts for the owner |
 
 The outcome words in the UI are exactly `Ran`, `Quiet`, `Failed`, `Skipped`, `Missed` and `Waits on you`. A late start is a mark on a run, not an outcome. Only `Waits on you` and `Failed` get color. Due times that are skipped or missed one after the other, with the same reason, share one row: "Missed, 4 times".
 
@@ -333,7 +333,7 @@ A runner is held to its own work, as sign-in spec rule 4 asks. It reads and chan
 | `POST /v1/automations` | Make one. It checks the trigger, the limits, the mode and the twin rule. 201 with the row |
 | `GET /v1/automations/:id` | One automation |
 | `PATCH /v1/automations/:id` | Change fields. It arms the job again when the trigger changed |
-| `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now |
+| `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now. `/run` answers before the fire, and the history row comes with it |
 | `DELETE /v1/automations/:id` | A soft delete. `POST /v1/automations/:id/restore` undoes it for 30 days |
 | `DELETE /v1/automations/:id/note` | Clear the note |
 | `GET /v1/automations/:id/runs` | The history, newest first, in pages: `limit` (50 by default, at most 200) and `before`, the `next` of the page before |

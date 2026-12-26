@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 
+import { publishAutomationChange } from "../automations/changes"
 import { defaultLimits, type AutomationLimits } from "../automations/limits"
 import { dueTimesUntil, nextDueTimes } from "../automations/trigger"
 import {
@@ -179,7 +180,9 @@ export async function handleAutomation(
     // have no job, and it would never fire again.
     const message = error instanceof Error ? error.message : String(error)
     deps.log(`The automation ${payload.id} failed on each try: ${message}`)
-    await fire(deps, payload, defaultLimits, () =>
+    // No limit of a day here: a cap would hide the error.
+    const limits = { ...defaultLimits, runsPerDay: Infinity }
+    await fire(deps, payload, limits, () =>
       Promise.resolve({ kind: "refused", code: "fire_failed", message }),
     )
   }
@@ -193,26 +196,32 @@ export async function handleAutomationExpire(
   const target = expirePayload.parse(rawPayload)
   await inWork(deps, target.id, async (work) => {
     const row = await readRunIn(work.tx, target.run)
-    if (row === null || (await settleCommand(work, row)) !== "held") return
+    const state = row === null ? null : await settleCommand(work, row)
+    if (state !== "held") return state === "ended"
     const again = new Date(work.now.getTime() + EXPIRE_AGAIN_MS)
     await addExpireJobIn(work.tx, target, again)
+    return false
   })
 }
 
-/** Runs `work` under the lock of the automation, then its effects. */
+/**
+ * Runs `work` under the lock of the automation, then its effects. `work` says
+ * whether the automation or its history changed.
+ */
 async function inWork(
   deps: AutomationDeps,
   id: string,
-  work: (work: Work) => Promise<void>,
+  work: (work: Work) => Promise<boolean>,
 ): Promise<void> {
   const now = (deps.now ?? (() => new Date()))()
   const effects: Effects = { mailbox: [] }
-  await inTransaction(deps.db, async (client) => {
+  const changed = await inTransaction(deps.db, async (client) => {
     const tx = ormOf(client)
     const automation = await lockAutomationIn(tx, id)
-    if (automation !== null)
-      await work({ tx, now, automation, effects, upSince: deps.upSince })
+    if (automation === null) return false
+    return work({ tx, now, automation, effects, upSince: deps.upSince })
   })
+  if (changed) publishAutomationChange()
   for (const { runner, thread } of effects.mailbox) {
     deps.onMailboxChange?.(runner, thread)
   }
@@ -232,14 +241,14 @@ function fire(
     const { tx, automation } = work
     const due =
       "by" in payload ? await dueNow(tx, payload) : await dueOfTrigger(work)
-    if (due === null || automation.deletedAt !== null) return
+    if (due === null || automation.deletedAt !== null) return false
     const stop =
       automation.kind === "run" ? await stopOf(work, due, limits) : null
 
     // Each due time before the newest one is missed, whatever the newest does.
     const [first] = due.slots
     const newest = due.slots.at(-1)
-    if (first === undefined || newest === undefined) return
+    if (first === undefined || newest === undefined) return true
     const passed = (
       outcome: "skipped" | "missed",
       reason: AutomationPassReason,
@@ -266,12 +275,12 @@ function fire(
     }
     if (stop?.outcome === "missed") {
       await passed("missed", stop.reason, due.slots, stop.waiting)
-      return
+      return true
     }
     await passed("missed", "hub_away", due.slots.slice(0, -1))
     if (stop !== null) {
       await passed("skipped", stop.reason, [newest])
-      return
+      return true
     }
 
     const claimed = await claimRunIn(tx, {
@@ -281,7 +290,7 @@ function fire(
       dueAt: newest.at,
       slotKey: newest.key,
     })
-    if (!claimed) return
+    if (!claimed) return true
     const acted = await act(tx, {
       automation,
       run: due.run,
@@ -289,6 +298,7 @@ function fire(
       by: due.by,
     })
     await store(work, due.run, newest.at, acted)
+    return true
   })
 }
 

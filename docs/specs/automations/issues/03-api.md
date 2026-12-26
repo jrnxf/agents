@@ -1,12 +1,13 @@
 # The API
 
-Status: built, but for `POST /v1/automations/:id/run`. That route is open: it waits for the fire task. Changed from the plan:
+Status: built in PR 1047. Changed from the plan:
 
 - A runner credential reaches only the automations of its own runner, and it cannot change the settings (spec section 5.14).
 - The default mode of the owner is a setting of the service, by provider, because the service had no copy of it. The ranks of the modes moved from the runner to `chat/protocol/modes.ts`.
 - The settings also hold the result place and the quiet runs of a new automation. Migration 0091 adds their table, `automation_settings`.
 - A PATCH of an automation checks its mode also when the mode stays. A resume and a restore do not check it. The start of a run must call `checkAutomationMode` of `platform/automations/modes.ts`.
-- The routes send the frame of the event stream, not the store. Each other writer calls `publishAutomationChange` of `platform/automations/changes.ts` after its commit.
+- The routes and the fire task send the frame of the event stream, not the store. Each later writer, such as the run tracker, calls `publishAutomationChange` of `platform/automations/changes.ts` after its commit.
+- `POST /v1/automations/:id/run` answers with the automation as soon as the job is in the queue. The history row comes with the fire, and its own frame follows.
 - The preload list names the reads of the page and of the detail view. The settings section adds its own read when it is built.
 
 Wave 1. Spec: [automations](../spec.md), sections 5.9, 5.10 and 5.14.

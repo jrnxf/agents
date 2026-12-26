@@ -25,6 +25,7 @@ import {
 import { isOverBudget } from "./budget/enforce"
 import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
+import { readAutomationLimits } from "./db/automation-settings"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
 import { listProfileHashesInUse } from "./db/profile-images"
@@ -411,6 +412,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         : { pullReader: pullReaderOf(ticketReader) }),
       channel,
       automations: {
+        limits: () => readAutomationLimits(db),
         onMailboxChange: (runner, thread) => {
           line?.bus.publish(thread)
           line?.mailbox.kick(runner)

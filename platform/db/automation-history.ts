@@ -14,7 +14,7 @@ import {
 import { run, type Db } from "./pool"
 import { automationRuns, automations } from "./schema"
 
-export type AutomationRunRow = typeof automationRuns.$inferSelect
+import type { AutomationRunRow } from "./automation-runs"
 
 /**
  * The newest run of each automation that has one, by automation id. A due

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { runMigrations } from "graphile-worker"
 
+import { subscribeAutomationChanges } from "../automations/changes"
 import { repairAutomationJobs, runAutomationNow } from "../db/automation-runs"
 import {
   getAutomation,
@@ -23,6 +24,8 @@ import {
 } from "@/platform/testing/postgres"
 
 import type { AutomationTrigger } from "@jrnxf/tiller/chat/protocol"
+
+import type { AutomationLimits } from "../automations/limits"
 
 let postgres: TestPostgres
 let db: Db
@@ -66,6 +69,7 @@ async function setUp(
   made: string,
   options: {
     dailyCap?: number
+    limits?: AutomationLimits
     deps?: Partial<AutomationDeps>
   } = {},
 ) {
@@ -88,7 +92,10 @@ async function setUp(
     permissionMode: "default",
     dailyCap: options.dailyCap,
   }
-  const { id } = await makeAutomation(db, input, { now: at(made) })
+  const { id } = await makeAutomation(db, input, {
+    now: at(made),
+    limits: options.limits,
+  })
   const pushes: string[] = []
   let now = at(made)
   const deps: AutomationDeps = {
@@ -385,4 +392,42 @@ test("one run that cannot start stops the automation for good", async () => {
     "trigger missed hub_away 10 11T13:00 11T22:00",
     "trigger open  1 11T23:00 11T23:00",
   ])
+})
+
+test("an open page shows the old history after a fire", async () => {
+  const automation = await setUp(cron(HOURLY), "11T08:30:00")
+  let heard = 0
+  const stop = subscribeAutomationChanges(() => {
+    heard += 1
+  })
+  try {
+    await automation.tick("11T09:00:00")
+    expect(heard).toBe(1)
+  } finally {
+    stop()
+  }
+})
+
+test("a fire that fails on each try hides behind a cap that the owner raised", async () => {
+  const limits = { minGapMs: 15 * 60_000, runsPerDay: 96, active: 100 }
+  const automation = await setUp(cron("*/15 * * * *"), "11T00:10:00", {
+    dailyCap: 96,
+    limits,
+    deps: { limits: () => Promise.resolve(limits) },
+  })
+  await db.query(
+    `INSERT INTO automation_runs
+       (automation_id, slot_key, due_at, started_at, outcome, command)
+     SELECT $1, 'before-' || n, '2027-01-11T00:01Z', '2027-01-11T00:01Z',
+       'ran', gen_random_uuid()
+     FROM generate_series(1, 24) AS n`,
+    [automation.id],
+  )
+  await automation.tick("11T00:15:00", {
+    act: () => Promise.reject(new Error("The disk is full.")),
+    lastAttempt: true,
+  })
+  expect((await automation.history()).at(-1)).toBe(
+    "trigger failed fire_failed 1 11T00:15 11T00:15",
+  )
 })

@@ -36,8 +36,11 @@ import { describeTrigger } from "../../automations/trigger"
 import {
   lastAutomationRuns,
   pageAutomationRuns,
-  type AutomationRunRow,
 } from "../../db/automation-history"
+import {
+  runAutomationNow,
+  type AutomationRunRow,
+} from "../../db/automation-runs"
 import {
   changeAutomationSettings,
   readAutomationSettings,
@@ -480,6 +483,8 @@ export function automationRoutes({ db }: { db: Db }): Route[] {
       const body: AutomationRunPage = { runs: runs.map(runAnswer), next }
       return json(body)
     }),
+    // The fire writes the history row, and its own frame follows.
+    act("POST", "/:id/run", runAutomationNow),
     act("POST", "/:id/pause", pauseAutomation),
     act("POST", "/:id/resume", resumeAutomation),
     act("POST", "/:id/restore", restoreAutomation),

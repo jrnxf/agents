@@ -135,6 +135,16 @@ async function jobsOf(id: string): Promise<Date[]> {
   return rows.map((row) => row.run_at)
 }
 
+/** The count of the "Run now" jobs of an automation. */
+async function runNowJobs(id: string): Promise<number> {
+  const rows = await db.query(
+    `SELECT 1 FROM graphile_worker._private_jobs
+     WHERE payload->>'id' = $1 AND payload->>'by' = 'owner'`,
+    [id],
+  )
+  return rows.length
+}
+
 /** Gives the hub a copy of a thread of the runner "mac-a" in this mode. */
 async function copyThread(thread: string, mode: string): Promise<void> {
   await copyIndex(db, "mac-a", {
@@ -273,11 +283,15 @@ test("a runner reads, changes or starts the automation of another Mac", async ()
     ["GET", "/runs"],
     ["PATCH", "", { prompt: "Delete it all." }],
     ["POST", "/pause"],
+    ["POST", "/run"],
     ["DELETE", ""],
   ] as const) {
     const response = await send(macB, method, `/${id}${path}`, body)
     expect([method, path, response.status]).toEqual([method, path, 404])
   }
+  expect(await runNowJobs(id)).toBe(0)
+  expect((await send(macA, "POST", `/${id}/run`)).status).toBe(200)
+  expect(await runNowJobs(id)).toBe(1)
   const madeBy = { kind: "thread", thread: crypto.randomUUID() }
   const other = await send(macB, "POST", "", runBody({ madeBy }))
   expect(other.status).toBe(403)
