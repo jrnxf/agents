@@ -1,6 +1,6 @@
 # The terminal retries a broken stream each 1s, and nothing says the runner is gone
 
-Status: built in PR 1016. The owner picked option 1. The line sits in the header row of the drawer, not under the screen as in the mock, so the terminal text does not move. The jitter takes up to a fifth off each wait, not the full jitter of the line client. Only a failed read (a throw, a refused answer, or an end with no frame) shows the line: a read that ends after its output reads again at once. A narrow header shows a short line, and the tabs give way.
+Status: built in PR 1016. The owner picked option 1. The line sits in the header row of the drawer, not under the screen as in the mock, so the terminal text does not move. The jitter takes up to a fifth off each wait, not the full jitter of the line client. Only a failed read (a throw, a refused answer, or an end with no frame) shows the line: a read that ends after its output reads again at once. A narrow header shows a short line. Its words give way first, then a tab too narrow for its whole name shows only its number.
 
 Spec: [the screens of a thread](../spec.md), section 5.16, the terminal drawer.
 

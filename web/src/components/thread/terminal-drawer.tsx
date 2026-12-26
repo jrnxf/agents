@@ -405,15 +405,19 @@ function DrawerBody({
   }, [])
   const shownUnreachable = active === null ? undefined : unreachable.get(active)
   // One status region that stays mounted: its text changes when the line
-  // comes and goes, so a screen reader hears each change once.
-  const [wasUnreachable, setWasUnreachable] = React.useState(false)
-  if (shownUnreachable !== undefined && !wasUnreachable) {
-    setWasUnreachable(true)
+  // comes and goes, so a screen reader hears each change once. "Reachable
+  // again" is only for the shown tab that gets its first frame after a failed
+  // read. A tab change or a close clears the text.
+  const [back, setBack] = React.useState<string | null>(null)
+  const [saidFor, setSaidFor] = React.useState(active)
+  if (saidFor !== active) {
+    setSaidFor(active)
+    setBack(null)
   }
   const said =
     shownUnreachable !== undefined
       ? "The runner is not reachable. The terminal tries again by itself."
-      : wasUnreachable
+      : back !== null && back === active
         ? "The runner is reachable again."
         : ""
 
@@ -460,9 +464,26 @@ function DrawerBody({
               count, Try now and hide stay in the drawer. */}
           <TabsList size="sm" className="min-w-0">
             {tabs.map((tab) => (
-              <div key={tab.id} className="relative flex min-w-0 items-center">
-                <TabsTab value={tab.id} className="min-w-0 shrink">
-                  <span className="truncate">Terminal {tab.n}</span>
+              // Each tab is a container of a fixed width that shrinks, so its
+              // label follows its width, not its own text. A tab too narrow
+              // for its whole name shows only its number, as Chrome shrinks a
+              // tab to its icon. The name stays in the title and the label.
+              <div
+                key={tab.id}
+                className="@container/terminal-tab relative flex w-28 min-w-12 shrink items-center"
+              >
+                <TabsTab
+                  value={tab.id}
+                  className="min-w-0 shrink"
+                  aria-label={`Terminal ${tab.n}`}
+                  title={`Terminal ${tab.n}`}
+                >
+                  <span className="truncate @max-[6.75rem]/terminal-tab:hidden">
+                    Terminal {tab.n}
+                  </span>
+                  <span className="hidden num @max-[6.75rem]/terminal-tab:inline">
+                    {tab.n}
+                  </span>
                   {/* Room for the X, which sits over the end of the tab. */}
                   <span aria-hidden className="w-4" />
                 </TabsTab>
@@ -563,7 +584,11 @@ function DrawerBody({
                     reach(tab.id, null)
                     dispatch({ type: "drop", id: tab.id })
                   }}
-                  onReach={(row) => reach(tab.id, row)}
+                  onReach={(row) => {
+                    if (row === null && tab.id === active) setBack(tab.id)
+                    if (row !== null) setBack((b) => (b === tab.id ? null : b))
+                    reach(tab.id, row)
+                  }}
                 />
                 {tab.exit !== null && (
                   <div
