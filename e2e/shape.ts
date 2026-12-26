@@ -29,13 +29,23 @@
 //                 [--hold 3000] [--out <dir>] [--trusted] [--long]
 //                 [--no-build]
 //
-// It exits 1 when a part has another top or height after load, so an agent
-// can loop on it. A part that takes its shape from the store (`saved`)
-// counts only on the repeat visit: a first visit cannot know it. The report
-// lists its moves on the first visit too. It exits 2 when it cannot
-// measure: a width of 768px or more on the new thread page, a failed build,
-// a timeout, a missing part or an error in the page. A page error stops the
-// check at once and prints its stack.
+// It exits 1 when a part has another top or height after load, or when a
+// part moves between any two frames from the first frame with the screen
+// (sampled after each paint), so an agent can loop on it. It prints the page
+// time and the part of each such move. Each part in each frame pair counts
+// once, so one move of 150ms counts several times. The check snaps each top
+// and height to device pixels, so a change that stays inside one device
+// pixel is not a move, and a slow move counts each time it crosses one. A
+// part that takes its shape from the store (`saved`) may move from the
+// skeleton to the page on a first visit: a first visit cannot know it. Such
+// a move counts only on the repeat visit, and the report lists it on the
+// first visit too. A move between two loaded frames counts on every visit.
+// A frame with no screen after the first sample has no parts, so a blank
+// flash counts as a move on every visit, also in the skeleton, and a screen
+// that goes and does not come back for 2s exits 1, also in the skeleton. It
+// exits 2 when it cannot measure: a width of 768px or more on the new thread
+// page, a failed build, a timeout, a missing part or an error in the page. A
+// page error stops the check at once and prints its stack.
 
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
@@ -63,8 +73,23 @@ const shapeDist = join(root, "build/web-shape")
 // layout, which has other parts.
 const PHONE_MAX = 767
 
+// The pages render at two device pixels to a CSS pixel. The sampler snaps
+// each top and height to device pixels, and the check compares the snapped
+// values exactly. In 165 earlier runs every top and height was a whole CSS
+// pixel, so the snap adds no noise.
+const DEVICE_SCALE = 2
+
+// A screen that goes in the skeleton for this long ends the wait for load,
+// so the check counts the parts that went and does not time out.
+const GONE_MS = 2000
+
 type Box = { top: number; height: number }
-type Frame = { t: number; busy: boolean } & Partial<Record<string, Box>>
+/** A sampled frame, with each top and height in CSS pixels snapped to device
+ *  pixels. `blank` marks a frame with no screen after the first sample: it
+ *  has no parts, and it keeps the `busy` of the frame before. */
+type Frame = { t: number; busy: boolean; blank?: true } & Partial<
+  Record<string, Box>
+>
 
 /** A part of the frame that the skeleton and the page share. */
 type Part = {
@@ -152,23 +177,43 @@ const TRUST_ALL = `(() => {
 const SHORT_NAME = "example/race-timer"
 const LONG_NAME = "example/race-timer-results-and-split-times-board"
 
-/** Samples the parts at each animation frame and keeps a frame when one moved. */
+/**
+ * Samples the parts after each paint and keeps a frame when one moved. A
+ * task that a requestAnimationFrame callback posts runs after the paint of
+ * that frame, so a shape that a ResizeObserver changes before the paint is
+ * never sampled. The task has the user-blocking priority, so Chromium runs
+ * it before a render task of React (a MessageChannel message) that was
+ * posted before it: the sample never reads a commit that was not painted.
+ * No spec sets this order. It was measured on Chromium 159.0.8154.6
+ * (Playwright 1.65.1): 0 of 4400 samples read an unpainted change, against 5
+ * of 4400 with a MessageChannel sampler. Each top and height is snapped to
+ * device pixels, and a frame is kept only when a snapped value changed.
+ * After the first sample, a frame with no screen is a blank frame with no
+ * parts.
+ */
 function watchParts({ screen, parts }: Screen): string {
   return `(() => {
   const frames = (window.shapeFrames = [])
   let last = ""
+  const snap = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio
   const sample = () => {
     const s = document.querySelector('[data-screen="${screen}"]')
+    const t = Math.round(performance.now())
+    if (!s && frames.length > 0) {
+      const frame = { t, busy: frames[frames.length - 1].busy, blank: true }
+      const key = JSON.stringify({ ...frame, t: 0 })
+      if (key !== last) { last = key; frames.push(frame) }
+    }
     if (s) {
       const busy = s.hasAttribute("aria-busy")
-      const frame = { t: Math.round(performance.now()), busy }
+      const frame = { t, busy }
       ${Object.entries(parts)
         .map(
           ([name, { path }]) => `{
         const el = ${path}
         if (el) {
           const b = el.getBoundingClientRect()
-          frame.${name} = { top: Math.round(b.top * 100) / 100, height: Math.round(b.height * 100) / 100 }
+          frame.${name} = { top: snap(b.top), height: snap(b.height) }
         }
       }`,
         )
@@ -176,9 +221,10 @@ function watchParts({ screen, parts }: Screen): string {
       const key = JSON.stringify({ ...frame, t: 0 })
       if (key !== last) { last = key; frames.push(frame) }
     }
-    requestAnimationFrame(sample)
+    requestAnimationFrame(next)
   }
-  requestAnimationFrame(sample)
+  const next = () => scheduler.postTask(sample, { priority: "user-blocking" })
+  requestAnimationFrame(next)
 })()`
 }
 
@@ -213,24 +259,36 @@ function missing(screen: Screen, skeleton?: Frame, loaded?: Frame): string[] {
  *  An optional part on only one of them moved too. */
 type Move = { part: string; text: string }
 
-function moved(screen: Screen, skeleton: Frame, loaded: Frame): Move[] {
+function moved(
+  screen: Screen,
+  skeleton: Frame,
+  loaded: Frame,
+  /** True when a required part on one side only is a move too: between
+   *  two frames of a page, a part that shows or goes moves the page. The
+   *  text then says "before" and "after". */
+  everyPart = false,
+): Move[] {
+  const [from, to] = everyPart
+    ? ["before", "after"]
+    : ["in the skeleton", "on the page"]
   return Object.keys(screen.parts).flatMap((part) => {
     const a = skeleton[part]
     const b = loaded[part]
     if (a === undefined && b === undefined) return []
     // A required part on one side only is a missing part (missing()).
     if (a === undefined || b === undefined) {
-      if (!screen.parts[part]?.optional) return []
+      if (!everyPart && !screen.parts[part]?.optional) return []
       return [
         {
           part,
           text:
             a === undefined
-              ? `${part}: not in the skeleton, ${b?.height}px on the page`
-              : `${part}: ${a.height}px in the skeleton, not on the page`,
+              ? `${part}: not ${from}, ${b?.height}px ${to}`
+              : `${part}: ${a.height}px ${from}, not ${to}`,
         },
       ]
     }
+    // Both values are snapped to device pixels (watchParts).
     return a.top === b.top && a.height === b.height
       ? []
       : [
@@ -239,6 +297,31 @@ function moved(screen: Screen, skeleton: Frame, loaded: Frame): Move[] {
             text: `${part}: top ${a.top}px to ${b.top}px, height ${a.height}px to ${b.height}px`,
           },
         ]
+  })
+}
+
+/** A move between two painted frames of a visit, at the page time of the
+ *  later frame. `fromSkeleton` is true when the earlier frame is a
+ *  skeleton frame and neither frame is blank: the skeleton frames and the
+ *  swap to the page. The store cannot explain a blank frame, so a pair
+ *  with one is never exempt. */
+type FrameMove = Move & { t: number; fromSkeleton: boolean }
+
+/**
+ * Each move between two painted frames from the first frame with the
+ * screen: the skeleton frames, the swap to the page and the frames after
+ * load. A move of 150ms that ends in the shape of the skeleton leaves the
+ * first and the last frame the same, so only this finds it.
+ */
+function frameMoves(screen: Screen, frames: readonly Frame[]): FrameMove[] {
+  return frames.slice(1).flatMap((frame, index) => {
+    const before = frames[index]
+    if (before === undefined) return []
+    return moved(screen, before, frame, true).map((move) => ({
+      ...move,
+      t: frame.t,
+      fromSkeleton: before.busy && !before.blank && !frame.blank,
+    }))
   })
 }
 
@@ -283,6 +366,9 @@ type Visit = {
   /** Each skeleton frame that the check compares with the loaded one. */
   skeletons: Frame[]
   loaded?: Frame
+  /** The page time of the first blank frame of a screen that went and did
+   *  not come back. */
+  wentAt?: number
 }
 
 async function visit(
@@ -303,12 +389,18 @@ async function visit(
     ),
   )
   await page.screenshot({ path: join(out, `${name}-skeleton.png`) })
+  // The wait ends at load, or when the screen is gone for GONE_MS: a
+  // screen that goes in the skeleton keeps the busy of the frame before.
   await until(
-    page.waitForFunction(
-      () =>
-        (window as unknown as { shapeFrames: Frame[] }).shapeFrames.at(-1)
-          ?.busy === false,
-    ),
+    page.waitForFunction((goneMs) => {
+      const last = (
+        window as unknown as { shapeFrames: Frame[] }
+      ).shapeFrames.at(-1)
+      return (
+        last?.busy === false ||
+        (last?.blank === true && performance.now() - last.t > goneMs)
+      )
+    }, GONE_MS),
   )
   // The page settles: its fonts and its last layout.
   await until(page.waitForTimeout(1500))
@@ -316,18 +408,22 @@ async function visit(
   const frames = await page.evaluate(
     () => (window as unknown as { shapeFrames: Frame[] }).shapeFrames,
   )
-  const busy = frames.filter((frame) => frame.busy)
+  const busy = frames.filter((frame) => frame.busy && !frame.blank)
   const last = busy.at(-1)
   const skeletons = screen.everySkeleton
     ? uniqueFrames(busy)
     : last === undefined
       ? []
       : [last]
-  const loaded = frames.at(-1)
-  return { name, repeat, frames, skeletons, loaded }
+  // A screen that goes and does not come back leaves a blank last frame.
+  // The loaded frame is the last one with the screen, so the frame moves
+  // count the parts that went, and the check exits 1, not 2.
+  const loaded = frames.findLast((frame) => !frame.blank)
+  const wentAt = frames.at(-1)?.blank ? frames.at(-1)?.t : undefined
+  return { name, repeat, frames, skeletons, loaded, wentAt }
 }
 
-/** The frames with another shape than each one before them. */
+/** The frames with another snapped shape than each one before them. */
 function uniqueFrames(frames: Frame[]): Frame[] {
   const seen = new Set<string>()
   return frames.filter((frame) => {
@@ -480,7 +576,7 @@ async function main(): Promise<number> {
     const openPage = async () => {
       const context = await launched.newContext({
         viewport,
-        deviceScaleFactor: 2,
+        deviceScaleFactor: DEVICE_SCALE,
         storageState: signedInState(service.session),
       })
       await context.addInitScript(watchParts(screen))
@@ -554,12 +650,12 @@ async function main(): Promise<number> {
     const lines = [
       `# Shape of ${screen.screen} at ${viewport.width}x${viewport.height}`,
       "",
-      "A part marked (saved) takes its shape from the browser store, so its move counts only on the repeat visit.",
+      "A part marked (saved) takes its shape from the browser store, so its move from the skeleton to the page counts only on the repeat visit. A move between two loaded frames counts on every visit.",
       "",
     ]
     let findings = 0
     let gaps = 0
-    for (const { name, repeat, skeletons, loaded } of visits) {
+    for (const { name, repeat, frames, skeletons, loaded, wentAt } of visits) {
       // A skeleton column for each skeleton shape, with its time.
       const heads = skeletons.map((frame, index) =>
         skeletons.length === 1
@@ -599,10 +695,22 @@ async function main(): Promise<number> {
       const counted = [...moves.values()].filter(
         (move) => repeat || !screen.parts[move.part]?.saved,
       )
+      // On a first visit, a saved part may move from the skeleton to the
+      // page. A move between two loaded frames counts on every visit.
+      const steps = frameMoves(screen, frames)
+      const countedSteps = steps.filter(
+        (move) =>
+          repeat || !move.fromSkeleton || !screen.parts[move.part]?.saved,
+      )
       gaps += lost.length
-      findings += counted.length
+      findings += counted.length + countedSteps.length
       lines.push(
         "",
+        ...(wentAt === undefined
+          ? []
+          : [
+              `- screen went at ${wentAt}ms, so Loaded is the last frame with the screen, and ${name}-loaded.png shows the page with no screen`,
+            ]),
         ...lost.map((text) => `- ${text}`),
         ...[...moves.values()].map(
           (move) =>
@@ -610,10 +718,24 @@ async function main(): Promise<number> {
         ),
         "",
       )
+      if (steps.length > 0) {
+        lines.push(
+          "Moves between two frames, at the page time of the later frame:",
+          "",
+          ...steps.map(
+            (move) =>
+              `- ${move.t}ms: ${move.text}${countedSteps.includes(move) ? "" : " (reported, not counted)"}`,
+          ),
+          "",
+        )
+      }
+      for (const move of countedSteps) {
+        log(`${name}: ${move.t}ms: ${move.text}`)
+      }
     }
     await writeFile(join(out, "report.md"), lines.join("\n"))
     if (gaps > 0) throw new Error(`${gaps} missing parts: ${out}`)
-    log(`${findings} moved parts: ${out}`)
+    log(`${findings} moves: ${out}`)
     return findings > 0 ? 1 : 0
   } finally {
     await browser?.close()

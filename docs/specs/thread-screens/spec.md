@@ -702,7 +702,7 @@ The owner settled each question of section 7. Each part with a gap builds on a v
 | [10](issues/10-phone-thread.md) | The phone thread screen and the new thread screen | Settled by round 12. Its list of folders follows question 7.4, settled on 2026-12-20 |
 | [11](issues/11-question-card.md) | The question card on the `question` event: in place of the composer, tabs for many questions, skip, and the answered card | Settled by the question card mocks. The event lands with protocol question 7.6 |
 | [12](issues/12-trust-on-the-runner.md) | The dialog and "Add a repository" set the runner's mark, a text for each refusal, and the end of the mark store of the app | Runner issue 12 and the owner's pick of runner question 7.5: the runner keeps the mark |
-| [13](issues/13-task-turns-and-task-list.md) | The task turn marker, the live task list in the thread panel, its stop control, and the lines for a stopped task and for tasks that a new process ended | Not built. It waits on runner issue 16 |
+| [13](issues/13-task-turns-and-task-list.md) | The task turn marker, the live task list in the thread panel, its stop control, and the lines for a stopped task and for tasks that a new process ended | Built in PR 929 |
 
 | Wave | Issues |
 |---|---|
