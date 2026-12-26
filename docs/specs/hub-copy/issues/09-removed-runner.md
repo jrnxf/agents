@@ -5,6 +5,7 @@ Status: built in PR 967 (stacked on PR 951).
 Known gaps:
 
 - A removal from the host command line runs in another process, so the copy streams of the hub hear of it only at their next write. A removal from the app wakes them at once.
+- A removal from the app closes the line of the runner before its refusals commit, so the hub reads no receipt after them. A receipt that the hub began to read before the close can still lose to the removal: the command then shows "removed" though the Mac ran it. A removal from the host command line closes the line only after it commits, so its window is larger.
 - The composer of a thread of a removed runner stays on. A send gets 409 with "The Mac was removed from the hub.", and the line offers Retry and Remove.
 - A runner that paired again but has no line yet keeps `removed_at` until its line opens. Until then a new command gets 409, and "Delete its threads from the hub" answers 409 too.
 - The tests have other names than the list below, named for the behavior they prove: "a removal refuses the waiting commands of the runner and keeps its copy readable" covers test 1, and "a delete of the copy answers 409 while the runner is paired, and deletes only the copy of a removed runner" covers test 2.

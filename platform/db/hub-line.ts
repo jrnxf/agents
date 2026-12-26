@@ -7,7 +7,7 @@ import {
   REFUSAL,
   type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
-import { and, asc, count, eq, inArray, isNull, sql } from "drizzle-orm"
+import { asc, count, eq, inArray, isNull, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import {
@@ -24,43 +24,20 @@ export const RUNNER_REMOVED: Refusal = {
   message: "The Mac was removed from the hub.",
 }
 
+// Each column names its table: drizzle writes a column of a select with one
+// table by its name alone, and in the subquery a bare "id" is the id of the
+// credential.
+const runnerColumn = (column: string) =>
+  sql`${hubRunners}.${sql.identifier(column)}`
+const credentialColumn = (column: string) =>
+  sql`${accessCredentials}.${sql.identifier(column)}`
 /**
- * Writes the row of a runner whose line the hub welcomed: its name and the
- * version of the line, opened and heard now. A runner that opened a line
- * before keeps its row and its last `machine` frame. A line of a runner that
- * paired again clears its removal mark, and its copy goes on from its `seq`
- * (spec 5.9). The mark stays while the runner has no credential: a removal
- * that commits after the check of the line and before this write keeps it.
+ * True for a runner that the owner removed and that has not paired again:
+ * it has a removal mark and no runner credential (spec 5.9). A runner that
+ * paired again keeps its mark until its line opens, and is not removed. A
+ * query that selects it reads `hub_runners`.
  */
-export async function openRunner(
-  db: Db,
-  runner: { id: string; name: string; version: number },
-  at: Date,
-): Promise<void> {
-  await run(
-    db.orm
-      .insert(hubRunners)
-      .values({ ...runner, openedAt: at, heardAt: at })
-      .onConflictDoUpdate({
-        target: hubRunners.id,
-        set: {
-          name: runner.name,
-          version: runner.version,
-          openedAt: at,
-          heardAt: at,
-          removedAt: sql`case when exists (${db.orm
-            .select({ id: accessCredentials.id })
-            .from(accessCredentials)
-            .where(
-              and(
-                eq(accessCredentials.runnerId, runner.id),
-                eq(accessCredentials.kind, "runner"),
-              ),
-            )}) then null else ${hubRunners.removedAt} end`,
-        },
-      }),
-  )
-}
+export const runnerRemoved = sql<boolean>`(${runnerColumn("removed_at")} is not null and not exists (select 1 from ${accessCredentials} where ${credentialColumn("runner_id")} = ${runnerColumn("id")} and ${credentialColumn("kind")} = 'runner'))`
 
 /** Writes the time of the last frame of a runner. */
 export async function heardRunner(
@@ -162,7 +139,17 @@ export type HubRunnerRow = {
 /** Each runner that ever opened a line, with its counts, by name. */
 export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
   const runners = await run(
-    db.orm.select().from(hubRunners).orderBy(asc(hubRunners.name)),
+    db.orm
+      .select({
+        id: hubRunners.id,
+        name: hubRunners.name,
+        version: hubRunners.version,
+        heardAt: hubRunners.heardAt,
+        machine: hubRunners.machine,
+        removed: runnerRemoved,
+      })
+      .from(hubRunners)
+      .orderBy(asc(hubRunners.name)),
   )
   const copies = await run(
     db.orm
@@ -178,22 +165,15 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
       .where(eq(mailboxCommands.state, "waiting"))
       .groupBy(mailboxCommands.runnerId),
   )
-  const paired = await run(
-    db.orm
-      .select({ runner: accessCredentials.runnerId })
-      .from(accessCredentials)
-      .where(eq(accessCredentials.kind, "runner")),
-  )
   const copyCount = new Map(copies.map((row) => [row.runner, row.count]))
   const waitCount = new Map(waiting.map((row) => [row.runner, row.count]))
-  const withCredential = new Set(paired.map((row) => row.runner))
   return runners.map((row) => ({
     id: row.id,
     name: row.name,
     version: row.version,
     heardAt: row.heardAt,
     machine: row.machine,
-    removed: row.removedAt !== null && !withCredential.has(row.id),
+    removed: row.removed,
     threads: Number(copyCount.get(row.id) ?? 0),
     waiting: Number(waitCount.get(row.id) ?? 0),
   }))

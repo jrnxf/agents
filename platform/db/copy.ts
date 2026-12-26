@@ -466,6 +466,14 @@ export async function removeRunnerIn(
   const threads = new Set(
     moved.kind === "moved" ? moved.changes.map((change) => change.thread) : [],
   )
+  for (const thread of await touchRunnerCopies(tx, runner)) threads.add(thread)
+  return [...threads]
+}
+
+// Gives each live copy of a runner a new `change`, so the list streams send
+// its summary again with the new owner, and returns their threads. The row
+// of the runner is locked before.
+async function touchRunnerCopies(tx: Orm, runner: string): Promise<string[]> {
   const live = and(
     eq(threadCopies.runnerId, runner),
     isNull(threadCopies.goneAt),
@@ -482,8 +490,65 @@ export async function removeRunnerIn(
     await lockChanges(tx)
     await run(tx.update(threadCopies).set({ change: nextChange }).where(live))
   }
-  for (const copy of copies) threads.add(copy.threadId)
-  return [...threads]
+  return copies.map((copy) => copy.threadId)
+}
+
+/**
+ * Writes the row of a runner whose line the hub welcomed: its name and the
+ * version of the line, opened and heard now. A runner that opened a line
+ * before keeps its row and its last `machine` frame. A line of a runner that
+ * paired again clears its removal mark, and its copy goes on from its `seq`
+ * (spec 5.9). The mark stays while the runner has no credential: a removal
+ * that commits after the check of the line and before this write keeps it.
+ *
+ * Returns the threads whose summary changed: each live copy, when the line
+ * cleared the mark. Else none.
+ */
+export async function openRunner(
+  db: Db,
+  runner: { id: string; name: string; version: number },
+  at: Date,
+): Promise<string[]> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const [before] = await run(
+      tx
+        .select({ removedAt: hubRunners.removedAt })
+        .from(hubRunners)
+        .where(eq(hubRunners.id, runner.id))
+        .for("update"),
+    )
+    const [after] = await run(
+      tx
+        .insert(hubRunners)
+        .values({ ...runner, openedAt: at, heardAt: at })
+        .onConflictDoUpdate({
+          target: hubRunners.id,
+          set: {
+            name: runner.name,
+            version: runner.version,
+            openedAt: at,
+            heardAt: at,
+            removedAt: sql`case when exists (${tx
+              .select({ id: accessCredentials.id })
+              .from(accessCredentials)
+              .where(
+                and(
+                  eq(accessCredentials.runnerId, runner.id),
+                  eq(accessCredentials.kind, "runner"),
+                ),
+              )}) then null else ${hubRunners.removedAt} end`,
+          },
+        })
+        .returning({ removedAt: hubRunners.removedAt }),
+    )
+    const cleared =
+      before !== undefined &&
+      before.removedAt !== null &&
+      after !== undefined &&
+      after.removedAt === null
+    return cleared ? touchRunnerCopies(tx, runner.id) : []
+  })
 }
 
 /** What `deleteRunnerCopy` did. */
@@ -508,6 +573,13 @@ export async function deleteRunnerCopy(
 ): Promise<CopyDelete> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
+    // The lock of a redeem for this runner, first: a new pairing then waits
+    // for the delete, or the delete sees its credential.
+    await run(
+      tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${"access_runner:" + runner}, 0))`,
+      ),
+    )
     const [row] = await run(
       tx
         .select({ removedAt: hubRunners.removedAt })

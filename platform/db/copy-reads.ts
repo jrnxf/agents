@@ -29,6 +29,7 @@ import {
   type SQL,
 } from "drizzle-orm"
 
+import { runnerRemoved } from "./hub-line"
 import { run, type Db, type Orm } from "./pool"
 import { hubRunners, threadCopies, threadEntries, threadSeen } from "./schema"
 
@@ -41,8 +42,8 @@ export type CopyListRow = {
   runnerName: string | null
   /** When the hub last heard from the runner. Null: no runner row. */
   heardAt: Date | null
-  /** When the owner removed the runner (spec 5.9). Null: not removed. */
-  removedAt: Date | null
+  /** The owner removed the runner, and it has not paired again (spec 5.9). */
+  removed: boolean | null
   /** The seen mark of the hub. Null: the hub holds none. */
   seen: number | null
 }
@@ -60,7 +61,7 @@ async function readRows(
         copy: threadCopies,
         runnerName: hubRunners.name,
         heardAt: hubRunners.heardAt,
-        removedAt: hubRunners.removedAt,
+        removed: runnerRemoved,
         seen: threadSeen.seq,
       })
       .from(threadCopies)

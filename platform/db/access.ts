@@ -331,13 +331,24 @@ export type RemovedCredential = {
   threads: string[]
 }
 
+/** What a removal does inside its transaction. */
+export type RemoveOptions = {
+  /** Closes the open connections of the removed credential. */
+  close?: (credentialId: string) => void
+}
+
 // Removes the one credential that `where` names, the push subscriptions of
 // its device and sends the note, in one transaction. The removal of a runner
 // marks it removed on the hub in the same transaction: its waiting commands
 // are refused and its copy stays readable (hub copy spec 5.9).
+//
+// `options.close` closes the open connections of the credential before the
+// refusals commit. The line of the runner then reads no more frames, so no
+// `accepted` receipt lands on a command that the removal refused.
 async function removeWhere(
   db: Db,
   where: SQL | undefined,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -350,6 +361,7 @@ async function removeWhere(
       }),
     )
     if (!removed) return null
+    options.close?.(removed.id)
     await run(
       tx
         .delete(pushSubscriptions)
@@ -378,6 +390,7 @@ export async function removeCredential(
   db: Db,
   id: string,
   kind?: AccessKind,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return removeWhere(
     db,
@@ -385,6 +398,7 @@ export async function removeCredential(
       eq(accessCredentials.id, id),
       kind === undefined ? undefined : eq(accessCredentials.kind, kind),
     ),
+    options,
   )
 }
 
@@ -392,6 +406,7 @@ export async function removeCredential(
 export async function removeRunnerCredential(
   db: Db,
   runnerId: string,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return removeWhere(
     db,
@@ -399,6 +414,7 @@ export async function removeRunnerCredential(
       eq(accessCredentials.runnerId, runnerId),
       eq(accessCredentials.kind, "runner"),
     ),
+    options,
   )
 }
 

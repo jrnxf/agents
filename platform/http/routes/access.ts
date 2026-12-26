@@ -411,7 +411,10 @@ export function accessRoutes(
         const runnerId = context.params.id ?? ""
         if (
           !(await removeAndClose(
-            () => removeRunnerCredential(deps.db, runnerId),
+            () =>
+              removeRunnerCredential(deps.db, runnerId, {
+                close: (id) => connections.close(id),
+              }),
             deps.line,
           ))
         ) {
@@ -435,7 +438,10 @@ export function accessRoutes(
           )
         }
         await removeAndClose(
-          () => removeCredential(deps.db, credentialId, "runner"),
+          () =>
+            removeCredential(deps.db, credentialId, "runner", {
+              close: (id) => connections.close(id),
+            }),
           deps.line,
         )
         return noContent()

@@ -812,7 +812,7 @@ function ownerOf(row: CopyListRow, open: boolean): ThreadOwner {
     ...(row.runnerName === null ? {} : { name: row.runnerName }),
     open,
     heardAt: row.heardAt?.getTime() ?? null,
-    ...(row.removedAt === null ? {} : { removed: true }),
+    ...(row.removed === true ? { removed: true } : {}),
   }
 }
 
@@ -1125,6 +1125,7 @@ function copyRoutes(
       copy.state,
       owner.name,
       owner.open,
+      owner.removed,
       last,
       mailbox,
     ])

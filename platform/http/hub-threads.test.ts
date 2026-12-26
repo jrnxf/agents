@@ -1067,7 +1067,7 @@ async function closeLine(
 // waiting for good, and the copy of the Mac goes away with it (hub copy
 // spec 5.9, rule 6).
 test("a removal refuses the waiting commands of the runner and keeps its copy readable", async () => {
-  const runner = "mac-removed"
+  const runner = "mac-taken-away"
   const device = await signIn(db)
   const thread = logOf(runner, 1, 1)
   const id = thread.summary.id
@@ -1100,12 +1100,22 @@ test("a removal refuses the waiting commands of the runner and keeps its copy re
   }
   expect(runners.runners.find((each) => each.id === runner)).toMatchObject({
     removed: true,
-    // The copied thread, and the new thread of the refused command.
-    threads: 2,
+    threads: 1,
   })
 
-  // A new pairing and a new line take the Mac back.
+  // A new pairing and a new line take the Mac back, and an open list sees
+  // the mark go.
+  const list = await openStream("/v1/threads/events", device)
+  const { index: live } = await list.next("live")
   await closeLine(await connect(runner, [thread]), device, runner, id)
+  await list.next("thread", {
+    after: live,
+    fits: (frame) => {
+      const { summary } = frame.data as { summary: ThreadSummary }
+      return summary.id === id && summary.owner?.removed === undefined
+    },
+  })
+  list.close()
   expect((await listed(device, id))?.owner?.removed).toBeUndefined()
   const again = createOn(runner)
   expect(await (await postCommand(device, again)).json()).toEqual({
