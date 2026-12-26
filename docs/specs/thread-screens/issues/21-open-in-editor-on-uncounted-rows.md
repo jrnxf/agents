@@ -1,6 +1,10 @@
 # "Open in editor" shows on a row whose file cannot open
 
-Status: open. Found in the security re-check of PR 826 (fix round 1).
+Status: fixed. Found in the security re-check of PR 826 (fix round 1).
+
+`FileRow` hides the button on a row that is `uncounted` and not `new`, and keeps the empty slot of the same size. Measured in the hidden Electron shell (a probe spec, not committed, with a counted row and an uncounted row "locked/run.sh"): before, the uncounted row showed the button on hover; after, it shows none, and the counted row keeps it.
+
+The case that breaks the rule, an untracked file over 8MB that the index lost (`git rm --cached`), now hides its button too. This is accepted: it is rare, and the file still opens from the folder. Issue 22 can give it back with a mark for a row in a closed folder, which needs a protocol field.
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The button comes from desktop shell [issue 17](../../desktop-shell/issues/17-open-in-editor.md).
 

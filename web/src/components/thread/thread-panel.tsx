@@ -596,6 +596,14 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   // Mac. The path is relative to the top of the repository. A click on the
   // row stays free for the full-screen review.
   const openPath = React.useContext(OpenPathContext)
+  // A file opens unless it is gone, its name is quoted, or it is an
+  // uncounted row that is not new: such a row is in a folder that the
+  // runner cannot search (issue 21).
+  const opens = !(
+    file.isDeleted ||
+    file.unreadable ||
+    (file.uncounted && !file.isNew)
+  )
   return (
     <li
       title={open ? `${file.path} · not committed` : file.path}
@@ -630,7 +638,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
         <Counts added={file.added} removed={file.removed} className={COUNTS} />
       )}
       {openPath !== null &&
-        (file.isDeleted || file.unreadable ? (
+        (!opens ? (
           <span aria-hidden className="size-6 shrink-0" />
         ) : (
           <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
