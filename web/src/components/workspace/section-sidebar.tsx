@@ -7,6 +7,7 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import { ChevronLeftIcon } from "lucide-react"
 import * as React from "react"
 
+import { useRunnerFolders } from "@/api/protocol-source"
 import { agentsQuery, repositoryMarksQuery } from "@/api/queries"
 import { repositoryRows } from "@/api/workspace-view"
 import { useLive } from "@/app/live-runs"
@@ -99,13 +100,15 @@ function RepositoriesMeta() {
     ...repositoryMarksQuery,
     enabled: readsHost,
   })
-  if (!snapshot.loaded) return null
+  const runnerFolders = useRunnerFolders()
+  if (!snapshot.loaded || runnerFolders === undefined) return null
   // With no host there are no marks to wait for. A failed read of the marks
   // shows no count either: a count without them may be false.
   if (readsHost && marks === undefined) return null
   const count = repositoryRows(
     snapshot.groups,
     (marks ?? []).map((mark) => mark.repository),
+    runnerFolders ?? [],
   ).length
   return <span className={metaText}>{count}</span>
 }

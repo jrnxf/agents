@@ -1562,6 +1562,39 @@ describe("the trust mark", () => {
     )
   }, 20_000)
 
+  // Bug: the list of the index of a repository with more than about 14k
+  // files was more than the 1MB that a sync spawn reads, so git failed and
+  // the repository could never be trusted. The check keeps the submodules
+  // of an index it read, so a submodule added after a check must count.
+  test("a repository with 20k files is trusted, and a later submodule counts", async () => {
+    const h = harness()
+    const top = tempFolder("runner-trust-wide-")
+    const git = (input: string, ...args: string[]) => {
+      const run = spawnSync("git", ["-C", top, ...args], { input })
+      expect(run.status).toBe(0)
+      return run.stdout.toString().trim()
+    }
+    git("", "init", "-q")
+    const blob = git("", "hash-object", "-w", "--stdin")
+    const lines = Array.from(
+      { length: 20_000 },
+      (_, n) => `100644 ${blob}\tsrc/${n % 100}/file-${n}.ts\n`,
+    )
+    git(lines.join(""), "update-index", "--index-info")
+    await trust(h, top)
+    const kind = () => h.core.repositories.trusted(top).kind
+    expect(kind()).toBe("trusted")
+    mkdirSync(join(top, "vendor", "lib"), { recursive: true })
+    chmodSync(join(top, "vendor", "lib"), 0o777)
+    expect(kind()).toBe("trusted")
+    git(
+      `160000 ${"1".repeat(40)}\tvendor/lib\n`,
+      "update-index",
+      "--index-info",
+    )
+    expect(kind()).toBe("untrusted")
+  }, 20_000)
+
   // Bug: a path that is not valid UTF-8 skipped the trust check. The
   // runner read the name with a stand-in for each bad byte, found nothing
   // at that path, and so checked nothing there. APFS rejects such a name.
