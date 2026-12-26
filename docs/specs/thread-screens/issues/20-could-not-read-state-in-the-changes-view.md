@@ -1,6 +1,6 @@
 # A "could not read" state in the changes view
 
-Status: built in PR 1017. Step 5 is a yes (owner pick, 2026-12-26): `changesError` carries the cause next to `"reading"` too, so a failed first read names it in place of "Retrying". The line is 11px, not the 12.5px of the mock, so it stays one 28px row in the panel and two tight lines of 28px at 195px.
+Status: built in PR 1017. Step 5 is a yes (owner pick, 2026-12-26): `changesError` carries the cause next to `"reading"` too, so a failed first read names it in place of "Retrying". The line is 11px, not the 12.5px of the mock, so it stays one 28px row in the panel and two tight lines of 28px at 195px. Fix round 1: a failed read doubles the safety wait up to 60s (at most one frame a minute for a repo that git refuses), the heading is "Can’t read changes." so it keeps one line at 195px, and the cause names no path outside the folder.
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The field is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, "The changes of the place".
 
