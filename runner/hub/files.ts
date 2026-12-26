@@ -46,6 +46,23 @@ export const FILE_RETRY = { firstMs: 1000, maxMs: 60_000 } as const
  */
 export const PROXY_REFUSALS = 10
 
+/**
+ * The puts out of time that one file gets before the sender lets it go.
+ * Each one can take a whole time limit of bandwidth (about 28m for 50 MiB),
+ * so the cap is small. No data gives the number: three tries cover a hub
+ * that hangs for one or two of them. The count starts again with the
+ * runner, as `PROXY_REFUSALS` does.
+ */
+export const LATE_PUTS = 3
+
+/**
+ * The time that the runner waits for an answer past the time limit of the
+ * hub for the body of a put. The runner clock starts before the connect and
+ * TLS, and the hub hashes and renames the file after the body, so the
+ * answer of the hub comes first.
+ */
+export const PUT_MARGIN_MS = 30_000
+
 export type FileSender = {
   /**
    * The hub acked a batch: the sender holds and queues each file that its
@@ -74,7 +91,12 @@ export type FileSenderOptions = {
   retry?: { firstMs: number; maxMs: number }
   /** For tests. The default is `PROXY_REFUSALS`. */
   proxyRefusals?: number
-  /** For tests. The time limit of a put. The default is `fileBodyDeadlineMs`. */
+  /** For tests. The default is `LATE_PUTS`. */
+  latePuts?: number
+  /**
+   * For tests. The time limit of a put. The default is `fileBodyDeadlineMs`
+   * plus `PUT_MARGIN_MS`.
+   */
   putDeadline?: (length: number) => number
 }
 
@@ -86,9 +108,14 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   const log = options.log ?? ((line: string) => console.warn(line))
   const retry = options.retry ?? FILE_RETRY
   const proxyRefusals = options.proxyRefusals ?? PROXY_REFUSALS
-  const putDeadline = options.putDeadline ?? fileBodyDeadlineMs
+  const latePuts = options.latePuts ?? LATE_PUTS
+  const putDeadline =
+    options.putDeadline ??
+    ((length: number) => fileBodyDeadlineMs(length) + PUT_MARGIN_MS)
   // The refusals of a proxy of each file in the queue.
   const refusals = new Map<string, number>()
+  // The puts out of time of each file in the queue.
+  const lates = new Map<string, number>()
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
@@ -124,23 +151,32 @@ export function createFileSender(options: FileSenderOptions): FileSender {
           `A proxy refused the file ${id} ${refused} times, so it does not go to the hub.`,
         )
       }
+      const late = outcome === "late" ? (lates.get(id) ?? 0) + 1 : 0
+      if (late >= latePuts) {
+        log(
+          `The put of the file ${id} ran out of time ${late} times, so it does not go to the hub.`,
+        )
+      }
       if (
         outcome === "sent" ||
         outcome === "dropped" ||
-        refused >= proxyRefusals
+        refused >= proxyRefusals ||
+        late >= latePuts
       ) {
         queue.shift()
         queued.delete(id)
         refusals.delete(id)
+        lates.delete(id)
         store.release(HUB_OWNER, id)
         failures = 0
       } else if (outcome === "pause") {
         paused = true
       } else {
         // A file that a proxy refuses, or whose put ran out of time, goes to
-        // the end, so it holds back no other file. It keeps its hold. A put
-        // out of time is no refusal: it counts toward no cap.
+        // the end, so it holds back no other file. It keeps its hold, up to
+        // the cap of each kind.
         if (outcome === "later") refusals.set(id, refused)
+        if (outcome === "late") lates.set(id, late)
         if (outcome === "later" || outcome === "late") {
           queue.push(queue.shift() ?? id)
         }
@@ -198,6 +234,14 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         signal: AbortSignal.any([signal, limit.signal]),
       })
       code = await codeOf(response)
+      // The limit ended the read of the body: `codeOf` swallows the abort.
+      if (
+        limit.signal.aborted &&
+        response.status !== 200 &&
+        response.status !== 201
+      ) {
+        return "late"
+      }
     } catch {
       return limit.signal.aborted ? "late" : "retry"
     } finally {
@@ -246,6 +290,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       queue.length = 0
       queued.clear()
       refusals.clear()
+      lates.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
       // finds the queue empty.
       abort.abort()

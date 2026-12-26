@@ -191,17 +191,19 @@ test("a put that the hub never answers ends after its time limit", async () => {
   const stuck = await files.put(bytesOf("the file that hangs"), "a.txt")
   const next = await files.put(bytesOf("the file behind it"), "b.txt")
   const tries: string[] = []
+  const logs: string[] = []
   const sender = createFileSender({
     store: files,
     hub: () => hub,
-    log: () => {},
     retry: { firstMs: 1, maxMs: 1 },
     putDeadline: () => 50,
+    latePuts: 2,
+    log: (line) => logs.push(line),
     fetch: (url, init) => {
       const id = url.split("/").at(-1) ?? ""
       tries.push(id === stuck.id ? "stuck" : "next")
-      // The first put of the first file never gets an answer.
-      if (id === stuck.id && tries.length === 1) {
+      // Each put of the first file never gets an answer.
+      if (id === stuck.id) {
         return new Promise((_, fail) => {
           init?.signal?.addEventListener("abort", () =>
             fail(new Error("abort")),
@@ -218,8 +220,11 @@ test("a put that the hub never answers ends after its time limit", async () => {
   ])
   await sender.idle()
 
+  // The file behind it goes, and the file that hangs goes again after its
+  // time limit, then the sender lets it go after its cap.
   expect(tries).toEqual(["stuck", "next", "stuck"])
   expect(files.held(HUB_OWNER)).toEqual([])
+  expect(logs.filter((line) => line.includes(stuck.id))).toHaveLength(1)
 })
 
 // Bug: the put followed a redirect of the hub, so Bun sent the bytes of the
