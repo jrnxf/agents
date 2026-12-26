@@ -246,8 +246,11 @@ export type Runner = {
     turn: string,
     request: ApprovalAsk,
   ): Promise<ApprovalReply>
-  /** Calls the listener after each change of the list. Gives back the stop. */
-  watch(listener: () => void): () => void
+  /**
+   * Calls the listener after each change of the list, with the thread that
+   * changed. Gives back the stop.
+   */
+  watch(listener: (thread: string) => void): () => void
   /**
    * The id of the log of a thread and its entries after `after`, at most
    * `limit` (hub copy spec 5.6). Null for a thread that the store lacks, or
@@ -472,7 +475,7 @@ export function startRunner(options: RunnerOptions): Runner {
    */
   const commandLists = new Map<string, readonly SlashCommand[]>()
   /** The listeners of `watch`. */
-  const watchers = new Set<() => void>()
+  const watchers = new Set<(thread: string) => void>()
   const turns = new Map<
     string,
     { id: string; mode: string; abort: AbortController }
@@ -509,13 +512,13 @@ export function startRunner(options: RunnerOptions): Runner {
     modes.delete(thread)
     models.delete(thread)
     options.onDeleted?.(thread)
-    notify()
+    notify(thread)
   }
 
-  function notify() {
+  function notify(thread: string) {
     for (const listener of watchers) {
       try {
-        listener()
+        listener(thread)
       } catch {
         // A listener of a tool call never stops the core.
       }
@@ -697,7 +700,7 @@ export function startRunner(options: RunnerOptions): Runner {
     syncTurn(host)
     const summary = summaryOf(host)
     if (summary !== null) list.set(thread, summary)
-    notify()
+    notify(thread)
   }
 
   function countTurns() {
