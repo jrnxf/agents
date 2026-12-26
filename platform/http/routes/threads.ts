@@ -31,6 +31,7 @@ import {
   type CopyListRow,
   type ListKey,
   readCopyChanges,
+  readRunnerCopies,
   readCopyPage,
   readCopyRow,
   readEntryPage,
@@ -40,6 +41,7 @@ import {
   readRangeBytes,
   readTurnStarts,
 } from "../../db/copy-reads"
+import { readLineChangedRunners } from "../../db/hub-line"
 import { countWaiting, readThreadMailbox } from "../../db/mailbox"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
@@ -976,6 +978,14 @@ type ChangePage = {
 }
 
 const resetText = () => sseText("reset", { type: "reset" })
+
+/**
+ * How long a list stream waits after a line event before it sends the
+ * copies of the runner again, so the events of a flapping line become one
+ * send. A guess, not a measure: short enough that a phone shows a sleeping
+ * Mac within a second.
+ */
+const LINE_COALESCE_MS = 250
 const liveText = () => sseText("live", { type: "live" })
 
 function copyRoutes(
@@ -1051,8 +1061,11 @@ function copyRoutes(
    * The frames of `GET /v1/threads/events`. With no cursor: each copy that
    * is not gone and matches `archived`, then `live`. After a cursor: each
    * change after it, gone copies as `thread.gone`, then `live`. Then each
-   * change as a write wakes the stream. It ends at a quiet tick past its
-   * age.
+   * change as a write wakes the stream. When the line of a runner opens or
+   * closes, each copy of that runner that the stream sent already goes
+   * again with the new `owner.open`, with no id: the line takes no
+   * `change`, so the cursor stays (issue 13). It ends at a quiet tick past
+   * its age.
    */
   async function* listFrames(
     signal: AbortSignal,
@@ -1060,8 +1073,15 @@ function copyRoutes(
   ): AsyncGenerator<string, void> {
     const endsAt = Date.now() + maxAgeMs()
     const wake = createWake()
+    // The runners whose line opened or closed since the last send of their
+    // rows.
+    const lineRunners = new Set<string>()
     // Before the first read, so no write falls between the read and the wait.
     const off = bus.onList(() => wake.wake())
+    const offLine = bus.onLine((runner) => {
+      lineRunners.add(runner)
+      wake.wake()
+    })
     // The host threads are never archived, so only the default list holds
     // them. They have no change of the copy, so their frames carry no id:
     // each connect sends each one again before `live`, also after a cursor,
@@ -1126,6 +1146,14 @@ function copyRoutes(
         fresh = true
         position = 0
       }
+      // A line that opened or closed while the reader was away took no
+      // `change` of a copy, so the copies of its runner go again. After
+      // `onLine`, so a line event between this read and the wait wakes it.
+      if (!fresh) {
+        for (const runner of await readLineChangedRunners(db, position)) {
+          lineRunners.add(runner)
+        }
+      }
       for (;;) {
         if (signal.aborted) return
         const { rows, purged, summaries } = await changeReads.load(position)
@@ -1167,14 +1195,38 @@ function copyRoutes(
           live = true
           fresh = false
         }
+        // A row after `position` goes with the next read of the changes.
+        const runners = [...lineRunners]
+        lineRunners.clear()
+        let after: string | null = null
+        for (;;) {
+          if (signal.aborted) return
+          const page = await readRunnerCopies(db, {
+            runners,
+            upTo: position,
+            after,
+            limit: COPY_CHANGE_PAGE,
+          })
+          const sent = await summariesOf(page)
+          for (const summary of sent) {
+            yield sseText("thread", { type: "thread", summary })
+          }
+          after = page.at(-1)?.copy.threadId ?? after
+          if (page.length < COPY_CHANGE_PAGE) break
+        }
+        if (lineRunners.size > 0) continue
         while (!(await wake.wait(keepaliveMs, signal))) {
           if (signal.aborted) return
           if (Date.now() >= endsAt) return
           yield KEEPALIVE_TEXT
         }
+        // A line that flaps sends its copies once for each short window,
+        // not once for each open and close.
+        if (lineRunners.size > 0) await Bun.sleep(LINE_COALESCE_MS)
       }
     } finally {
       off()
+      offLine()
       offHost?.()
     }
   }

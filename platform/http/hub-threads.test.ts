@@ -15,6 +15,7 @@ import { createConnection, type Socket } from "node:net"
 import { join } from "node:path"
 
 import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
+import { readLastChange } from "../db/copy-reads"
 import { readHeldCommand } from "../db/mailbox"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
@@ -1166,4 +1167,95 @@ test("a delete of the copy answers 409 while the runner is paired, and deletes o
     await statusOf(await send("DELETE", "/v1/runners/mac-none/copy", device)),
   ).toBe("404 not_found")
   keptLine.close()
+})
+
+type RunnerCard = {
+  id: string
+  waiting: number
+  waitingThreads: { thread: string; title: string | null }[]
+}
+
+// Bug: the Machines card of one Mac says "2 messages wait", or links a
+// thread, for a message that waits for another Mac (hub copy issue 13).
+test("the waiting count of a runner card counts only the waiting commands of that runner", async () => {
+  const device = await signIn(db)
+  const titled = logOf("mac-a", 1, 1)
+  titled.summary.title = "Fix the login"
+  const other = logOf("mac-b", 1, 1)
+  const a = await connect("mac-a", [titled])
+  const b = await connect("mac-b", [other])
+  await closeLine(a, device, "mac-a", titled.summary.id)
+  await closeLine(b, device, "mac-b", other.summary.id)
+
+  const toTitled = {
+    id: crypto.randomUUID(),
+    thread: titled.summary.id,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text: "And the logout." },
+    how: "auto",
+  }
+  const created = createOn("mac-a")
+  for (const command of [toTitled, created, createOn("mac-b")]) {
+    expect((await postCommand(device, command)).status).toBe(200)
+  }
+
+  const response = await send("GET", "/v1/runners", device)
+  const { runners } = (await response.json()) as { runners: RunnerCard[] }
+  const card = (id: string) => runners.find((each) => each.id === id)
+  expect(card("mac-a")).toMatchObject({
+    waiting: 2,
+    waitingThreads: [
+      { thread: titled.summary.id, title: "Fix the login" },
+      { thread: created.thread, title: null },
+    ],
+  })
+  expect(card("mac-b")?.waiting).toBe(1)
+  expect(card("mac-b")?.waitingThreads).toHaveLength(1)
+})
+
+// Bug: the phone shows a Mac as awake after the Mac slept, until the next
+// write of one of its threads (hub copy issue 13).
+test("a line that closes sends each copy of its runner again with the line closed", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-sleeps", 1, 1)
+  const id = thread.summary.id
+  const list = await openStream("/v1/threads/events", device)
+  const line = await connect("mac-sleeps", [thread])
+  const ownerOpen = (open: boolean) => (frame: Frame) => {
+    const { summary } = frame.data as { summary: ThreadSummary }
+    return summary.id === id && summary.owner?.open === open
+  }
+  // A frame at or past the last write of the copy, so no write of the line
+  // that the close raced sends the line closed in place of the fix.
+  const last = await readLastChange(db)
+  const awake = await list.next("thread", {
+    fits: (frame) => ownerOpen(true)(frame) && Number(frame.id) >= last,
+  })
+  line.close()
+  await line.closed
+  await list.next("thread", { after: awake.index, fits: ownerOpen(false) })
+  list.close()
+})
+
+// Bug: a list stream that comes back with a cursor never learns that a line
+// closed while it was away, so a phone shows a sleeping Mac as awake.
+test("a list stream that comes back with a cursor gets the copies of a line that closed while it was away", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-sleeps-away", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-sleeps-away", [thread])
+  const first = await openStream("/v1/threads/events", device)
+  await first.next("live")
+  first.close()
+  const cursor = await readLastChange(db)
+  // The hub has the line closed, and woke no stream of it.
+  await closeLine(line, device, "mac-sleeps-away", id)
+  const again = await openStream(`/v1/threads/events?after=${cursor}`, device)
+  await again.next("thread", {
+    fits: (frame) => {
+      const { summary } = frame.data as { summary: ThreadSummary }
+      return summary.id === id && summary.owner?.open === false
+    },
+  })
+  again.close()
 })

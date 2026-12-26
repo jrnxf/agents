@@ -42,6 +42,7 @@ import {
   copyGone,
   copyIndex,
   copyNewIndex,
+  markLineChange,
   openRunner,
   readUnchangedIndex,
   takeRunnerSeen,
@@ -274,6 +275,8 @@ export type LineServer = {
    * waits for no `drain`.
    */
   isReady(runner: string): boolean
+  /** The versions that the hub speaks on a line (spec 5.4). */
+  readonly versions: VersionRange
   /** Wakes the copy streams after each write of the copy that a frame made. */
   readonly bus: CopyBus
   /** The delivery of the mailbox down the lines (spec 5.8). */
@@ -439,6 +442,9 @@ export function createLineServer(options: LineServerOptions): LineServer {
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
     lines.set(frame.runner, line)
     line.runner = frame.runner
+    // The list streams send each copy of the runner again with
+    // `owner.open: true`, after the map holds the line (issue 13).
+    bus.publishLine(frame.runner)
     line.heardAt = at.getTime()
     send(line, { type: "welcome", version, hub })
     // The waiting commands go before the hub reads the next frame of the
@@ -864,6 +870,15 @@ export function createLineServer(options: LineServerOptions): LineServer {
         // A line that a newer one replaced drops nothing: the open of the
         // newer line dropped its sends already.
         mailbox.closed(line.runner)
+        // The list streams send each copy again with `owner.open: false`
+        // (issue 13), after the row holds the mark for the streams that
+        // come back with a cursor.
+        const runner = line.runner
+        void markLineChange(db, runner)
+          .catch((error: unknown) => {
+            log(`the line mark of ${runner} failed: ${String(error)}`)
+          })
+          .finally(() => bus.publishLine(runner))
       }
       if (sockets.size === 0) closedAll?.()
     },
@@ -954,6 +969,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
       return line !== undefined && !line.closed
     },
     isReady,
+    versions,
     bus,
     mailbox,
     async close() {

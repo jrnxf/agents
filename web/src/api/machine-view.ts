@@ -1,10 +1,12 @@
 // What the Machine screen shows, from GET /api/machine: sizes in words and
 // the shapes of the 24 h sparklines. A measured value (load, memory, disk,
 // database) is a line. A count (live runs, the queue) is a row of bars. The
-// uptime is a line that drops where the service did not run.
+// uptime is a line that drops where the service did not run. The numbers
+// of a Mac on the hub come from the last `machine` frame of its runner.
 
 import { formatDuration } from "@jrnxf/tiller/chat/client"
 
+import type { LineMachine } from "@jrnxf/tiller/chat/protocol"
 import type {
   ApiMachineSample,
   ApiSandboxes,
@@ -314,4 +316,69 @@ export function sandboxCard(sandboxes: ApiSandboxes): SandboxCard {
             percent: percentOf(disk.usedBytes, disk.totalBytes),
           },
   }
+}
+
+/** One cell of the numbers of a machine card. */
+export type MachineCell = {
+  label: string
+  value: string
+  title?: string
+  low?: boolean
+}
+
+const NOT_SENT = "This Mac has sent no numbers yet."
+
+/**
+ * The numbers of a Mac on the hub, from the last `machine` frame of its
+ * runner (hub copy spec 5.12). They are live numbers, so a closed line
+ * shows a dash in each cell, as a runner list shows a last-seen age and no
+ * old numbers: the card head gives "Last heard 2m ago". With no frame, each
+ * cell is a dash too.
+ */
+export function hubMachineCells(
+  machine: LineMachine | null,
+  open: boolean,
+): MachineCell[] {
+  if (machine === null || !open) {
+    const title = open ? NOT_SENT : "This Mac is offline."
+    return ["Live turns", "CPU", "Memory", "Disk"].map((label) => ({
+      label,
+      value: "—",
+      title,
+    }))
+  }
+  const { used, total } = machine.memory
+  return [
+    { label: "Live turns", value: String(machine.turns) },
+    {
+      label: "CPU",
+      value: `${Math.round(machine.cpu * 100)}%`,
+      title: "The share of all the cores in use",
+    },
+    total > 0
+      ? {
+          label: "Memory",
+          value: `${Math.round((used / total) * 100)}%`,
+          title: `${formatBytes(Math.max(0, total - used))} free of ${formatBytes(total)}`,
+        }
+      : { label: "Memory", value: "—", title: NOT_SENT },
+    { label: "Disk", value: `${formatBytes(machine.disk.free)} free` },
+  ]
+}
+
+/** "1 message waits", "2 messages wait". */
+export function waitingWords(count: number): string {
+  return count === 1 ? "1 message waits" : `${count} messages wait`
+}
+
+/**
+ * True while the runner speaks a lower version than the highest of the hub:
+ * its card shows "Update this Mac" (hub copy spec 5.4). A hub that names no
+ * version asks for no update.
+ */
+export function needsUpdate(
+  runner: { version: number },
+  hubVersion: number | undefined,
+): boolean {
+  return hubVersion !== undefined && runner.version < hubVersion
 }

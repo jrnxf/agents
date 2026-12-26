@@ -40,6 +40,14 @@ export type CopyBus = {
   publish(thread: string): void
   /** Calls `wake` after each write. The answer removes it. */
   onList(wake: () => void): () => void
+  /**
+   * The line of `runner` opened or closed (hub copy issue 13). It writes no
+   * copy and takes no `change`: each list stream sends the rows of that
+   * runner again, with the new `owner.open`.
+   */
+  publishLine(runner: string): void
+  /** Calls `listener` with the runner of each line that opened or closed. */
+  onLine(listener: (runner: string) => void): () => void
   /** Calls `wake` after each write of `thread`. The answer removes it. */
   onThread(thread: string, wake: () => void): () => void
   /**
@@ -55,6 +63,7 @@ export function createCopyBus(
   const list = new Set<() => void>()
   const threads = new Map<string, Set<() => void>>()
   const writes = new Set<(thread: string) => void>()
+  const lines = new Set<(runner: string) => void>()
 
   function call(wakes: Iterable<() => void>): void {
     for (const wake of wakes) {
@@ -77,6 +86,15 @@ export function createCopyBus(
       list.add(wake)
       return () => {
         list.delete(wake)
+      }
+    },
+    publishLine(runner) {
+      call([...lines].map((listener) => () => listener(runner)))
+    },
+    onLine(listener) {
+      lines.add(listener)
+      return () => {
+        lines.delete(listener)
       }
     },
     onThread(thread, wake) {

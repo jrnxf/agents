@@ -679,6 +679,10 @@ async function touchRunnerCopies(tx: Orm, runner: string): Promise<string[]> {
  * (spec 5.9). The mark stays while the runner has no credential: a removal
  * that commits after the check of the line and before this write keeps it.
  *
+ * The row forgets the last `machine` frame, so Machines shows no numbers
+ * of the line before until the runner sends a new frame. The row takes a
+ * new `line_change` (`markLineChange`).
+ *
  * Returns the threads whose summary changed: each live copy, when the line
  * cleared the mark. Else none.
  */
@@ -707,6 +711,7 @@ export async function openRunner(
             version: runner.version,
             openedAt: at,
             heardAt: at,
+            machine: null,
             removedAt: sql`case when exists (${tx
               .select({ id: accessCredentials.id })
               .from(accessCredentials)
@@ -725,8 +730,43 @@ export async function openRunner(
       before.removedAt !== null &&
       after !== undefined &&
       after.removedAt === null
-    return cleared ? touchRunnerCopies(tx, runner.id) : []
+    const changed = cleared ? await touchRunnerCopies(tx, runner.id) : []
+    await markLineChangeIn(tx, runner.id)
+    return changed
   })
+}
+
+/**
+ * Gives the row of a runner whose line closed a new `line_change`. A list
+ * stream that comes back with a cursor below it sends each copy of the
+ * runner again, with the new `owner.open` (hub copy issue 13). It writes
+ * one row, never the copies.
+ */
+export async function markLineChange(db: Db, runner: string): Promise<void> {
+  await inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    // The row lock before the change lock, as each write takes them.
+    await run(
+      tx
+        .select({ id: hubRunners.id })
+        .from(hubRunners)
+        .where(eq(hubRunners.id, runner))
+        .for("no key update"),
+    )
+    await markLineChangeIn(tx, runner)
+  })
+}
+
+// The lock orders the commits by `change`, as for a copy: a reader that
+// passed a value has seen each smaller one. The caller holds the row lock.
+async function markLineChangeIn(tx: Orm, runner: string): Promise<void> {
+  await lockChanges(tx)
+  await run(
+    tx
+      .update(hubRunners)
+      .set({ lineChange: nextChange })
+      .where(eq(hubRunners.id, runner)),
+  )
 }
 
 /**
