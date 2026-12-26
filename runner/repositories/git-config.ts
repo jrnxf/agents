@@ -785,6 +785,9 @@ function git(
         // A FIFO at a config path blocks the read. A check that waits longer
         // fails closed.
         timeout: 2_000,
+        // The list of a large index is more than the 1MB default: 50k files
+        // give about 3.5MB.
+        maxBuffer: 256 * 1024 * 1024,
       },
     )
     // A path that is not valid UTF-8 fails the call: a lossy read would put
