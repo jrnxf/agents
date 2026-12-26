@@ -978,6 +978,158 @@ function EndInFrame({
   return null
 }
 
+/**
+ * Keeps the turns in place when a card leaves the dock under the
+ * conversation (thread screens issue 33). The view grows by the height of
+ * the card, and a view at the end then moved each turn down by it. So the
+ * room of the card stays as empty space after the turns, and what the turns
+ * draw next fills it: the live row that comes back, the answer. Nothing
+ * above them moves, as in Codex CLI, where the rows of the approval stay
+ * empty until new lines come. A card that comes takes the room first, so
+ * the turns stay for it too. A view that the owner scrolled up, or that
+ * jumped to a message, keeps no room: the card does not move its turns.
+ *
+ * Only a change of the dock sets the room. The turns then keep a least
+ * height, and the room part at their end grows into what they do not fill.
+ * So a turn that grows takes from the room in the same layout, to the
+ * fraction of a pixel, with no scroll: a scroll offset is whole pixels, and
+ * a room that a scroll kept moved the turns by up to 1px while a live row
+ * opened.
+ */
+function DockRoom({
+  dock,
+  content,
+  viewport,
+  room,
+}: {
+  dock: React.RefObject<HTMLDivElement | null>
+  content: React.RefObject<HTMLDivElement | null>
+  viewport: React.RefObject<HTMLDivElement | null>
+  room: React.RefObject<HTMLDivElement | null>
+}) {
+  const follow = useConversationFollow()
+  // Not a layout effect: the dock comes after the turns, so its ref is not
+  // set yet in their layout effects. The observer needs no first paint.
+  React.useEffect(() => {
+    const box = dock.current
+    const node = content.current
+    const view = viewport.current
+    const part = room.current
+    if (box === null || node === null || view === null || part === null) {
+      return
+    }
+    const atEnd = () =>
+      view.scrollHeight - view.scrollTop - view.clientHeight <= END_SLACK_PX
+    // The room, and the height of the turns with no room.
+    const sizes = () => {
+      const held = part.hidden ? 0 : part.getBoundingClientRect().height
+      return { held, turns: node.getBoundingClientRect().height - held }
+    }
+    let dockHeight = box.getBoundingClientRect().height
+    let viewHeight = view.getBoundingClientRect().height
+    let viewWidth = view.clientWidth
+    let last = sizes()
+    let end = atEnd()
+    let top = view.scrollTop
+    const onScroll = () => {
+      // The scroll of a view that grew, before the observer sees the
+      // growth: the browser cut the place to the new end. The place of the
+      // frame before still counts.
+      if (view.getBoundingClientRect().height !== viewHeight) return
+      end = atEnd()
+      top = view.scrollTop
+    }
+    // Runs after layout and before paint, at each change of the dock, the
+    // view or a turn, so `last` holds the sizes of the frame before. The
+    // dock is above the turns in the tree, so a size that this sets reaches
+    // the other observers in the same frame.
+    const observer = new ResizeObserver(() => {
+      const was = end
+      const dockNow = box.getBoundingClientRect().height
+      const viewNow = view.getBoundingClientRect().height
+      const grown = viewNow - viewHeight
+      // What the view grew by when the dock changed. Not the change of the
+      // dock: a question card takes the place of the composer, so the view
+      // grows by the card less the composer that comes back. A composer
+      // that grows takes from the room too. A view that grows by itself (a
+      // window, a composer that shrinks) keeps its turns at the end, as now.
+      const by =
+        dockNow !== dockHeight || (grown < 0 && last.held > 0) ? grown : 0
+      // A view of another width wraps the turns again, and the room would
+      // grow by each line they lose: it goes.
+      const wrapped = view.clientWidth !== viewWidth && last.held > 0
+      dockHeight = dockNow
+      viewHeight = viewNow
+      viewWidth = view.clientWidth
+      const now = sizes()
+      if (by !== 0 || wrapped) {
+        const follows = follow === null || follow.current === "end"
+        // A turn that grew in the same frame, as the line that takes the
+        // place of the card, takes from the room.
+        const grew = now.turns - last.turns
+        let next = wrapped
+          ? 0
+          : Math.max(
+              0,
+              last.held + (by > 0 && !(was && follows) ? 0 : by) - grew,
+            )
+        const show = () => {
+          if (next === 0) {
+            part.hidden = true
+            node.style.minHeight = ""
+            return
+          }
+          part.hidden = false
+          // The room takes back the gap before it, so it adds its own size.
+          const gap = Number.parseFloat(getComputedStyle(node).rowGap) || 0
+          part.style.cssText = `flex: 1 0 0; margin-top: ${-gap}px`
+          node.style.minHeight = `${now.turns + next}px`
+        }
+        show()
+        if (was && next > 0) {
+          // The scroller keeps a view at the end on the whole pixel of the
+          // end, so the end takes the place of the frame before: a scroll
+          // to an end 0.5px further moved the turns 1px.
+          const off = view.scrollHeight - view.clientHeight - top
+          if (off !== 0 && next - off > 0) {
+            next -= off
+            show()
+          }
+          view.scrollTop = top
+        } else if (was) {
+          view.scrollTop = view.scrollHeight - view.clientHeight
+        }
+        last = { held: next, turns: now.turns }
+      } else {
+        last = now
+      }
+      end = atEnd()
+      top = view.scrollTop
+    })
+    observer.observe(box)
+    observer.observe(view)
+    observer.observe(node)
+    const watch = () => {
+      for (const item of node.querySelectorAll(":scope > [data-message-id]")) {
+        observer.observe(item)
+      }
+    }
+    watch()
+    // A new turn is a new message: observe it too.
+    const added = new MutationObserver(watch)
+    added.observe(node, { childList: true })
+    view.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      observer.disconnect()
+      added.disconnect()
+      view.removeEventListener("scroll", onScroll)
+      part.hidden = true
+      node.style.minHeight = ""
+    }
+  }, [dock, content, viewport, room, follow])
+  return null
+}
+
 /** Gives `AfterComposer` the scroll to the end of the conversation. */
 function EndScroll({
   scrollRef,
@@ -1063,6 +1215,7 @@ function Turns({
   jump,
   endScrollRef,
   sendScrollRef,
+  dockRef,
 }: {
   turns: readonly ThreadTurn[]
   threadId: string | undefined
@@ -1076,6 +1229,8 @@ function Turns({
   endScrollRef: React.RefObject<(() => void) | null>
   /** Set to the scroll to the end of a send. */
   sendScrollRef: React.RefObject<(() => () => void) | null>
+  /** The dock of the cards under the conversation. */
+  dockRef: React.RefObject<HTMLDivElement | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -1084,6 +1239,7 @@ function Turns({
   )
   const viewport = React.useRef<HTMLDivElement>(null)
   const content = React.useRef<HTMLDivElement>(null)
+  const room = React.useRef<HTMLDivElement>(null)
   // The view opens at a hit of the log search, else at a kept message.
   const opensAt = jump !== undefined || restore !== undefined
   // No page of earlier turns loads by itself until the scroller has seen
@@ -1239,6 +1395,7 @@ function Turns({
           label="Thread"
           ref={content}
           viewportRef={viewport}
+          roomRef={room}
           before={
             earlier !== null && (
               <EarlierTurnsSkeleton
@@ -1274,6 +1431,12 @@ function Turns({
       )}
       {!opensAt && <EndScroll scrollRef={endScrollRef} />}
       <EndInFrame content={content} viewport={viewport} />
+      <DockRoom
+        dock={dockRef}
+        content={content}
+        viewport={viewport}
+        room={room}
+      />
     </ConversationProvider>
   )
 }
@@ -1371,6 +1534,7 @@ export function ThreadView({
     [log, turns, toEnd, provider],
   )
   const endScrollRef = React.useRef<(() => void) | null>(null)
+  const dock = React.useRef<HTMLDivElement>(null)
   // A hit before the first entry of the log is in a page that has not
   // loaded (thread protocol 5.14): the jump has no turn until it does.
   const first = log.entries[0]?.seq
@@ -1522,13 +1686,16 @@ export function ThreadView({
                     endScrollRef={endScrollRef}
                     sendScrollRef={sendScrollRef}
                     jump={jump}
+                    dockRef={dock}
                   />
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
                     <ThreadTurnsSkeleton />
                   </div>
                 )}
-                {slots.cards}
+                <div ref={dock} className="flex shrink-0 flex-col">
+                  {slots.cards}
+                </div>
                 {slots.planLine}
                 {slots.composer}
                 {log.live && <AfterComposer scrollRef={endScrollRef} />}
