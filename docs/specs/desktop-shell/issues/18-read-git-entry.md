@@ -1,6 +1,11 @@
 # 18 — Read a `.git` entry the way git reads it
 
-Status: open.
+Status: built in PR <N>. Reproduced on main 28ed344b1: a thread in a folder below a dangling `.git` link, or below an empty `.git` folder, in a repository could not open its Changes row, because the walk stopped at the stray entry. The owner and mode rule for folders above the thread folder was in topOf already (`unshared`).
+
+Known gaps:
+
+- `GIT_OBJECT_DIRECTORY` and `GIT_DIR` in the runner's environment are not read, and `core.worktree` is not read. Each only narrows the top, as above.
+- An invalid `.git` file (empty, or a `gitdir: ` that names no repository) makes git stop with "invalid gitfile format". The walk passes over it, so the thread has no Changes rows to open in any case.
 
 The walk in topOf accepts any `.git` entry: an empty file, a dangling link, or a folder that git would not read. Such an entry can sit below git's real top. Then a Changes row resolves from the wrong folder. It shows "The file is gone.", or it opens a different file of the thread at the joined path.
 
