@@ -54,16 +54,7 @@ import {
   PhoneHeaderSkeleton,
   PlusSheet,
 } from "@/components/thread/thread-phone"
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import { Button } from "@/components/ui/button"
+import { TrustDialog } from "@/components/trust-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
@@ -819,6 +810,8 @@ export function ProtocolNewThreadPage({
       </div>
       <TrustDialog
         folder={asking ? (item?.folder ?? null) : null}
+        action="Trust and start"
+        slot="new-thread-trust"
         pending={trusting}
         error={trustError}
         onCancel={() => {
@@ -828,72 +821,6 @@ export function ProtocolNewThreadPage({
         onTrust={(folder) => void trustAndStart(folder)}
       />
     </div>
-  )
-}
-
-/**
- * "Trust this folder?": before the first thread in a folder that the owner
- * has not trusted. "Cancel" keeps the draft.
- */
-function TrustDialog({
-  folder,
-  pending,
-  error,
-  onCancel,
-  onTrust,
-}: {
-  folder: string | null
-  /** The mark is on its way to the runner. */
-  pending: boolean
-  /** The refusal of the runner that keeps the dialog open. */
-  error: string | null
-  onCancel: () => void
-  onTrust: (folder: string) => void
-}) {
-  // The path stays while the dialog closes, so its text does not jump.
-  const [shown, setShown] = React.useState(folder)
-  if (folder !== null && folder !== shown) setShown(folder)
-  return (
-    <AlertDialog
-      open={folder !== null}
-      onOpenChange={(open) => {
-        if (!open) onCancel()
-      }}
-    >
-      <AlertDialogContent data-slot="new-thread-trust">
-        <AlertDialogHeader>
-          <AlertDialogTitle>Trust this folder?</AlertDialogTitle>
-          <code className="block rounded-md bg-muted px-2 py-1.5 text-left font-mono text-xs break-all">
-            {shown}
-          </code>
-          <AlertDialogDescription>
-            The agent runs the hooks and the MCP servers of this repository on
-            its first turn. Only trust a folder whose code you know.
-          </AlertDialogDescription>
-          {error !== null && (
-            <p
-              role="alert"
-              data-slot="new-thread-trust-error"
-              className="text-sm text-destructive"
-            >
-              {error}
-            </p>
-          )}
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button
-            autoFocus
-            disabled={pending}
-            onClick={() => {
-              if (folder !== null) onTrust(folder)
-            }}
-          >
-            Trust and start
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }
 

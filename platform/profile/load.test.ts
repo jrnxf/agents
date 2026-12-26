@@ -6,10 +6,12 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  MOVE_PROFILE_ERROR,
   readProfile,
   TWO_PROFILE_FILES_ERROR,
   type ProfileRead,
   type ReadRepositoryFiles,
+  type RepositoryPathsExist,
 } from "./load"
 import { profileLimits } from "./schema"
 
@@ -46,8 +48,13 @@ function repo(files: Record<string, string>): ReadRepositoryFiles {
     })
 }
 
+// Any path of the map is an entry, as a file, a link or a folder would be.
+function has(files: Record<string, string>): RepositoryPathsExist {
+  return async (paths) => paths.map((path) => path in files)
+}
+
 async function load(files: Record<string, string>): Promise<ProfileRead> {
-  return readProfile(repo(files))
+  return readProfile(repo(files), has(files))
 }
 
 async function reasons(files: Record<string, string>): Promise<string[]> {
@@ -84,6 +91,43 @@ test("the first profile of the spec loads, with its limits", async () => {
 
 test("a repository with no profile file has none", async () => {
   expect(await load({ "README.md": "hi" })).toEqual({ kind: "none" })
+})
+
+test("a repository whose profile is still in the old folder gets the move reason, not none", async () => {
+  for (const name of ["profile.jsonc", "profile.json", "Containerfile"]) {
+    expect(await reasons({ [`.agents/${name}`]: "{}" })).toEqual([
+      MOVE_PROFILE_ERROR,
+    ])
+  }
+  expect(await load({ ".agents/skills/x/SKILL.md": "hi" })).toEqual({
+    kind: "none",
+  })
+})
+
+// The bug: the mirror refuses to read a link, a folder or a file over the
+// limit, so a read of such an entry in .agents/ made a valid profile invalid.
+test("a valid profile in .tiller/ stays valid when .agents/ holds an entry that the mirror cannot read", async () => {
+  const files = {
+    ".tiller/profile.jsonc": profile,
+    ".tiller/Containerfile": containerfile,
+    ".agents/profile.json": "a folder",
+    ".agents/Containerfile": "a link",
+  }
+  const read: ReadRepositoryFiles = async (paths) => {
+    const old = paths.find((path) => path.startsWith(".agents/"))
+    if (old !== undefined) throw new Error(`${old} is not a plain file.`)
+    return repo(files)(paths)
+  }
+  expect((await readProfile(read, has(files))).kind).toBe("valid")
+})
+
+test("with a profile file in both folders, .tiller/ counts and .agents/ does not", async () => {
+  expect(
+    await load({
+      ".tiller/profile.jsonc": profile,
+      ".agents/profile.jsonc": "{}",
+    }),
+  ).toEqual(await load({ ".tiller/profile.jsonc": profile }))
 })
 
 test("a repository with both profile files gets the two-file error", async () => {

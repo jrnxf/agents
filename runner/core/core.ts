@@ -566,6 +566,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const turn =
       hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
+    const pending = host.pending()
     return {
       id: host.thread,
       runner: id,
@@ -589,6 +590,7 @@ export function startRunner(options: RunnerOptions): Runner {
       limit: facts.limit,
       archived: facts.archived,
       ...(tasks.length === 0 ? {} : { tasks: [...tasks] }),
+      ...(pending.length === 0 ? {} : { pending: [...pending] }),
       ...pullRequestsOf(host.thread),
     }
   }

@@ -805,6 +805,29 @@ test("a thread deleted while the app was away leaves the list when it reads agai
   expect(idsOf(reset, threads)).toEqual([kept.id])
 })
 
+// Bug: the catch-up after a drop painted the whole list once per change, so
+// a hub list of 5,410 threads drew for minutes before it reached `live`.
+test("the changes of a catch-up paint once, at live", async () => {
+  const threads = Array.from({ length: 40 }, () => summary())
+  const { list, runner } = await liveList(threads)
+
+  runner.drop()
+  for (const row of threads) runner.put({ ...row, title: "Renamed" })
+  const shown: number[] = []
+  stops.push(
+    list.subscribe(() => {
+      const renamed = list
+        .snapshot()
+        .all.filter((thread) => thread.summary.title === "Renamed")
+      shown.push(renamed.length)
+    }),
+  )
+  await until(list, (s) => runner.streams() === 2 && isLive(s))
+  // Each paint shows none of the changes or all of them.
+  expect(shown.filter((count) => count > 0 && count < 40)).toEqual([])
+  expect(shown.at(-1)).toBe(40)
+})
+
 /** The ids of the archived threads of a snapshot, in the order of the fixtures. */
 function archivedIdsOf(
   snapshot: ThreadListSnapshot,

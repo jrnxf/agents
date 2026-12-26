@@ -27,6 +27,20 @@ export const PROFILE_FILE_MAX_BYTES = 64 * 1024
 export const TWO_PROFILE_FILES_ERROR = `Two profile files in ${PROFILE_DIR}/: keep one`
 
 /**
+ * The folder of the profile files before the rename (the tiller identifiers
+ * spec, section 5.8). The loader never reads a byte there. Only when
+ * `.tiller/` has no profile file does it ask whether an entry is there, so a
+ * repository that has not moved its folder gets a reason that names the
+ * move, not "no profile".
+ */
+export const OLD_PROFILE_DIR = ".agents"
+
+// A profile with no image file keeps its hash after the move, because the
+// hash does not cover the folder. An image file must change its base line,
+// so its hash changes.
+export const MOVE_PROFILE_ERROR = `A profile file or folder is in ${OLD_PROFILE_DIR}/, and tiller reads only ${PROFILE_DIR}/: move the profile files to ${PROFILE_DIR}/. For a profile with an image file, also change \`AGENTS_BASE\` to \`TILLER_BASE\` in the \`ARG\` and \`FROM\` lines, then approve it again`
+
+/**
  * The bytes of files of the repository at the commit that the caller reads,
  * by their paths from the root, in the order of `paths`: null when the
  * commit has no such file.
@@ -34,6 +48,15 @@ export const TWO_PROFILE_FILES_ERROR = `Two profile files in ${PROFILE_DIR}/: ke
 export type ReadRepositoryFiles = (
   paths: readonly string[],
 ) => Promise<(Uint8Array | null)[]>
+
+/**
+ * Whether the commit that the caller reads has an entry at each path, in
+ * the order of `paths`: a file, a link, a folder or a submodule. It reads
+ * no bytes, so no entry makes it throw.
+ */
+export type RepositoryPathsExist = (
+  paths: readonly string[],
+) => Promise<boolean[]>
 
 /** The text of the profile files, as the `profiles` table keeps it. */
 export type ProfileFiles = {
@@ -60,15 +83,18 @@ export type ProfileRead =
     }
   | { kind: "valid"; profile: RunProfile; files: ProfileFiles; hash: string }
 
-/** Reads, checks and hashes the profile files of one commit. */
+/**
+ * Reads, checks and hashes the profile files of one commit. `exists` asks
+ * about the folder before the rename, and only when `.tiller/` has no file.
+ */
 export async function readProfile(
   read: ReadRepositoryFiles,
+  exists: RepositoryPathsExist,
 ): Promise<ProfileRead> {
-  const [jsonc = null, json = null, image = null] = await read([
-    `${PROFILE_DIR}/profile.jsonc`,
-    `${PROFILE_DIR}/profile.json`,
-    `${PROFILE_DIR}/${CONTAINERFILE_NAME}`,
-  ])
+  const names = [...PROFILE_FILE_NAMES, CONTAINERFILE_NAME]
+  const [jsonc = null, json = null, image = null] = await read(
+    names.map((name) => `${PROFILE_DIR}/${name}`),
+  )
   if (jsonc !== null && json !== null) {
     return {
       kind: "invalid",
@@ -84,7 +110,18 @@ export async function readProfile(
         ? ["profile.json", json]
         : null
   if (found === null) {
-    if (image === null) return { kind: "none" }
+    if (image === null) {
+      const old = await exists(
+        names.map((name) => `${OLD_PROFILE_DIR}/${name}`),
+      )
+      if (!old.includes(true)) return { kind: "none" }
+      return {
+        kind: "invalid",
+        reasons: [MOVE_PROFILE_ERROR],
+        files: null,
+        hash: null,
+      }
+    }
     return {
       kind: "invalid",
       reasons: [
