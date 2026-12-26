@@ -504,8 +504,10 @@ async function touchRunnerCopies(tx: Orm, runner: string): Promise<string[]> {
  * (spec 5.9). The mark stays while the runner has no credential: a removal
  * that commits after the check of the line and before this write keeps it.
  *
- * Returns the threads whose summary changed: each live copy, when the line
- * cleared the mark. Else none.
+ * Returns the threads whose summary changed: each live copy. The line
+ * opened, so `owner.open` of each copy changed, and the list streams send
+ * them again (issue 13). A line that cleared the mark changes their owner
+ * too.
  */
 export async function openRunner(
   db: Db,
@@ -514,14 +516,8 @@ export async function openRunner(
 ): Promise<string[]> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
-    const [before] = await run(
-      tx
-        .select({ removedAt: hubRunners.removedAt })
-        .from(hubRunners)
-        .where(eq(hubRunners.id, runner.id))
-        .for("update"),
-    )
-    const [after] = await run(
+    // The upsert locks the row of the runner before the copies.
+    await run(
       tx
         .insert(hubRunners)
         .values({ ...runner, openedAt: at, heardAt: at })
@@ -542,15 +538,32 @@ export async function openRunner(
                 ),
               )}) then null else ${hubRunners.removedAt} end`,
           },
-        })
-        .returning({ removedAt: hubRunners.removedAt }),
+        }),
     )
-    const cleared =
-      before !== undefined &&
-      before.removedAt !== null &&
-      after !== undefined &&
-      after.removedAt === null
-    return cleared ? touchRunnerCopies(tx, runner.id) : []
+    return touchRunnerCopies(tx, runner.id)
+  })
+}
+
+/**
+ * The line of a runner closed (the Mac sleeps). Gives each live copy of the
+ * runner a new `change`, so the list streams send it again with
+ * `owner.open: false` (hub copy issue 13). Returns their threads.
+ */
+export async function closeRunnerLine(
+  db: Db,
+  runner: string,
+): Promise<string[]> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    // The row lock first, as `removeRunnerIn` and `openRunner` take it.
+    await run(
+      tx
+        .select({ id: hubRunners.id })
+        .from(hubRunners)
+        .where(eq(hubRunners.id, runner))
+        .for("no key update"),
+    )
+    return touchRunnerCopies(tx, runner)
   })
 }
 

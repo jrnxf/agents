@@ -2,7 +2,9 @@
 //
 // - `GET /v1/runners`: each runner that ever opened a line, with its line,
 //   its last `machine` frame, the count of its copies and of its waiting
-//   commands, and whether the owner removed it.
+//   commands, the threads of those commands, and whether the owner removed
+//   it. The list names the highest version of the hub, for "Update this
+//   Mac" (spec 5.4).
 // - `DELETE /v1/runners/:id/copy`: the owner's "Delete its threads from the
 //   hub". It deletes only the copy of a removed runner. A runner that is not
 //   removed, or that paired again, answers 409: the copy of a paired runner
@@ -29,7 +31,7 @@ const noStore = { "cache-control": "no-store" }
 
 export function hubRunnerRoutes(deps: {
   db: Db
-  line: Pick<LineServer, "bus" | "isOpen">
+  line: Pick<LineServer, "bus" | "isOpen" | "versions">
 }): Route[] {
   const { db, line } = deps
   return [
@@ -49,10 +51,11 @@ export function hubRunnerRoutes(deps: {
             removed: row.removed,
             threads: row.threads,
             waiting: row.waiting,
+            waitingThreads: row.waitingThreads,
             machine: machine.success ? machine.data : null,
           }
         })
-        const body: HubRunnerList = { runners }
+        const body: HubRunnerList = { runners, version: line.versions.max }
         return json(body, { headers: noStore })
       },
     },

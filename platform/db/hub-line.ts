@@ -7,7 +7,7 @@ import {
   REFUSAL,
   type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
-import { asc, count, eq, inArray, isNull, sql } from "drizzle-orm"
+import { and, asc, count, eq, inArray, isNull, min, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import {
@@ -173,6 +173,8 @@ export type HubRunnerRow = {
   threads: number
   /** Its commands that wait in the mailbox. */
   waiting: number
+  /** Each thread of its waiting commands, oldest command first. */
+  waitingThreads: { thread: string; title: string | null }[]
 }
 
 /** Each runner that ever opened a line, with its counts, by name. */
@@ -204,8 +206,34 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
       .where(eq(mailboxCommands.state, "waiting"))
       .groupBy(mailboxCommands.runnerId),
   )
+  const first = min(mailboxCommands.position)
+  const waitingThreads = await run(
+    db.orm
+      .select({
+        runner: mailboxCommands.runnerId,
+        thread: mailboxCommands.threadId,
+        title: sql<string | null>`max(${threadCopies.summary}->>'title')`,
+      })
+      .from(mailboxCommands)
+      .leftJoin(
+        threadCopies,
+        and(
+          eq(threadCopies.threadId, mailboxCommands.threadId),
+          isNull(threadCopies.goneAt),
+        ),
+      )
+      .where(eq(mailboxCommands.state, "waiting"))
+      .groupBy(mailboxCommands.runnerId, mailboxCommands.threadId)
+      .orderBy(asc(first)),
+  )
   const copyCount = new Map(copies.map((row) => [row.runner, row.count]))
   const waitCount = new Map(waiting.map((row) => [row.runner, row.count]))
+  const threadsOf = new Map<string, HubRunnerRow["waitingThreads"]>()
+  for (const row of waitingThreads) {
+    const list = threadsOf.get(row.runner) ?? []
+    list.push({ thread: row.thread, title: row.title })
+    threadsOf.set(row.runner, list)
+  }
   return runners.map((row) => ({
     id: row.id,
     name: row.name,
@@ -215,5 +243,6 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
     removed: row.removed,
     threads: Number(copyCount.get(row.id) ?? 0),
     waiting: Number(waitCount.get(row.id) ?? 0),
+    waitingThreads: threadsOf.get(row.id) ?? [],
   }))
 }

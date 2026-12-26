@@ -1,6 +1,6 @@
 # Machines reads the runners from the hub
 
-Status: not built.
+Status: built in PR <N> (stacked on PR 967).
 
 Wave 5. Spec: [the hub copy and the mailbox](../spec.md), sections 5.4 ("Update this Mac"), 5.8 (Machines), 5.12 and 5.13 (the `machine` frame).
 
@@ -33,6 +33,15 @@ The phone and a browser see each Mac from the hub, with no line to the Mac (spec
 Changed: `platform/http/routes/` (a runners route beside the access paths), `platform/hub/line.ts` (store the `machine` frame), `platform/db/copy.ts`, `web/src/routes/machines.tsx`, `web/src/api/machine-view.ts`.
 
 The sign-in issue 08 adds "Pair a machine" and "Remove from the hub" to the same screen. Merge the base before review.
+
+## Known gaps
+
+- Items 1 and 2 came before this issue: issue 09 built `GET /v1/runners`, and the hub copy store already kept the last `machine` frame in `hub_runners.machine`. This issue adds `waitingThreads` to each runner and the highest version of the hub (`version`) to the list. No migration.
+- A link to a waiting thread with no copy (a `thread.create` that waits) says "New thread": the hub reads the title from the copy only.
+- "Update this Mac" is text with no button. The hub cannot update a Mac.
+- The Disk cell has no low state: the `machine` frame gives the free space only, with no total.
+- Machines reads `GET /v1/runners` again each 15s, as the Host card does. No stream carries the runners.
+- Each open and each close of a line gives each live copy of the runner a new `change`, so a list stream sends each row of that Mac again at each sleep and wake. The cost grows with the count of threads of the Mac.
 
 ## Dependencies
 

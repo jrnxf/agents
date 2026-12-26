@@ -190,6 +190,14 @@ export const hubRunnerSchema = z.looseObject({
   threads: z.number().int().nonnegative(),
   /** The count of its commands that wait in the mailbox. */
   waiting: z.number().int().nonnegative(),
+  /**
+   * Each thread of its waiting commands, oldest command first, with the
+   * title of its copy, or null for a thread with no copy or no title. A hub
+   * before this field gives none.
+   */
+  waitingThreads: z
+    .array(z.looseObject({ thread: z.string(), title: z.string().nullable() }))
+    .optional(),
   /** Its last `machine` frame, or null for none. */
   machine: lineMachineSchema.nullable(),
 })
@@ -198,6 +206,12 @@ export type HubRunner = z.infer<typeof hubRunnerSchema>
 /** The answer of `GET /v1/runners`. */
 export const hubRunnerListSchema = z.looseObject({
   runners: z.array(hubRunnerSchema),
+  /**
+   * The highest protocol version that the hub speaks. A runner of a lower
+   * version shows "Update this Mac" (hub copy spec 5.4). A hub before this
+   * field gives none.
+   */
+  version: z.number().int().optional(),
 })
 export type HubRunnerList = z.infer<typeof hubRunnerListSchema>
 
