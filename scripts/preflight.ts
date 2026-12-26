@@ -6,18 +6,33 @@
 //
 // With no --group it runs every check. CI runs each group in its own job, at
 // the same time (.github/workflows/ci.yml), so every check has a group.
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import process from "node:process"
 import { parseArgs } from "node:util"
 
 const groups = ["checks", "tests", "browser"] as const
 type Group = (typeof groups)[number]
-type Check = { label: string; cmd: string[]; group: Group }
+// `summary` names the tool whose summary block gives the counts of a test
+// gate, and the checks that come with it.
+type Check = {
+  label: string
+  cmd: string[]
+  group: Group
+  summary?: "bun" | "playwright"
+}
 
 const allParallel: Check[] = [
   { label: "lint", cmd: ["bun", "run", "lint"], group: "checks" },
   { label: "format", cmd: ["bun", "run", "format:check"], group: "checks" },
   { label: "typecheck", cmd: ["bun", "run", "typecheck"], group: "checks" },
-  { label: "tests", cmd: ["bun", "run", "test"], group: "tests" },
+  {
+    label: "tests",
+    cmd: ["bun", "run", "test"],
+    group: "tests",
+    summary: "bun",
+  },
   {
     label: "registry",
     cmd: ["bun", "run", "registry:build"],
@@ -36,6 +51,7 @@ const allSerial: Check[] = [
     label: "browser tests",
     cmd: ["bun", "run", "test:e2e"],
     group: "browser",
+    summary: "playwright",
   },
 ]
 
@@ -124,10 +140,6 @@ for (const name of ["SIGTERM", "SIGHUP"] as const) {
 // A test gate prints its counts on its result line. Each counter reads only
 // the summary block at the end of the stream that its tool writes it to. When
 // no block shows (a crash, or a new format), the line says so.
-const counts: Record<string, (stdout: string, stderr: string) => string> = {
-  tests: (_stdout, stderr) => bunCounts(stderr).text,
-  "browser tests": (stdout) => playwrightCounts(stdout),
-}
 
 // The counts in a summary block. Both tools leave out the line of a count that
 // is 0 (bun keeps pass and fail), so a missing count reads as 0.
@@ -152,17 +164,28 @@ function tally(
 function bunCounts(stderr: string) {
   const out = Bun.stripANSI(stderr)
   const end = [...out.matchAll(/^Ran \d+ tests? across /gm)].at(-1)?.index
-  if (end === undefined) return { ran: false, text: "no test counts found" }
+  if (end === undefined) return "no test counts found"
   // Bun prints the pass line first. A test's own stderr can end in count lines
   // with no final newline, so the block starts at the last pass line.
   const head = out.slice(0, end)
   const start = [...head.matchAll(/^ \d+ pass$/gm)].at(-1)?.index
-  if (start === undefined) return { ran: true, text: "no test counts found" }
+  if (start === undefined) return "no test counts found"
   const pattern = /^ (\d+) (pass|skip|fail|todo|error)s?$/gm
   const words = ["pass", "skip", "fail"]
+  return tally(head.slice(start), pattern, words, ["todo", "error"])
+}
+
+// A run of bun test that reached its end. A test can write the summary lines
+// to stderr itself and then call process.exit(0), so the gate does not trust
+// the stream. It asks bun for a JUnit report in a new folder: bun writes it
+// only at the end of the run, and a run that a test ends writes none. The
+// path is not in the process.argv of a test (Bun 1.4.5).
+function bunReport(folder: string) {
+  const file = join(folder, "junit.xml")
   return {
-    ran: true,
-    text: tally(head.slice(start), pattern, words, ["todo", "error"]),
+    args: ["--reporter=junit", `--reporter-outfile=${file}`],
+    ran: () =>
+      existsSync(file) && readFileSync(file, "utf8").includes("<testsuites"),
   }
 }
 
@@ -178,8 +201,13 @@ function playwrightCounts(stdout: string) {
   return tally(block, pattern, ["passed", "skipped", "failed"], extra)
 }
 
-async function run({ label, cmd }: Check) {
-  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" })
+async function run({ label, cmd, summary }: Check) {
+  const folder = mkdtempSync(join(tmpdir(), "preflight-"))
+  const report = summary === "bun" ? bunReport(folder) : null
+  const proc = Bun.spawn([...cmd, ...(report?.args ?? [])], {
+    stdout: "pipe",
+    stderr: "pipe",
+  })
   live.add(proc.pid)
   let hung = false
   const timer = setTimeout(() => {
@@ -193,21 +221,27 @@ async function run({ label, cmd }: Check) {
   const code = await proc.exited
   clearTimeout(timer)
   live.delete(proc.pid)
-  // A test that calls process.exit(0) ends bun test with exit 0 and no summary.
-  const silent = label === "tests" && code === 0 && !bunCounts(stderr).ran
+  // A test that calls process.exit(0) ends bun test with exit 0 and no report.
+  const silent = report !== null && code === 0 && !report.ran()
+  rmSync(folder, { recursive: true, force: true })
   const pass = code === 0 && !silent && !hung
-  const count = counts[label]
+  const count =
+    summary === "bun"
+      ? bunCounts(stderr)
+      : summary === "playwright"
+        ? playwrightCounts(stdout)
+        : null
   const note = hung
     ? ` (stopped after ${GATE_LIMIT_MS / 60_000}m: it hung)`
-    : count
-      ? ` (${count(stdout, stderr)})`
-      : ""
+    : count === null
+      ? ""
+      : ` (${count})`
   console.log(`  ${pass ? "✅" : "🚨"} ${label}${note}`)
   const output = `${stdout}${stderr}`.trim()
   const why = hung
     ? `preflight stopped this gate after ${GATE_LIMIT_MS / 60_000}m, because no passing run takes that long`
     : silent
-      ? "bun test printed no summary: a test may have called process.exit"
+      ? "bun test wrote no JUnit report, so it did not reach its end: a test may have called process.exit"
       : ""
   return { label, pass, output: `${output}\n${why}`.trim() }
 }
