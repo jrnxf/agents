@@ -260,14 +260,27 @@ function useProfileWaits() {
 const ADD_RUNNER_DOWN =
   "The runner did not answer. Add it again when it answers."
 
+/** The toast of each step that can fail, by its fixed id. */
+const ADD_FAILED = {
+  folder: "add-repository-folder-failed",
+  add: "add-repository-failed",
+  list: "add-repository-list-failed",
+} as const
+
 /**
  * Why an add or the list read after it failed, in a toast: it shows at any
  * scroll of the list, it moves no row, and it has a Close button. It stays
  * until Close, because a failed add puts no row in the list, and a screen
- * reader reads it at once.
+ * reader reads it at once. The fixed id makes a repeat replace the toast,
+ * so one Close clears it.
  */
-function addFailed(title: string, failure: unknown) {
+function addFailed(
+  id: (typeof ADD_FAILED)[keyof typeof ADD_FAILED],
+  title: string,
+  failure: unknown,
+) {
   toast.add({
+    id,
     title,
     description: failure instanceof Error ? failure.message : String(failure),
     timeout: 0,
@@ -294,7 +307,7 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
       setError(null)
       setFolder(picked)
     } catch (failure) {
-      addFailed("The folder dialog did not open.", failure)
+      addFailed(ADD_FAILED.folder, "The folder dialog did not open.", failure)
     }
   }
 
@@ -315,6 +328,7 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
     setFolder(null)
     if (outcome.kind === "close") {
       addFailed(
+        ADD_FAILED.add,
         "The repository was not added.",
         outcome.message === TRUST_RUNNER_DOWN
           ? ADD_RUNNER_DOWN
@@ -327,9 +341,15 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
     // both.
     await queries.invalidateQueries(protocolRepositoriesQuery)
     const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
-    if (outcome.kind !== "close" && read?.status === "error") {
-      addFailed("The list did not load again.", read.error)
+    if (outcome.kind === "close") return
+    if (read?.status === "error") {
+      addFailed(ADD_FAILED.list, "The list did not load again.", read.error)
+      return
     }
+    // The add and the read worked: the new row shows, so an old failure
+    // leaves with it.
+    toast.close(ADD_FAILED.add)
+    toast.close(ADD_FAILED.list)
   }
 
   return (
