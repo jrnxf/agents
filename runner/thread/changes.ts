@@ -1334,7 +1334,7 @@ async function unsearchable(
     ),
   ])
   const indexed = new Set(ok(listed, "ls-files").split("\0"))
-  const changed = new Set(ok(staged, "diff").split("\0"))
+  const changed = new Set(ok(staged, "diff --cached").split("\0"))
   return new Map(
     hidden.map((path) => [path, indexed.has(path) && !changed.has(path)]),
   )
