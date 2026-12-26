@@ -24,6 +24,7 @@ import type {
   EndedTask,
   TasksEndedEvent,
   ThreadTask,
+  TurnSetup,
   UserMessageEvent,
 } from "@jrnxf/tiller/chat/protocol"
 
@@ -96,8 +97,17 @@ export type Driver = {
    * with `attachments_unsupported`, before the queue sees it.
    */
   readonly attachments?: boolean
-  /** Start a turn with a message. */
-  start(turn: string, message: DriverDraft): Promise<void>
+  /**
+   * Start a turn with a message. With `fresh`, the turn starts a new session
+   * of the provider, so the agent sees no turn before it. The process that
+   * the driver kept, and its tasks, end first. A later `start` goes on in
+   * the new session. The steps of the thread still do not repeat.
+   */
+  start(
+    turn: string,
+    message: DriverDraft,
+    setup?: Pick<TurnSetup, "session">,
+  ): Promise<void>
   /**
    * Start a turn on the saved session of the thread, with a note to the
    * agent as its prompt (runner spec 5.5). It resolves as `start` does.

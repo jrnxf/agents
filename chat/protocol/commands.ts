@@ -13,6 +13,7 @@ import {
   messageFromSchema,
   questionReplySchema,
   threadPlaceSchema,
+  turnOptionsSchema,
 } from "./schema"
 import { PLACE_FILES_CAP } from "./session"
 
@@ -90,6 +91,18 @@ export const messageSendSchema = z.looseObject({
    * `automation` kind on its own (automations spec 5.4).
    */
   from: messageFromSchema.optional(),
+  /**
+   * `fresh`: the turn of the message starts a new session of the provider
+   * in the same thread (automations spec 5.4). Such a message never steers.
+   * Send it only to a runner whose `hello` names the feature `turn.setup`:
+   * an older one drops the field, and the turn would see the old session.
+   */
+  session: z.literal("fresh").optional(),
+  /**
+   * The model, the effort and the permission mode of this one turn, in
+   * place of those of the thread. The same feature covers it.
+   */
+  options: turnOptionsSchema.optional(),
 })
 
 export const queueRemoveSchema = z.looseObject({

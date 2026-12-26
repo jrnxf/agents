@@ -74,7 +74,7 @@ export async function storeMachine(
  * for a runner that never did (hub copy spec 5.9).
  */
 export async function readRunnerRemoval(
-  db: Db,
+  db: Pick<Db, "orm">,
   runner: string,
 ): Promise<{ removed: boolean } | null> {
   const [row] = await run(
