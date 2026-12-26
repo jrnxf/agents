@@ -36,7 +36,6 @@ import {
   GitError,
   HOOK_LIST,
   hookNames,
-  checkOffKeys,
   offKeysRefusal,
   hooksOff,
   NO_TRACE,
@@ -171,9 +170,8 @@ async function git(
     ...NO_TRACE,
     ...config,
   }
-  const real = { ...env, ...hooksOff(await hookList(cwd, signal, env), env) }
-  checkOffKeys(real)
-  return gitOnce(cwd, args, signal, input, real, undefined, bytes)
+  const off = hooksOff(await hookList(cwd, signal, env), env)
+  return gitOnce(cwd, args, signal, input, { ...env, ...off }, undefined, bytes)
 }
 
 /**
@@ -255,8 +253,8 @@ async function gitOnce(
   try {
     child = start()
   } catch (error) {
-    // The off keys passed the room that an exec gives, below the limit of
-    // `checkOffKeys`: a platform with a smaller limit, such as macOS.
+    // The off keys of hooks or filter drivers passed the room that an exec
+    // gives: about 2 MiB in all on Linux, 1 MiB on macOS.
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
       throw new Error(offKeysRefusal(env), { cause: error })
     }

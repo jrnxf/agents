@@ -1376,7 +1376,7 @@ describe("the commands of the place", () => {
 
   // The bug: an E2BIG from long filter driver names blames hooks, so the
   // owner removes `hook.*` keys that are not the cause.
-  test("an E2BIG from long filter driver names blames hooks", async () => {
+  test("an E2BIG from long filter driver names names the filter keys", async () => {
     const folder = repository()
     // 600 drivers of 1000 bytes: 2400 off keys, about 2.4 MiB.
     let drivers = ""

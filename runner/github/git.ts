@@ -106,54 +106,47 @@ const OFF_KEY_BYTES = 82
 export const TOO_MANY_HOOKS =
   "The git config of this folder names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
-/** The refusal when the off keys of the filter drivers take more room. */
+/** The refusal when the off keys of the filter drivers cause it. */
 export const TOO_MANY_FILTERS =
   "The git config of this folder names more filter drivers, or longer filter driver names, than the runner can turn off. Remove the `filter.*` keys that you do not need."
 
+/** The refusal when the hook and the filter off keys both take room. */
+export const TOO_MANY_HOOKS_AND_FILTERS =
+  "The git config of this folder names more hooks and filter drivers than the runner can turn off. Remove the `hook.*` and `filter.*` keys that you do not need."
+
 /**
- * The bytes that the `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs
- * of `env` take in an exec, for the `hook.*` keys and for the `filter.*`
- * keys: each entry is `name=value`, a NUL and a pointer of 8 bytes.
+ * The longest single environment entry that Linux takes in an exec
+ * (`MAX_ARG_STRLEN`, 32 pages of 4 KiB). One longer entry fails the exec
+ * with `E2BIG`, whatever the total.
  */
-function offKeyBytes(env: Record<string, string | undefined>) {
+const ENTRY_LIMIT_BYTES = 128 * 1024
+
+/**
+ * The refusal for an exec that failed with `E2BIG` while `env` held the
+ * off keys of hooks (`hook.*`) and filter drivers (`filter.*`). It names
+ * the set that the owner must shrink: the set of an entry over
+ * `ENTRY_LIMIT_BYTES`, else the set that takes nine tenths of the room or
+ * more, else both. Each entry is `name=value` and a NUL.
+ */
+export function offKeysRefusal(env: Record<string, string | undefined>) {
   let hooks = 0
   let filters = 0
   for (const [name, key] of Object.entries(env)) {
     const count = /^GIT_CONFIG_KEY_(\d+)$/.exec(name)?.[1]
     if (count === undefined || key === undefined) continue
+    const hook = key.startsWith("hook.")
+    if (!hook && !key.startsWith("filter.")) continue
+    const entry = name.length + Buffer.byteLength(key) + 2
+    if (entry > ENTRY_LIMIT_BYTES)
+      return hook ? TOO_MANY_HOOKS : TOO_MANY_FILTERS
     const value = env[`GIT_CONFIG_VALUE_${count}`] ?? ""
-    const bytes =
-      name.length +
-      Buffer.byteLength(key) +
-      `GIT_CONFIG_VALUE_${count}`.length +
-      Buffer.byteLength(value) +
-      2 * 10
-    if (key.startsWith("hook.")) hooks += bytes
-    else if (key.startsWith("filter.")) filters += bytes
+    const bytes = entry + name.length + 2 + Buffer.byteLength(value) + 2
+    if (hook) hooks += bytes
+    else filters += bytes
   }
-  return { hooks, filters }
-}
-
-/**
- * The refusal for off keys that do not fit in one exec: it names the set
- * of keys that takes more room, `hook.*` or `filter.*`, so the owner
- * removes the keys that cause it.
- */
-export function offKeysRefusal(env: Record<string, string | undefined>) {
-  const { hooks, filters } = offKeyBytes(env)
-  return filters > hooks ? TOO_MANY_FILTERS : TOO_MANY_HOOKS
-}
-
-/**
- * Throws a `GitError` when the hook and filter off keys of `env` take more
- * than `HOOK_ENV_LIMIT_BYTES` together. One limit holds for both sets, as
- * both go into the environment of the same exec.
- */
-export function checkOffKeys(env: Record<string, string | undefined>) {
-  const { hooks, filters } = offKeyBytes(env)
-  if (hooks + filters > HOOK_ENV_LIMIT_BYTES) {
-    throw new GitError(offKeysRefusal(env))
-  }
+  if (filters >= 9 * hooks) return TOO_MANY_FILTERS
+  if (hooks >= 9 * filters) return TOO_MANY_HOOKS
+  return TOO_MANY_HOOKS_AND_FILTERS
 }
 
 /**
@@ -296,9 +289,7 @@ export async function git(
   if (listed.code !== 0 && listed.code !== 1) {
     throw new GitError("git cannot read the config of this folder.")
   }
-  const real = { ...env, ...hooksOff(names.end(), env) }
-  checkOffKeys(real)
-  return gitOnce(folder, args, real, more)
+  return gitOnce(folder, args, { ...env, ...hooksOff(names.end(), env) }, more)
 }
 
 /**
@@ -339,8 +330,8 @@ async function gitOnce(
       throw new GitError("The calling turn ended.")
     }
     if (error instanceof MissingTool) throw new GitError(error.message)
-    // The off keys passed the room that an exec gives, below the limit of
-    // `checkOffKeys`: a platform with a smaller limit, such as macOS.
+    // The off keys of hooks or filter drivers passed the room that an exec
+    // gives: about 2 MiB in all on Linux, 1 MiB on macOS.
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
       throw new GitError(offKeysRefusal(env))
     }
