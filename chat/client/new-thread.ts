@@ -8,6 +8,7 @@ import { repositoryLabel } from "./thread-turns"
 import type {
   Command,
   ProviderInfo,
+  Repository,
   ThreadPlace,
   ThreadSummary,
 } from "../protocol"
@@ -24,13 +25,14 @@ export type RepositoryItem = {
 
 /**
  * The items of the repository chip: each `folder` of the places of the
- * summaries, once. A runner lists no folder yet (spec 5.14), so the threads
- * it holds give the list. The folder of the thread with the newest last
- * entry comes first, as the owner used it last. A thread with no folder
- * gives no item.
+ * summaries, once, then each folder of the runner's list that no summary
+ * names (thread screens issue 12). The folder of the thread with the newest
+ * last entry comes first, as the owner used it last. A thread with no
+ * folder gives no item, and a row whose folder is gone gives none.
  */
 export function repositoryItems(
   summaries: readonly ThreadSummary[],
+  rows: readonly Repository[] = [],
 ): RepositoryItem[] {
   const newest = new Map<string, ThreadSummary>()
   for (const summary of summaries) {
@@ -41,16 +43,27 @@ export function repositoryItems(
       newest.set(folder, summary)
     }
   }
-  return [...newest.entries()]
+  const items = [...newest.entries()]
     .toSorted(([, a], [, b]) => (b.lastAt ?? 0) - (a.lastAt ?? 0))
-    .map(([folder, summary]) => {
-      const repository = summary.place.repository?.trim()
-      const place =
-        repository === undefined || repository === ""
-          ? { folder }
-          : { folder, repository }
-      return { ...place, label: repositoryLabel(place) ?? folder }
-    })
+    .map(([folder, summary]) =>
+      itemOf(folder, summary.place.repository ?? undefined),
+    )
+  const named = new Set(items.map((item) => item.folder))
+  for (const row of rows) {
+    if (!row.exists || named.has(row.folder)) continue
+    named.add(row.folder)
+    items.push(itemOf(row.folder, row.repository ?? undefined))
+  }
+  return items
+}
+
+function itemOf(folder: string, repository: string | undefined) {
+  const name = repository?.trim()
+  const place =
+    name === undefined || name === ""
+      ? { folder }
+      : { folder, repository: name }
+  return { ...place, label: repositoryLabel(place) ?? folder }
 }
 
 /** The item of a folder that "Choose a folder" gave: no repository. */
