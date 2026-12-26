@@ -1309,11 +1309,13 @@ function PendingMessage({
           data-slot="thread-pending-refusal"
           data-kind={takenBack ? "taken_back" : "refused"}
           className={cn(
-            "flex items-center gap-2 text-xs",
+            "flex flex-wrap items-center gap-2 text-xs",
             takenBack ? "text-muted-foreground" : "text-destructive",
           )}
         >
-          <span className="min-w-0 wrap-anywhere">{message.reason}</span>
+          <span className="min-w-0 flex-[1_1_10rem] wrap-anywhere">
+            {message.reason}
+          </span>
           <Button size="xs" variant="outline" onClick={onRetry}>
             Retry
           </Button>

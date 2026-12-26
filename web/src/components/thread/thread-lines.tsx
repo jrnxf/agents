@@ -101,7 +101,10 @@ function RetryButton({ retry }: { retry: Retry }) {
 function RetryNote({ retry }: { retry: Retry }) {
   if (retry.error !== null) {
     return (
-      <p role="alert" className="mt-1 pl-5 text-xs text-destructive">
+      <p
+        role="alert"
+        className="mt-1 pl-5 text-xs wrap-anywhere text-destructive"
+      >
         {retry.error}
       </p>
     )
@@ -242,7 +245,7 @@ export function DeliveryLine({
         </span>
       )}
       <Icon aria-hidden className="size-2.75 shrink-0" />
-      <span className="min-w-0">{delivery.text}</span>
+      <span className="min-w-0 wrap-anywhere">{delivery.text}</span>
       {delivery.kind === "waiting" && delivery.since !== null && (
         <WaitAge since={delivery.since} />
       )}

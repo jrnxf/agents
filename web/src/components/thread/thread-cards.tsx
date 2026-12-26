@@ -400,7 +400,10 @@ export function ApprovalCardView({
         )}
       </div>
       {error !== null && (
-        <p role="alert" className="text-xs leading-5 text-destructive">
+        <p
+          role="alert"
+          className="text-xs leading-5 wrap-anywhere text-destructive"
+        >
           {error}
         </p>
       )}
