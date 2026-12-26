@@ -2,7 +2,7 @@
 
 Status: fixed. Found in the review of PR 657.
 
-Measured in Chromium (Vite dev build, fake card "Push feat/ticket-export and open a pull request"): the effect line was 18.57px high, not 19.5px. `text-ui` brings the line height of its theme step (13px on 18.57px), and `cn` drops the `/5` of `CardText` with the old size. The effect line now adds `leading-5` after `text-ui`: 20px. It is the only `CardText` that sets its own size.
+Measured in Chromium (Vite dev build, fake card "Push feat/ticket-export and open a pull request"): the effect line was 18.57px high, not 19.5px. `cn` drops the `/5` of `CardText` with the old size, and the theme gives `text-ui` no line height (`web/src/index.css` has no `--text-ui--line-height`), so the line falls back to the font's normal line height: 18.57px at 13px. The effect line now adds `leading-5` after `text-ui`: 20px. It is the only `CardText` that sets its own size.
 
 Spec: [the screens of a thread](../spec.md), section 5.4, approval and question cards.
 
