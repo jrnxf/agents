@@ -582,6 +582,9 @@ function ShellBody() {
         if (!fullList.full) runCommand("full-list")
       },
       settings: () => settingsDialog.open(),
+      machines: () => settingsDialog.open("machines"),
+      usage: () => settingsDialog.open("usage"),
+      repositories: () => settingsDialog.open("repositories"),
       archived: () => {
         fullList.shrink()
         setArchivedOpen(true)

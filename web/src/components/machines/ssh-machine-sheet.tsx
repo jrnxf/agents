@@ -1,14 +1,15 @@
-// "Add a machine over SSH" (desktop shell spec 5.26, issue 19). The sheet
-// asks for a host, then shows the four steps of the add as the main process
+// "Add a machine over SSH" (desktop shell spec 5.26, issue 19), a step in
+// the pane of the settings dialog (settings dialog spec 5.3). It asks for a
+// host, then shows the four steps of the add as the main process
 // runs them: connect, check, download and start. A host that ssh does not
 // know stops at the connect step with its fingerprint, and ssh writes
 // `known_hosts` only on "Trust and connect". A changed key, a refused
 // sign-in and a host that does not answer stop with what to do. The app
-// signs in with the owner's keys and agent only, so the sheet never asks for
+// signs in with the owner's keys and agent only, so the step never asks for
 // a password.
 //
-// Cancel closes the sheet. An add that runs goes on in the main process, and
-// its card shows on Machines when it ends.
+// Cancel returns to Machines. An add that runs goes on in the main process,
+// and its card shows on Machines when it ends.
 import { Field } from "@base-ui/react/field"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -25,14 +26,6 @@ import { appVersionQuery, refreshRemoteMachines } from "@/api/remote-machines"
 import { Button } from "@/components/ui/button"
 import { CodeBlockCopyButton } from "@/components/ui/code-block"
 import { Input } from "@/components/ui/input"
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet"
 import { Spinner } from "@/components/ui/spinner"
 import { shell } from "@/lib/shell"
 import { cn } from "@/lib/utils"
@@ -490,7 +483,7 @@ function AddBody({
   return (
     <>
       <form
-        className="flex flex-col gap-4 px-4"
+        className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault()
           void add()
@@ -617,14 +610,14 @@ function AddBody({
         )}
         <button type="submit" hidden aria-hidden tabIndex={-1} />
       </form>
-      <SheetFooter className="flex-row justify-end">
+      <div className="flex justify-end gap-2 pt-5">
         <Footer
           phase={phase}
           canConnect={trimmed !== "" && shell !== undefined}
           onConnect={() => void add()}
           onClose={onClose}
         />
-      </SheetFooter>
+      </div>
     </>
   )
 }
@@ -665,50 +658,17 @@ function Footer({
   }
 }
 
-/** The sheet. Each open starts a new add, and the body stays while the sheet slides out. */
-export function SshMachineSheet({
-  open,
-  onOpenChange,
-}: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const [session, setSession] = React.useState(0)
-  const [shown, setShown] = React.useState(open)
-  const [wasOpen, setWasOpen] = React.useState(open)
-  if (wasOpen !== open) {
-    setWasOpen(open)
-    if (open) {
-      setSession((count) => count + 1)
-      setShown(true)
-    }
-  }
+/**
+ * Add over SSH as a step in the pane of the settings dialog (settings
+ * dialog spec 5.3). Cancel, Done and Close return to Machines.
+ */
+export function SshMachineStep({ onClose }: { onClose: () => void }) {
   return (
-    <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      onOpenChangeComplete={(next) => {
-        if (!next) setShown(false)
-      }}
-    >
-      <SheetContent
-        data-slot="ssh-machine-sheet"
-        className="w-full overflow-y-auto sm:max-w-sm"
-      >
-        <SheetHeader>
-          <SheetTitle>Add a machine over SSH</SheetTitle>
-          <SheetDescription>
-            Run threads on a Linux box, a home server or another Mac.
-          </SheetDescription>
-        </SheetHeader>
-        {shown && (
-          <AddBody
-            key={session}
-            active={open}
-            onClose={() => onOpenChange(false)}
-          />
-        )}
-      </SheetContent>
-    </Sheet>
+    <div data-slot="ssh-machine-step" className="flex flex-col gap-4">
+      <p className="text-ui leading-5 text-muted-foreground">
+        Run threads on a Linux box, a home server or another Mac.
+      </p>
+      <AddBody active onClose={onClose} />
+    </div>
   )
 }

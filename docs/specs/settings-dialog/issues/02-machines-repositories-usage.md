@@ -1,6 +1,6 @@
 # Machines, Repositories and Usage in the dialog
 
-Status: planned.
+Status: in review.
 
 Wave 2. Spec: [the settings dialog](../spec.md), sections 3, 4 and 5.1.
 

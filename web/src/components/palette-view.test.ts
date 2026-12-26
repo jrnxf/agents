@@ -41,7 +41,14 @@ function thread(
 function groups(
   query: string,
   threads: ListThread[] = [],
-  actions: PaletteAction[] = ["full-list", "needs-you", "settings"],
+  actions: PaletteAction[] = [
+    "full-list",
+    "needs-you",
+    "settings",
+    "machines",
+    "usage",
+    "repositories",
+  ],
   logSearch?: PaletteLogSearch,
 ) {
   return paletteGroups({
@@ -73,9 +80,9 @@ describe("palette", () => {
       "needs-you",
       "/agents",
       "/",
-      "/machines",
-      "/usage",
-      "/repositories",
+      "machines",
+      "usage",
+      "repositories",
       "settings",
       "/runs",
       "/known-issues",

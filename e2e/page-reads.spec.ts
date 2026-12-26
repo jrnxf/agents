@@ -7,10 +7,12 @@ const baseURL = process.env.E2E_BASE_URL
 test.use({ baseURL, storageState: sharedState() })
 
 // The old links of the routes that desktop shell spec 5.15 moved, and the
-// route where each one lands.
+// route where each one lands. The screens that moved into the settings
+// dialog land on the new thread page, under the dialog.
 const moved: Record<string, string> = {
   "/overview": "/agents",
-  "/machine": "/machines",
+  "/machine": "/",
+  "/repositories/acme/web/settings": "/",
 }
 
 // The bug: a loader or a screen gets a new API read, and the list of
@@ -55,6 +57,11 @@ test("a cold load of each page reads only what its Link header names", async ({
     "/settings",
     "/?settings=general",
     "/?settings=devices",
+    "/?settings=machines",
+    "/?settings=machines/host",
+    "/?settings=repositories",
+    "/?settings=repositories/acme/web",
+    "/?settings=usage",
     "/agents?settings=notifications",
     ...Object.keys(moved),
   ]

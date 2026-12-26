@@ -1,6 +1,6 @@
 # The dialog and the settings groups
 
-Status: in build.
+Status: in review.
 
 Wave 1. Spec: [the settings dialog](../spec.md), sections 3, 4, 5.1 to 5.3.
 

@@ -74,7 +74,7 @@ test.beforeAll(async () => {
     "removeRunner",
     "updateRunnerNow",
   ])
-  await page.goto("app://app/?settings=general")
+  await page.goto("app://app/?settings=machines/this-mac")
 })
 
 test.afterAll(async () => {

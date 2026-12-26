@@ -100,6 +100,9 @@ test("each screen loads with no refusal of the Content Security Policy", async (
     "/settings",
     "/repositories/owner/name",
     "/approve/1",
+    "/?settings=machines/this-mac",
+    "/?settings=repositories",
+    "/?settings=usage",
   ]) {
     await page.goto(`app://app${route}`)
     await page.waitForLoadState("load")

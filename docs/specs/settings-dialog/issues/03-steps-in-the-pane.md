@@ -1,13 +1,14 @@
 # Steps in the pane
 
-Status: planned.
+Status: in build.
 
 Wave 3. Spec: [the settings dialog](../spec.md), section 5.3, pick 4.
 
 ## What
 
-1. Pair a machine, Add over SSH and Add a repository open in the pane as a detail, with the crumb, in place of a dialog over the dialog.
+1. Pair a machine and Add over SSH open in the pane as a detail (`machines/pair-machine`, `machines/add-over-ssh`), with the crumb, in place of a sheet over the dialog.
 2. A confirm (remove a machine, remove the runner, leave the hub) stays an alert dialog over the settings dialog.
+3. Add a repository opens the folder dialog of the system, then "Trust this folder?". That question is a confirm with one path, so it stays an alert dialog, as item 2 says.
 
 ## Why
 

@@ -8,7 +8,7 @@ import { quotaOfLimits } from "@/api/limits-view"
 import { useUsage } from "@/api/queries"
 import { quotaOf, type Quota } from "@/api/workspace-view"
 import { useHubRefusedDevice } from "@/app/thread-list"
-import { PageHeader } from "@/components/page"
+import { PageHeader, PaneFrameContext } from "@/components/page"
 import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
@@ -134,6 +134,10 @@ export function WorkspaceColumn({
   children: React.ReactNode
   className?: string
 }) {
+  const frame = React.useContext(PaneFrameContext)
+  if (frame !== null) {
+    return <frame.Column className={className}>{children}</frame.Column>
+  }
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div

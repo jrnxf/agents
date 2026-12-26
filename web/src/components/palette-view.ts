@@ -24,7 +24,14 @@ import { newThreadPage, screens, settingsScreen } from "@/components/nav"
 import type { KeyId } from "@/lib/keys"
 
 /** A "Go to" item that is not a route: the shell does it. */
-export type PaletteAction = "full-list" | "needs-you" | "archived" | "settings"
+export type PaletteAction =
+  | "full-list"
+  | "needs-you"
+  | "archived"
+  | "settings"
+  | "machines"
+  | "usage"
+  | "repositories"
 
 /** The routes of the "Go to" group (spec 5.15). */
 export type GoToRoute =
@@ -55,10 +62,14 @@ export const goToTable: readonly GoTo[] = [
   { id: "needs-you", label: "Needs you", icon: InboxIcon, action: "needs-you" },
   screens.agents,
   { ...newThreadPage, key: "new-thread" },
-  screens.machines,
-  screens.usage,
-  screens.repositories,
-  // The settings dialog opens over the page (settings dialog spec 5.2).
+  // The settings dialog opens over the page, each row at its section
+  // (settings dialog spec 5.2).
+  ...(["machines", "usage", "repositories"] as const).map((id): GoTo => ({
+    id: screens[id].id,
+    label: screens[id].label,
+    icon: screens[id].icon,
+    action: id,
+  })),
   {
     id: settingsScreen.id,
     label: settingsScreen.label,
