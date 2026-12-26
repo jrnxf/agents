@@ -85,11 +85,14 @@ import {
 } from "../worktrees/place"
 import {
   cannotKeep,
+  crashSnapshot,
   deleteSnapshot,
+  onBranch,
   pruneWorktrees,
-  readSnapshot,
+  putBack,
   removeWorktree,
   restoreSnapshot,
+  snapshotParent,
   snapshotRef,
   takeSnapshot,
 } from "../worktrees/snapshot"
@@ -1085,6 +1088,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * removed (issue 14), not yet made.
    */
   let worktreeMade = ownWorktree !== null && existsSync(ownWorktree.folder)
+  /** An archive or an unarchive runs its git steps. */
+  let worktreeBusy = false
   /** Each wait of an archive for the end of the turn that runs. */
   let turnWaits: (() => void)[] = []
   /** The changes of the worktree of the place, from the last read. */
@@ -1098,13 +1103,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
   // A turn that got past the make of the worktree: only a failed make ends
   // a turn with that subtype.
+  // A run that started may have made it before a crash: a missing folder
+  // then counts as removed, and an unarchive makes it.
   worktreeMade ||=
     ownWorktree !== null &&
-    (log?.entries ?? []).some(
-      (entry) =>
-        entry.event.type === "result" &&
-        (entry.event as ResultEvent).subtype !== WORKTREE_FAILED,
-    )
+    (facts.lastRunStart !== undefined ||
+      (log?.entries ?? []).some(
+        (entry) =>
+          entry.event.type === "result" &&
+          (entry.event as ResultEvent).subtype !== WORKTREE_FAILED,
+      ))
   /**
    * What the restart rule needs of the log that the host read as it
    * opened, and the last seq that it covers. The rule runs first in the
@@ -1293,6 +1301,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function findGone() {
     const row = ownWorktree
     if (row === null || row.removedAt !== null || !worktreeMade) return
+    // An archive removes the folder itself, and writes the row after git.
+    if (worktreeBusy) return
     if (existsSync(row.folder)) return
     const removedAt = Date.now()
     store.changeWorktree(thread, { removedAt })
@@ -1332,11 +1342,42 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   async function archiveCommand(command: Command): Promise<Receipt> {
     for (;;) {
+      // A turn that waits for an answer of the owner would hold the archive
+      // with no end, so the owner answers or stops it first.
+      if (queueState.turn !== null && asksOwner()) {
+        return refused(command, {
+          code: REFUSAL.turnRunning,
+          message:
+            "A turn waits for your answer. Answer it or stop the turn, then archive the thread.",
+        })
+      }
       await noTurn()
+      if (queueState.turn !== null && asksOwner()) continue
       const receipt = await serial(async () =>
         queueState.turn === null ? run(command) : null,
       )
       if (receipt !== null) return receipt
+    }
+  }
+
+  /** An approval or a question of the thread waits for the owner. */
+  function asksOwner(): boolean {
+    for (const approval of facts.approvals.values()) {
+      if (approval.reply !== undefined) return true
+    }
+    for (const question of facts.questions.values()) {
+      if (question.reply !== undefined) return true
+    }
+    return false
+  }
+
+  /** Runs the git steps of an archive or an unarchive. */
+  async function busy<T>(work: () => Promise<T>): Promise<T> {
+    worktreeBusy = true
+    try {
+      return await work()
+    } finally {
+      worktreeBusy = false
     }
   }
 
@@ -1347,7 +1388,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * and the thread is archived. A snapshot that fails keeps the folder and
    * refuses the archive, so the thread stays as it was (spec rule 10).
    */
-  async function archiveWorktree(
+  function archiveWorktree(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    return busy(() => archiveSteps(command, event, row))
+  }
+
+  async function archiveSteps(
     command: Command,
     event: ThreadUpdateEvent,
     row: StoredWorktree,
@@ -1371,7 +1420,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if ("error" in snapshot) {
       const receipt = refused(command, {
         code: REFUSAL.worktreeFailed,
-        message: `The changes of the worktree could not be kept, so the folder stays: ${snapshot.error}`,
+        message: `The changes of the worktree could not be kept, so the folder stays. Its background tasks ended. ${snapshot.error}`,
       })
       keepReceipt(command, receipt)
       return receipt
@@ -1381,16 +1430,48 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         error instanceof Error ? error.message : String(error),
     )
     if (removal !== null) {
-      // The ref stays: a removal that failed half way removed some files.
       console.log(
         `The worktree ${row.folder} of the thread ${thread} stays: ${removal}`,
       )
-      return writeUpdate(command, event, {
-        archived: true,
-        worktree: { snapshot: snapshot.commit },
-      })
+      return keepFolder(command, event, row, snapshot.commit)
     }
     const change = { snapshot: snapshot.commit, removedAt: Date.now() }
+    const receipt = writeUpdate(command, event, {
+      archived: true,
+      worktree: change,
+    })
+    ownWorktree = { ...row, ...change }
+    options.onChange?.()
+    return receipt
+  }
+
+  /**
+   * An archive whose removal failed. A removal that failed half way removed
+   * some files, so the snapshot goes back over the whole folder, and the
+   * thread is archived with its folder, as at the size limit. A folder that
+   * git can no longer read counts as removed: the ref stays, and an
+   * unarchive makes the folder again from it.
+   */
+  async function keepFolder(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+    commit: string | null,
+  ): Promise<Receipt> {
+    const back =
+      commit === null
+        ? null
+        : await putBack(row.folder, commit).catch((error: unknown) =>
+            error instanceof Error ? error.message : String(error),
+          )
+    if (back === null) {
+      if (commit !== null) await deleteSnapshot(row.main, thread)
+      return writeUpdate(command, event, { archived: true })
+    }
+    console.log(
+      `The snapshot ${commit} of the thread ${thread} did not go back over its folder, and its ref stays: ${back}`,
+    )
+    const change = { snapshot: commit, removedAt: Date.now() }
     const receipt = writeUpdate(command, event, {
       archived: true,
       worktree: change,
@@ -1406,7 +1487,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * changed come back. A path that a commit after the archive changed too
    * keeps the file of the branch, and the ref stays for it.
    */
-  async function unarchiveWorktree(
+  function unarchiveWorktree(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    return busy(() => unarchiveSteps(command, event, row))
+  }
+
+  async function unarchiveSteps(
     command: Command,
     event: ThreadUpdateEvent,
     row: StoredWorktree,
@@ -1414,7 +1503,22 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const place = facts.place.folder ?? row.folder
     // A folder that the owner removed is still listed until a prune.
     await pruneWorktrees(row.main).catch(() => undefined)
-    const failure = await makeWorktree(row, place).catch((error: unknown) =>
+    // A crash after the removal and before the row write leaves only the
+    // ref, on the HEAD of the archive. A ref on another commit is one that
+    // an earlier unarchive kept, whose files the owner saw already.
+    const snapshot =
+      row.snapshot ??
+      (await crashSnapshot(row.main, row.branch, thread).catch(() => null))
+    // A branch that the owner deleted starts again from the parent of the
+    // snapshot, so the commits of the thread stay on it.
+    const from =
+      snapshot === null
+        ? row
+        : {
+            ...row,
+            base: (await snapshotParent(row.main, snapshot)) ?? row.base,
+          }
+    const failure = await makeWorktree(from, place).catch((error: unknown) =>
       error instanceof Error ? error.message : String(error),
     )
     if (failure !== null) {
@@ -1426,10 +1530,6 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return receipt
     }
     worktreeMade = true
-    // A crash after the snapshot and before the row write leaves only the
-    // ref.
-    const snapshot =
-      row.snapshot ?? (await readSnapshot(row.main, thread).catch(() => null))
     let kept: string | null = null
     if (snapshot !== null) {
       const restored = await restoreSnapshot(row.folder, snapshot).catch(
@@ -1446,6 +1546,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         kept = snapshot
         console.log(
           `The thread ${thread} keeps the file of its branch for ${restored.kept.join(", ")}: a commit after the archive changed them too. The ref ${snapshotRef(thread)} keeps the archived files.`,
+        )
+      } else if (!(await onBranch(row.folder, snapshot))) {
+        // The branch no longer holds the commit the snapshot started from:
+        // the ref is the last one that reaches the commits of the thread.
+        kept = snapshot
+        console.log(
+          `The branch of the thread ${thread} no longer holds the parent of its snapshot, so the ref ${snapshotRef(thread)} stays.`,
         )
       } else {
         const left = await deleteSnapshot(row.main, thread)
@@ -2179,6 +2286,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
     if (approval) approval.reply = reply
+    // An archive that waits for the turn refuses now (issue 14).
+    endTurnWaits()
   }
 
   async function askQuestion(
@@ -2222,6 +2331,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)
     if (question) question.reply = reply
+    endTurnWaits()
   }
 
   async function keepProcess(pid: number, turn: string) {

@@ -74,8 +74,9 @@ export async function cannotKeep(folder: string): Promise<string | null> {
     }
     let size: number
     try {
+      // The folder is text, and only the name of git is bytes.
       size = lstatSync(
-        Buffer.concat([pathBytes(`${folder}/`), pathBytes(name)]),
+        Buffer.concat([Buffer.from(`${folder}/`, "utf8"), pathBytes(name)]),
       ).size
     } catch {
       return `${name} cannot be read.`
@@ -180,6 +181,68 @@ export function readSnapshot(
     "--quiet",
     `${snapshotRef(thread)}^{commit}`,
   ])
+}
+
+/** The parent of a snapshot commit, or null. */
+export function snapshotParent(
+  main: string,
+  snapshot: string,
+): Promise<string | null> {
+  return read(main, ["rev-parse", "--verify", "--quiet", `${snapshot}^`])
+}
+
+/**
+ * The ref of the snapshot of a thread that a crash left between the
+ * removal and the write of the row: its parent is the tip of the branch.
+ * Null for no ref, and for a ref that an earlier unarchive kept.
+ */
+export async function crashSnapshot(
+  main: string,
+  branch: string,
+  thread: string,
+): Promise<string | null> {
+  const snapshot = await readSnapshot(main, thread)
+  if (snapshot === null) return null
+  const parent = await snapshotParent(main, snapshot)
+  const tip = await read(main, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${branch}^{commit}`,
+  ])
+  return parent !== null && parent === tip ? snapshot : null
+}
+
+/** True when the HEAD of `folder` holds the parent of the snapshot. */
+export async function onBranch(
+  folder: string,
+  snapshot: string,
+): Promise<boolean> {
+  const done = await run(folder, [
+    "merge-base",
+    "--is-ancestor",
+    `${snapshot}^`,
+    "HEAD",
+  ])
+  return done.code === 0
+}
+
+/**
+ * Puts the whole tree of a snapshot back over the worktree `folder`, whose
+ * HEAD is still the parent of the snapshot: for a removal that failed half
+ * way. Null when done, else the last line of git.
+ */
+export async function putBack(
+  folder: string,
+  snapshot: string,
+): Promise<string | null> {
+  if (!existsSync(join(folder, ".git"))) return "The folder has no .git file."
+  const done = await run(
+    folder,
+    ["restore", "--source", snapshot, "--worktree", "--", ":/"],
+    { limitMs: TREE_LIMIT_MS },
+  )
+  return done.code === 0 ? null : lastLine(done)
 }
 
 /** Deletes the ref of the snapshot of a thread. Null when done. */
