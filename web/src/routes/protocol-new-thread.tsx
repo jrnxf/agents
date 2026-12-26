@@ -1046,7 +1046,10 @@ function SetupDialog({
       }}
     >
       {/* Three buttons need more room than the default width. */}
-      <AlertDialogContent data-slot="new-thread-setup" className="sm:max-w-md">
+      <AlertDialogContent
+        data-slot="new-thread-setup"
+        className="data-[size=default]:sm:max-w-md"
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>Run this setup script?</AlertDialogTitle>
           <AlertDialogDescription>
