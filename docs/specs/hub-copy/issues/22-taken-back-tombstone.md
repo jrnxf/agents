@@ -11,10 +11,12 @@ When a command leaves the mailbox, the `session` frame only drops its row. The d
 - The command was last listed as waiting, and the frame that drops it shows the line of the Mac closed (`owner.open: false`). The hub sends nothing on a closed line, so a take back removed it.
 - The frame names no copy entry that the log of the device lacks (`copy` mark). On a resume the hub sends the state before the entries, so the `user.message` can still be on its way.
 
-The guess fails in two cases:
+The guess fails in four cases:
 
 1. **A take back seen with the line open.** The line is open but held for backpressure (`isOpen` is true while the line is held, `platform/hub/line.ts`), or the device resumes after the Mac woke. The device shows "Sent to the Mac" for good, with no Retry or Remove, until a reload.
 2. **A receipt before the copy.** The Mac takes the command, and its receipt deletes the row before the copy of the `user.message` reaches the hub. If the line closes right after, the device shows "Taken back on another device" with Retry. A Retry press sends the message twice. Not measured.
+3. **A refused take back, in a tab that stays on the thread.** The hub marks the command sent, and Take back gets `mailbox_sent`. The `sent` frame folds away, the line drops, and another device takes the command back. The tab listed it as waiting the whole time, so it never counts it as waiting again (`before.get(id)` wins over the stored `handed` mark, `chat/client/delivery.ts`). It shows "Sent to the Mac" for good, with no Retry or Remove. Measured in the re-review of PR 945: "Sent to the Mac" 345..1034ms, 0 frames "taken back". A reload or a new tab shows it right.
+4. **A tab that comes back after both the drop and the take back.** The tab left the thread, the line dropped, and another device took the command back. When the tab comes back, the message is gone from the page: no "Taken back", no text, no Retry. The stored command stays (`handed`). Measured in the re-review of PR 945: 0 frames "taken back", 0 frames "Sent".
 
 ## What to do
 
@@ -26,6 +28,8 @@ The guess fails in two cases:
 
 - A take back with the line open (held for backpressure) shows "Taken back on another device" on the device that sent the message, with Retry and Remove.
 - A message that the Mac took never shows "Taken back on another device", in any frame order, with the line open or closed.
+- A refused take back (`mailbox_sent`) that another device then takes back shows "Taken back on another device", in a tab that stays on the thread the whole time.
+- A tab that comes back to the thread after the drop and the take back shows the message as taken back, with Retry and Remove.
 - `bun preflight` passes.
 
 ## Tests
