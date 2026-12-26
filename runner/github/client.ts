@@ -132,6 +132,8 @@ export type PullRequestRead = {
   green?: boolean
   /** GitHub's auto-merge is on for it. */
   autoMerge: boolean
+  /** The review threads that are not resolved, of the newest 100. */
+  openThreads?: number
 }
 
 /** An open pull request whose head is a branch. */
@@ -157,6 +159,87 @@ export type PullRequestRef = { number: number; url: string }
  * out, so the caller keeps what it knew and checks again soon.
  */
 export type GithubSignInCheck = GithubSignIn | "timeout"
+
+/** The author of a comment, as GitHub gives it. */
+export type CommentAuthor = {
+  /** The login, or `ghost` for a deleted account. */
+  login: string
+  kind: "user" | "bot"
+  /** The association with the repository is owner, member or collaborator. */
+  trusted: boolean
+  /** The sign-in of this Mac wrote it. */
+  you: boolean
+}
+
+/** One comment, with its body as GitHub keeps it: the Markdown source. */
+export type RawComment = {
+  author: CommentAuthor
+  at: string
+  body: string
+}
+
+/** One review thread of a pull request. */
+export type RawReviewThread = {
+  id: string
+  /** The cursor of its place in the list: the next page starts after it. */
+  cursor: string
+  path: string
+  line: number | null
+  startLine: number | null
+  side: "new" | "old"
+  resolved: boolean
+  outdated: boolean
+  canResolve: boolean
+  /** The diff hunk of the first comment. */
+  hunk: string
+  /** The first comment, then the last ones, with no comment two times. */
+  comments: RawComment[]
+  /** The comments between the first and the last ones that GitHub gave. */
+  leftOut: number
+}
+
+/** A review, with a verdict and a text. */
+export type RawReview = RawComment & {
+  state:
+    | "approved"
+    | "changes_requested"
+    | "commented"
+    | "dismissed"
+    | "pending"
+}
+
+/** One read of the comments of a pull request (pr review tools spec 5.2). */
+export type PullRequestComments = {
+  head: string | null
+  threads: RawReviewThread[]
+  /** More review threads follow after the last one. */
+  more: boolean
+  reviews: RawReview[]
+  conversation: RawComment[]
+}
+
+/** A review thread by its id, as the check of an id reads it. */
+export type ThreadOwner = {
+  id: string
+  repository: Repository
+  number: number
+  path: string
+  line: number | null
+  resolved: boolean
+  canResolve: boolean
+}
+
+/** One check run of the head commit, with its job and its workflow run. */
+export type CheckRunRef = {
+  name: string
+  state: PullRequestCheck["state"]
+  /** False for a commit status, which no GitHub Actions job has. */
+  actions: boolean
+  /** The id of the job of GitHub Actions: the id of the check run. */
+  job: number | null
+  /** The id of its workflow run. */
+  run: number | null
+}
 
 export type GithubClient = {
   /**
@@ -241,6 +324,58 @@ export type GithubClient = {
     number: number,
     check: string,
   ): Promise<{ text: string; cut: boolean }>
+  /**
+   * The review threads, the reviews and the conversation of a pull request,
+   * in one query. `after` is the cursor of a thread: the threads start after
+   * it. It throws a `GithubError`.
+   */
+  comments(
+    repository: Repository,
+    number: number,
+    options: { after?: string },
+    signal?: AbortSignal,
+  ): Promise<PullRequestComments>
+  /**
+   * The pull request of each review thread id, in the order of the ids, or
+   * null for an id that is no review thread that the sign-in can see.
+   */
+  threadsOf(
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<(ThreadOwner | null)[]>
+  /** Adds a reply to a review thread. Gives the link of the reply. */
+  replyThread(
+    thread: string,
+    body: string,
+    signal?: AbortSignal,
+  ): Promise<string>
+  /** Resolves a review thread, or opens it again. */
+  resolveThread(
+    thread: string,
+    resolved: boolean,
+    signal?: AbortSignal,
+  ): Promise<void>
+  /** Adds a comment to the conversation. Gives the link of the comment. */
+  comment(
+    repository: Repository,
+    number: number,
+    body: string,
+    signal?: AbortSignal,
+  ): Promise<string>
+  /** The check runs of the head commit of a pull request. */
+  checkRuns(repository: Repository, number: number): Promise<CheckRunRef[]>
+  /** The attempt and the status of a workflow run. */
+  runOf(
+    repository: Repository,
+    run: number,
+  ): Promise<{ attempt: number; status: string }>
+  /** The runner labels of a job of GitHub Actions. */
+  jobLabels(repository: Repository, job: number): Promise<string[]>
+  /** Runs the failed jobs of a workflow run again, or one job. */
+  rerun(
+    repository: Repository,
+    target: { run: number } | { job: number },
+  ): Promise<void>
 }
 
 export type GithubClientOptions = {
@@ -265,6 +400,7 @@ export const READ_QUERY = `query($owner: String!, $name: String!, $number: Int!)
     pullRequest(number: $number) {
       title url state isDraft mergeStateStatus reviewDecision headRefOid
       autoMergeRequest { enabledAt }
+      reviewThreads(last: 100) { nodes { isResolved } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion startedAt completedAt }
@@ -306,6 +442,79 @@ export const CHECKS_QUERY = `query($owner: String!, $name: String!, $number: Int
     }
   }
 }`
+
+/** The review threads of one page of `COMMENTS_QUERY`. */
+export const THREAD_PAGE = 50
+
+/** The last comments of a thread that `COMMENTS_QUERY` gives, after the first. */
+export const THREAD_LAST = 9
+
+/** The reviews that `COMMENTS_QUERY` reads, the newest ones. */
+const REVIEWS_READ = 50
+
+/** The conversation comments that `COMMENTS_QUERY` gives, the newest ones. */
+export const CONVERSATION_COMMENTS = 30
+
+// The comments of a pull request (pr review tools spec 5.2): one page of
+// review threads with the first comment and the last ones of each, the
+// newest reviews and the newest conversation comments. The cursor of the
+// agent is the variable `after`, never a part of the query text.
+export const COMMENTS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  rateLimit { cost remaining }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid
+      reviewThreads(first: ${THREAD_PAGE}, after: $after) {
+        pageInfo { hasNextPage }
+        edges { cursor node {
+          id isResolved isOutdated path line startLine diffSide viewerCanResolve
+          first: comments(first: 1) { totalCount nodes { ...said diffHunk } }
+          last: comments(last: ${THREAD_LAST}) { nodes { ...said } }
+        } }
+      }
+      reviews(last: ${REVIEWS_READ}) { nodes { ...said state submittedAt } }
+      comments(last: ${CONVERSATION_COMMENTS}) { nodes { ...said } }
+    }
+  }
+}
+fragment said on Comment {
+  author { login __typename } authorAssociation createdAt body viewerDidAuthor
+}`
+
+// The pull request of each review thread id: the check of an id of the
+// agent before a write (pr review tools spec, rule 3).
+export const THREADS_QUERY = `query($ids: [ID!]!) {
+  rateLimit { cost remaining }
+  nodes(ids: $ids) {
+    __typename
+    ... on PullRequestReviewThread {
+      id isResolved path line viewerCanResolve
+      pullRequest { number repository { nameWithOwner } }
+    }
+  }
+}`
+
+export const REPLY_MUTATION = `mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) {
+    comment { url }
+  }
+}`
+
+export const RESOLVE_MUTATION = `mutation($thread: ID!) {
+  resolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
+}`
+
+export const UNRESOLVE_MUTATION = `mutation($thread: ID!) {
+  unresolveReviewThread(input: { threadId: $thread }) { thread { isResolved } }
+}`
+
+// A global id of GitHub, as `PRRT_kwDO...`: letters, digits, `_`, `-` and `=`.
+const NODE_ID = /^[A-Za-z0-9_=-]{1,100}$/
+
+/** Whether a text can be a global id of GitHub. */
+export function isNodeId(text: string): boolean {
+  return NODE_ID.test(text)
+}
 
 /** The time limit of a push, a `gh pr create` or a log read, in ms. */
 export const GH_LONG_LIMIT_MS = 120_000
@@ -466,7 +675,137 @@ export function readOf(answer: unknown): PullRequestRead | null {
     green: asNode(commit?.statusCheckRollup)?.state === "SUCCESS",
     checks: nodesOf(contexts).flatMap((node) => checkOf(node) ?? []),
     autoMerge: asNode(pr.autoMergeRequest) !== null,
+    openThreads: nodesOf(pr.reviewThreads).filter(
+      (node) => node.isResolved === false,
+    ).length,
   }
+}
+
+const TRUSTED = new Set(["OWNER", "MEMBER", "COLLABORATOR"])
+
+function authorOf(node: Node): CommentAuthor {
+  const author = asNode(node.author)
+  return {
+    login:
+      typeof author?.login === "string" && author.login !== ""
+        ? author.login
+        : "ghost",
+    kind: author?.__typename === "Bot" ? "bot" : "user",
+    trusted:
+      typeof node.authorAssociation === "string" &&
+      TRUSTED.has(node.authorAssociation),
+    you: node.viewerDidAuthor === true,
+  }
+}
+
+function commentOf(node: Node): RawComment {
+  return {
+    author: authorOf(node),
+    at:
+      typeof node.submittedAt === "string"
+        ? node.submittedAt
+        : typeof node.createdAt === "string"
+          ? node.createdAt
+          : "",
+    body: typeof node.body === "string" ? node.body : "",
+  }
+}
+
+const REVIEW_STATE: Record<string, RawReview["state"]> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes_requested",
+  COMMENTED: "commented",
+  DISMISSED: "dismissed",
+  PENDING: "pending",
+}
+
+/** A whole number of an answer, as a line or an id, or null. */
+const lineOf = (value: unknown): number | null =>
+  typeof value === "number" && Number.isSafeInteger(value) ? value : null
+
+function threadOf(edge: Node): RawReviewThread | null {
+  const node = asNode(edge.node)
+  if (
+    node === null ||
+    typeof node.id !== "string" ||
+    typeof edge.cursor !== "string"
+  ) {
+    return null
+  }
+  const first = asNode(node.first)
+  const total = typeof first?.totalCount === "number" ? first.totalCount : 0
+  const head = nodesOf(first)[0]
+  const last = nodesOf(node.last)
+  // With up to `THREAD_LAST` comments, the last ones hold the first one.
+  const said =
+    head === undefined || total <= THREAD_LAST ? last : [head, ...last]
+  return {
+    id: node.id,
+    cursor: edge.cursor,
+    path: typeof node.path === "string" ? node.path : "",
+    line: lineOf(node.line),
+    startLine: lineOf(node.startLine),
+    side: node.diffSide === "LEFT" ? "old" : "new",
+    resolved: node.isResolved === true,
+    outdated: node.isOutdated === true,
+    canResolve: node.viewerCanResolve === true,
+    hunk: typeof head?.diffHunk === "string" ? head.diffHunk : "",
+    comments: said.map(commentOf),
+    leftOut: Math.max(0, total - said.length),
+  }
+}
+
+/** The comments of the answer of `COMMENTS_QUERY`, or null with none. */
+export function commentsOf(answer: unknown): PullRequestComments | null {
+  const pr = asNode(
+    asNode(asNode(asNode(answer)?.data)?.repository)?.pullRequest,
+  )
+  if (pr === null) return null
+  const threads = asNode(pr.reviewThreads)
+  const edges = Array.isArray(threads?.edges) ? threads.edges : []
+  return {
+    head: typeof pr.headRefOid === "string" ? pr.headRefOid : null,
+    threads: edges.flatMap((edge) => {
+      const one = asNode(edge)
+      return one === null ? [] : (threadOf(one) ?? [])
+    }),
+    more: asNode(threads?.pageInfo)?.hasNextPage === true,
+    reviews: nodesOf(pr.reviews).map((node) => ({
+      ...commentOf(node),
+      state: REVIEW_STATE[String(node.state)] ?? "commented",
+    })),
+    conversation: nodesOf(pr.comments).map(commentOf),
+  }
+}
+
+/** The owner of each review thread of the answer of `THREADS_QUERY`. */
+export function threadOwnersOf(
+  answer: unknown,
+  ids: readonly string[],
+): (ThreadOwner | null)[] {
+  const nodes = asNode(asNode(answer)?.data)?.nodes
+  const list = Array.isArray(nodes) ? nodes : []
+  return ids.map((id, at) => {
+    const node = asNode(list[at])
+    if (node?.__typename !== "PullRequestReviewThread" || node.id !== id) {
+      return null
+    }
+    const pr = asNode(node.pullRequest)
+    const repository = parseRepository(
+      String(asNode(pr?.repository)?.nameWithOwner ?? ""),
+    )
+    const number = pr?.number
+    if (repository === null || typeof number !== "number") return null
+    return {
+      id,
+      repository,
+      number,
+      path: typeof node.path === "string" ? node.path : "",
+      line: lineOf(node.line),
+      resolved: node.isResolved === true,
+      canResolve: node.viewerCanResolve === true,
+    }
+  })
 }
 
 /** The pull request of the answer of `FIND_QUERY`, or null. */
@@ -585,6 +924,56 @@ export function makeGithubClient(
     } catch {
       throw new GithubError("failed")
     }
+  }
+
+  /**
+   * One `gh api graphql` call whose query and variables go through stdin as
+   * JSON, so a text of the agent is never an argument. `partial`: an answer
+   * with `errors` still gives its `data`, as for an id that names nothing.
+   */
+  async function graphqlInput(
+    query: string,
+    variables: Record<string, unknown>,
+    more: { signal?: AbortSignal; partial?: boolean } = {},
+  ): Promise<unknown> {
+    const done = await run(
+      ["api", "--hostname", HOST, "--input", "-", "--", "graphql"],
+      "pipe",
+      {
+        input: JSON.stringify({ query, variables }),
+        ...(more.signal === undefined ? {} : { signal: more.signal }),
+      },
+    )
+    let answer: unknown = null
+    try {
+      answer = JSON.parse(done.out) as unknown
+    } catch {
+      answer = null
+    }
+    if (done.code === 0 && answer !== null) return answer
+    if (more.partial === true && asNode(asNode(answer)?.data) !== null) {
+      return answer
+    }
+    throw new GithubError(failureOf(done))
+  }
+
+  /** The check runs of the head of a pull request, as `CHECKS_QUERY` gives. */
+  async function checkNodes(
+    repository: Repository,
+    number: number,
+  ): Promise<Node[]> {
+    checkNumber(number)
+    const answer = await graphql(
+      CHECKS_QUERY,
+      { owner: repository.owner, name: repository.name },
+      { number },
+    )
+    const pr = asNode(
+      asNode(asNode(asNode(answer)?.data)?.repository)?.pullRequest,
+    )
+    if (pr === null) throw new GithubError("not_found")
+    const commit = asNode(nodesOf(pr.commits)[0]?.commit)
+    return nodesOf(asNode(commit?.statusCheckRollup)?.contexts)
   }
 
   /** Runs a `gh` command that writes, and throws on a failure. */
@@ -787,18 +1176,7 @@ export function makeGithubClient(
     },
 
     async failedLog(repository, number, check) {
-      checkNumber(number)
-      const answer = await graphql(
-        CHECKS_QUERY,
-        { owner: repository.owner, name: repository.name },
-        { number },
-      )
-      const pr = asNode(
-        asNode(asNode(asNode(answer)?.data)?.repository)?.pullRequest,
-      )
-      if (pr === null) throw new GithubError("not_found")
-      const commit = asNode(nodesOf(pr.commits)[0]?.commit)
-      const nodes = nodesOf(asNode(commit?.statusCheckRollup)?.contexts)
+      const nodes = await checkNodes(repository, number)
       const named = nodes.filter(
         (node) => node.name === check || node.context === check,
       )
@@ -859,6 +1237,191 @@ export function makeGithubClient(
         throw new GithubError(failureOf(done))
       }
       return { text: done.out, cut: done.cut }
+    },
+
+    async comments(repository, number, options, signal) {
+      checkNumber(number)
+      const answer = await graphql(
+        COMMENTS_QUERY,
+        {
+          owner: repository.owner,
+          name: repository.name,
+          ...(options.after === undefined ? {} : { after: options.after }),
+        },
+        { number },
+        signal,
+      )
+      const comments = commentsOf(answer)
+      if (comments === null) throw new GithubError("not_found")
+      return comments
+    },
+
+    async threadsOf(ids, signal) {
+      // An id that is no global id of GitHub names nothing: only the others
+      // go to GitHub.
+      const valid = ids.filter(isNodeId)
+      if (valid.length === 0) return ids.map(() => null)
+      const answer = await graphqlInput(
+        THREADS_QUERY,
+        { ids: valid },
+        { partial: true, ...(signal === undefined ? {} : { signal }) },
+      )
+      const owners = threadOwnersOf(answer, valid)
+      const byId = new Map(valid.map((id, at) => [id, owners[at] ?? null]))
+      return ids.map((id) => byId.get(id) ?? null)
+    },
+
+    async replyThread(thread, body, signal) {
+      if (!isNodeId(thread)) throw new GithubError("not_found")
+      const answer = await graphqlInput(
+        REPLY_MUTATION,
+        { thread, body },
+        signal === undefined ? {} : { signal },
+      )
+      const url = asNode(
+        asNode(asNode(asNode(answer)?.data)?.addPullRequestReviewThreadReply)
+          ?.comment,
+      )?.url
+      if (typeof url !== "string") {
+        throw new GithubError("failed", "GitHub gave no reply.")
+      }
+      return url
+    },
+
+    async resolveThread(thread, resolved, signal) {
+      if (!isNodeId(thread)) throw new GithubError("not_found")
+      await graphqlInput(
+        resolved ? RESOLVE_MUTATION : UNRESOLVE_MUTATION,
+        { thread },
+        signal === undefined ? {} : { signal },
+      )
+    },
+
+    async comment(repository, number, body, signal) {
+      checkNumber(number)
+      const done = await write(
+        [
+          "pr",
+          "comment",
+          String(number),
+          repoFlag(repository),
+          "--body-file=-",
+        ],
+        {
+          input: body,
+          long: true,
+          ...(signal === undefined ? {} : { signal }),
+        },
+      )
+      // `gh pr comment` prints the link of the new comment.
+      const url = done.out
+        .split("\n")
+        .map((line) => line.trim())
+        .findLast((line) => line.startsWith("https://github.com/"))
+      return url ?? ""
+    },
+
+    async checkRuns(repository, number) {
+      const nodes = await checkNodes(repository, number)
+      return nodes.flatMap((node): CheckRunRef[] => {
+        if (node.__typename === "CheckRun" && typeof node.name === "string") {
+          const done = node.status === "COMPLETED"
+          const job = node.databaseId
+          const run = asNode(asNode(node.checkSuite)?.workflowRun)?.databaseId
+          return [
+            {
+              name: node.name,
+              state: done
+                ? checkState(node.conclusion)
+                : checkState(node.status),
+              actions: lineOf(run) !== null,
+              job: lineOf(job),
+              run: lineOf(run),
+            },
+          ]
+        }
+        if (
+          node.__typename === "StatusContext" &&
+          typeof node.context === "string"
+        ) {
+          return [
+            {
+              name: node.context,
+              state: checkState(node.state),
+              actions: false,
+              job: null,
+              run: null,
+            },
+          ]
+        }
+        return []
+      })
+    },
+
+    async runOf(repository, runId) {
+      checkNumber(runId)
+      const done = await run(
+        [
+          "run",
+          "view",
+          String(runId),
+          repoFlag(repository),
+          "--json=attempt,status",
+        ],
+        "pipe",
+      )
+      if (done.code !== 0) throw new GithubError(failureOf(done))
+      let answer: Node | null = null
+      try {
+        answer = asNode(JSON.parse(done.out) as unknown)
+      } catch {
+        answer = null
+      }
+      const attempt = answer?.attempt
+      const status = answer?.status
+      if (typeof attempt !== "number" || typeof status !== "string") {
+        throw new GithubError("failed", "GitHub gave no state of that run.")
+      }
+      return { attempt, status }
+    },
+
+    async jobLabels(repository, job) {
+      checkNumber(job)
+      const done = await run(
+        [
+          "api",
+          "--hostname",
+          HOST,
+          "--",
+          `repos/${formatRepository(repository)}/actions/jobs/${job}`,
+        ],
+        "pipe",
+      )
+      if (done.code !== 0) throw new GithubError(failureOf(done))
+      let labels: unknown = null
+      try {
+        labels = asNode(JSON.parse(done.out) as unknown)?.labels
+      } catch {
+        labels = null
+      }
+      return Array.isArray(labels)
+        ? labels.filter((label): label is string => typeof label === "string")
+        : []
+    },
+
+    async rerun(repository, target) {
+      const args =
+        "job" in target
+          ? ["run", "rerun", repoFlag(repository), `--job=${target.job}`]
+          : [
+              "run",
+              "rerun",
+              String(target.run),
+              repoFlag(repository),
+              "--failed",
+            ]
+      checkNumber("job" in target ? target.job : target.run)
+      await write(args)
     },
   }
 }
