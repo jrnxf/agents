@@ -36,7 +36,7 @@ The sign-in issue 08 adds "Pair a machine" and "Remove from the hub" to the same
 
 ## Known gaps
 
-- Items 1 and 2 came before this issue: issue 09 built `GET /v1/runners`, and the hub copy store already kept the last `machine` frame in `hub_runners.machine`. This issue adds `waitingThreads` (at most 5, with `waitingThreadsMore` for the rest, which the card shows as "and 3 more") to each runner and the highest version of the hub (`version`) to the list. Migration 0089 adds `hub_runners.line_change`.
+- Items 1 and 2 came before this issue: issue 09 built `GET /v1/runners`, and the hub copy store already kept the last `machine` frame in `hub_runners.machine`. This issue adds `waitingThreads` (at most 5, with `waitingThreadsMore` for the rest, which the card shows as "and 3 more") to each runner and the highest version of the hub (`version`) to the list. Migration 0090 adds `hub_runners.line_change`.
 - A link to a waiting thread with no copy (a `thread.create` that waits), or with no title, says "New thread": the hub reads the title from the copy only. A thread that the Mac deleted says "Deleted thread".
 - A closed line shows a dash in each number, with "Last heard 2m ago" in the card head: the numbers are live, and the hub does not show old ones.
 - "Update this Mac" is text with no button. The hub cannot update a Mac.
