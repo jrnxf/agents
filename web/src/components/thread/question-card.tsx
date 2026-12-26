@@ -288,7 +288,10 @@ export function QuestionCardView({
       viewport.style.setProperty("--actions-height", `${row.offsetHeight}px`)
     })
     observer.observe(row)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      viewport.style.removeProperty("--actions-height")
+    }
   }, [])
 
   const setDraft = (index: number, next: QuestionDraft) =>
