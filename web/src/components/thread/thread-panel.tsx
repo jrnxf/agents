@@ -74,6 +74,7 @@ import { ChildMark, childStateWords } from "./child-mark"
 import { CommitDialog, PullRequestDialog, type SentState } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
+import { ownerOfState } from "@/api/hub-owner"
 import { Counts } from "@/components/review/parts"
 import { ChoiceControl } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
@@ -2002,10 +2003,11 @@ export function ThreadPanel({
       ? optionModel.value
       : (start?.model ?? summary?.model ?? null)
   const runner = start?.runner ?? summary?.runner
+  // A copy of the hub names its Mac, as the place pill does.
   const place =
     runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
-      : "Mac"
+      : (summary?.owner?.name ?? ownerOfState(log.state)?.name ?? "Mac")
   // "Open PR" names the pull request of the open card, the one in view.
   const reviewPr = panel.open ?? panel.items[0] ?? panel.merged.at(-1) ?? null
   const reviewUrl =
