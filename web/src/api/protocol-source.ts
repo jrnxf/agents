@@ -7,7 +7,7 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
 import { shell } from "../lib/shell"
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
-import { fakeSource, toBridge } from "./thread-sources"
+import { appThreadList, fakeSource, toBridge } from "./thread-sources"
 
 let loading: Promise<ProtocolClient | null> | null = null
 
@@ -101,6 +101,17 @@ export async function isProtocolThread(
   queries: QueryClient,
   threadId: string,
 ): Promise<boolean> {
+  // The thread list of the window follows the runner, so it holds each
+  // thread of the source that it has read. A thread that it holds needs no
+  // read: with 10,000 threads, the whole list is 6 MB, and its read and
+  // parse held each thread open for about 1s at 4x CPU slowdown.
+  const listed = appThreadList()
+    .snapshot()
+    .all.some(
+      (thread) =>
+        thread.sourceKind === "runner" && thread.summary.id === threadId,
+    )
+  if (listed) return true
   try {
     // A fresh list, so a thread that started since the last list counts.
     // In the browser, a source that fails does not hold the thread: the run
