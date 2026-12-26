@@ -443,9 +443,9 @@ export function ProtocolNewThreadPage({
       ),
     [rows, summaries],
   )
-  // ⌥⌘N opens the page with "No folder" picked, and ⌘N with the folder
+  // ⌥⌘N opens the page with "No project" picked, and ⌘N with the folder
   // used last. The key of the entry tells a second press from the first.
-  // The phone page has no "No folder" yet (no-folder threads spec, open
+  // The phone page has no "No project" yet (no-folder threads spec, open
   // question 2).
   const phone = useIsPhone()
   const opened = {

@@ -302,7 +302,7 @@ function ShellBody() {
           })
           return
         case "new-thread-no-folder":
-          // The phone page has no "No folder" yet (no-folder threads spec,
+          // The phone page has no "No project" yet (no-folder threads spec,
           // open question 2): it opens as New thread.
           void navigate({
             to: newThreadTo(isPhoneNow()),

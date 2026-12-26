@@ -1,6 +1,6 @@
 import { NO_FOLDER } from "@jrnxf/tiller/chat/client"
 // The two chips under the field of the new thread page (thread screens spec
-// 5.13): the repository, a menu with "No folder" first (no-folder threads
+// 5.13): the repository, a menu with "No project" first (no-folder threads
 // spec 4.1), the folders with a search, and "Choose a folder" last, and the
 // place, where the thread runs.
 import {
@@ -41,7 +41,7 @@ function Chevron() {
   return <ChevronDownIcon aria-hidden className="size-3 opacity-60" />
 }
 
-/** An item of the menu: "No folder", a folder, or "Choose a folder". */
+/** An item of the menu: "No project", a folder, or "Choose a folder". */
 type MenuItem = RepositoryItem & { choose?: true }
 
 /** A group of the menu. */
@@ -50,7 +50,7 @@ type MenuGroup = { value: "none" | "folders" | "choose"; items: MenuItem[] }
 const NONE_GROUP: MenuGroup = { value: "none", items: [NO_FOLDER] }
 
 const GROUP_LABELS: Record<MenuGroup["value"], string> = {
-  none: "No folder",
+  none: "No project",
   folders: "Folders",
   choose: "Other folder",
 }
@@ -65,7 +65,7 @@ const CHOOSE: MenuItem = { folder: "", label: "Choose a folder", choose: true }
 const CHOOSE_GROUP: MenuGroup = { value: "choose", items: [CHOOSE] }
 
 /**
- * The search matches the label and the folder. "No folder" and "Choose a
+ * The search matches the label and the folder. "No project" and "Choose a
  * folder" stay.
  */
 function matches(item: MenuItem, query: string): boolean {
@@ -140,7 +140,7 @@ export function RepositoryChip({
   /** Opens the folder dialog. Null: the window has no dialog. */
   onChoose: (() => void) | null
 }) {
-  // "No folder", the folders, then "Choose a folder", each in a group of
+  // "No project", the folders, then "Choose a folder", each in a group of
   // its own: a listbox holds options and groups only, so no separator.
   const groups = React.useMemo<MenuGroup[]>(
     () => [
@@ -215,7 +215,7 @@ export function RepositoryChip({
                         <NoFolderMark />
                       </span>
                       <span className="flex min-w-0 flex-col">
-                        <span>No folder</span>
+                        <span>No project</span>
                         <span className="text-xs text-muted-foreground">
                           An empty sandboxed folder
                         </span>
