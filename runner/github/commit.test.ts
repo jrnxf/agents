@@ -4,6 +4,8 @@
 
 import {
   COMMIT_MESSAGE_MAX,
+  commandErrorMessage,
+  commandSchema,
   gitCommitSchema,
   type Command,
 } from "@jrnxf/tiller/chat/protocol"
@@ -484,6 +486,19 @@ describe("the owner commit", () => {
     expect(git(folder, "log", "-1", "--format=%s")).toBe(long.message)
     const over = { ...long, message: `${long.message}x` }
     expect(gitCommitSchema.safeParse(over).success).toBe(false)
+  })
+
+  // The bug: a message with a NUL passed the schema, and the commit then
+  // failed with "git commit-tree failed.", which names no cause.
+  test("a commit message with a NUL passes the schema", () => {
+    const folder = repository()
+    const body = { ...command(folder, ["b.txt"]), message: "sub\0ject" }
+    const parsed = commandSchema.safeParse(body)
+
+    expect(parsed.success).toBe(false)
+    expect(parsed.error && commandErrorMessage(body, parsed.error)).toBe(
+      "The message holds a NUL character, and git cannot store it.",
+    )
   })
 
   test("a subject longer than one argument commits, with a cut subject in the reflog", async () => {

@@ -231,7 +231,12 @@ export const gitCommitSchema = z.looseObject({
   message: z
     .string()
     .max(COMMIT_MESSAGE_MAX)
-    .regex(/\S/, "The message is empty."),
+    .regex(/\S/, "The message is empty.")
+    // Git cannot store a NUL in a commit message: `commit-tree` fails.
+    .refine(
+      (message) => !message.includes("\0"),
+      "The message holds a NUL character, and git cannot store it.",
+    ),
   /** The full id of `HEAD` that the owner saw. */
   head: commitShaSchema,
 })
@@ -287,15 +292,22 @@ export const commandSchema = z.discriminatedUnion("type", [
   prCreateSchema,
 ])
 
-/** An invalid answer reaches the owner in the question card. */
+/**
+ * The sentence of a refused command. An invalid answer reaches the owner in
+ * the question card, and an invalid commit message in the commit box.
+ */
 export function commandErrorMessage(body: unknown, error: z.ZodError): string {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("type" in body) ||
-    body.type !== "question.answer"
-  )
+  if (typeof body !== "object" || body === null || !("type" in body)) {
     return error.message
+  }
+  if (body.type === "git.commit") {
+    // A message the schema refuses gets its own sentence, not the JSON.
+    const message = error.issues.find(
+      (issue) => issue.path.length === 1 && issue.path[0] === "message",
+    )
+    return message?.message ?? error.message
+  }
+  if (body.type !== "question.answer") return error.message
   const length = error.issues.find(
     (issue) => issue.code === "custom" && issue.path.at(-1) === "text",
   )
