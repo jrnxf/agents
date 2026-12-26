@@ -57,6 +57,12 @@ import type {
   QuestionAnswer,
 } from "../../queue/types"
 
+// A folder that does not exist, for the drivers whose folders the test
+// never makes. The driver opens its folders, and on a Mac `/home` is an
+// autofs mount: when the automounter sticks, an open of /home blocks the
+// whole test file.
+const FAKE_HOME = join(tmpdir(), "tiller-driver-test-no-such-home")
+
 // The session of the recordings, and a saved one that differs from it.
 const fixtureSession = "00000000-0000-4000-8000-000000000001"
 const savedSession = "00000000-0000-4000-8000-000000000009"
@@ -175,9 +181,9 @@ function startsProcess(sink: DriverSink, records: string | undefined) {
   const fake = fakeQuery([playOf("process-held")])
   const driver = makeClaudeDriver({
     sink,
-    cwd: "/home/user/project",
+    cwd: join(FAKE_HOME, "project"),
     projectSettings: () => true,
-    dataFolder: "/home/user/data",
+    dataFolder: join(FAKE_HOME, "data"),
     options: () => ({}),
     now: () => 0,
     exitGraceMs: 20,
@@ -206,9 +212,9 @@ function make(
   const fake = fakeQuery(plays)
   const driver = makeClaudeDriver({
     sink,
-    cwd: "/home/user/project",
+    cwd: join(FAKE_HOME, "project"),
     projectSettings: () => true,
-    dataFolder: "/home/user/data",
+    dataFolder: join(FAKE_HOME, "data"),
     options: () => options,
     query: fake.query,
     now: () => 0,
@@ -789,8 +795,8 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
-      dataFolder: "/home/user/data",
+      cwd: join(FAKE_HOME, "project"),
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -862,8 +868,8 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
-      dataFolder: "/home/user/data",
+      cwd: join(FAKE_HOME, "project"),
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -893,8 +899,8 @@ describe("the Claude driver", () => {
     const fake = fakeQuery([{ messages: liveQuery }])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
-      dataFolder: "/home/user/data",
+      cwd: join(FAKE_HOME, "project"),
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1068,9 +1074,9 @@ describe("the Claude driver", () => {
       const record = recordingSink()
       const driver = makeClaudeDriver({
         sink: record.sink,
-        cwd: "/home/user/project",
+        cwd: join(FAKE_HOME, "project"),
         projectSettings: () => true,
-        dataFolder: "/home/user/data",
+        dataFolder: join(FAKE_HOME, "data"),
         options: () => ({}),
         query() {
           throw new Error(cause)
@@ -1325,9 +1331,9 @@ describe("the Claude driver", () => {
       const fake = fakeQuery([{ messages: load("text") }])
       const driver = makeClaudeDriver({
         sink: record.sink,
-        cwd: "/home/user/project",
+        cwd: join(FAKE_HOME, "project"),
         projectSettings: () => true,
-        dataFolder: "/home/user/data",
+        dataFolder: join(FAKE_HOME, "data"),
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1357,8 +1363,8 @@ describe("the Claude driver", () => {
       ])
       const driver = makeClaudeDriver({
         sink: record.sink,
-        cwd: "/home/user/project",
-        dataFolder: "/home/user/data",
+        cwd: join(FAKE_HOME, "project"),
+        dataFolder: join(FAKE_HOME, "data"),
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1406,9 +1412,9 @@ describe("the Claude driver", () => {
       ])
       const driver = makeClaudeDriver({
         sink: record.sink,
-        cwd: "/home/user/project",
+        cwd: join(FAKE_HOME, "project"),
         projectSettings: () => true,
-        dataFolder: "/home/user/data",
+        dataFolder: join(FAKE_HOME, "data"),
         options: () => options,
         query: fake.query,
         now: () => 0,
@@ -1441,9 +1447,9 @@ describe("the Claude driver", () => {
       const fake = fakeQuery([{ messages: taskTurn, holdAt: taskTurnCall }])
       const driver = makeClaudeDriver({
         sink: record.sink,
-        cwd: "/home/user/project",
+        cwd: join(FAKE_HOME, "project"),
         projectSettings: () => true,
-        dataFolder: "/home/user/data",
+        dataFolder: join(FAKE_HOME, "data"),
         options: () => ({}),
         query: fake.query,
         now: () => 0,
@@ -1476,9 +1482,9 @@ describe("the Claude driver", () => {
     const fake = fakeQuery([{ messages: taskTurn, holdAt: taskTurnCall }])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => trusted,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -1526,9 +1532,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => trusted,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1565,9 +1571,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1615,9 +1621,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1655,9 +1661,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1700,9 +1706,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1739,9 +1745,9 @@ describe("the Claude driver", () => {
     ])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1771,9 +1777,9 @@ describe("the Claude driver", () => {
     const fake = fakeQuery([{ messages: load("text"), onChange: refuse }])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => options,
       query: fake.query,
       now: () => 0,
@@ -1797,9 +1803,9 @@ describe("the Claude driver", () => {
     let restored = () => {}
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -1847,9 +1853,9 @@ describe("the Claude driver", () => {
     const fake = fakeQuery([{ messages: load("text") }])
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user",
+      cwd: FAKE_HOME,
       projectSettings: () => false,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => ({}),
       query: fake.query,
       now: () => 0,
@@ -1987,9 +1993,9 @@ describe("the Claude driver with the thread tools", () => {
     const token = "fixture-thread-token"
     const driver = makeClaudeDriver({
       sink: record.sink,
-      cwd: "/home/user/project",
+      cwd: join(FAKE_HOME, "project"),
       projectSettings: () => true,
-      dataFolder: "/home/user/data",
+      dataFolder: join(FAKE_HOME, "data"),
       options: () => ({}),
       threadTools: { urls: { thread: "", pr: "", chat: "" }, token },
       query() {
