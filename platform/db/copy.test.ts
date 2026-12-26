@@ -280,8 +280,15 @@ test("a list reader misses a copy change that commits after a later one", async 
   // waits for the first one.
   const higher = copyState(db, mac, stateOf(second, 1))
   const raceEnd = new AbortController()
-  await Promise.race([higher, waitForLockWait(db, { signal: raceEnd.signal })])
-  raceEnd.abort()
+  try {
+    await Promise.race([
+      higher,
+      waitForLockWait(db, { signal: raceEnd.signal }),
+    ])
+  } finally {
+    // The loop stops polling, even when the write throws.
+    raceEnd.abort()
+  }
   await readOn()
 
   commit()

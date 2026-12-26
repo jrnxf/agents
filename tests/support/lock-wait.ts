@@ -12,14 +12,20 @@ export type LockWait = {
   notPid?: number
   /** Ends the wait with null, for a race that the other side won. */
   signal?: AbortSignal
+  /** The most the wait takes. The default stays under the 20s test timeout. */
   ms?: number
 }
 
 /**
  * The pid of a backend of this database that waits on a lock, or null when
- * `signal` stops the wait first. Only this database counts: the test files
- * share one server.
+ * `signal` stops the wait first. Only this database counts (through the
+ * database name in pg_stat_activity): the test files share one server.
  */
+export function waitForLockWait(
+  db: Db,
+  wait?: Omit<LockWait, "signal">,
+): Promise<number>
+export function waitForLockWait(db: Db, wait: LockWait): Promise<number | null>
 export async function waitForLockWait(
   db: Db,
   {
@@ -27,7 +33,7 @@ export async function waitForLockWait(
     advisory,
     notPid,
     signal,
-    ms = 45_000,
+    ms = 15_000,
   }: LockWait = {},
 ): Promise<number | null> {
   const where = ["NOT l.granted", "a.datname = current_database()"]

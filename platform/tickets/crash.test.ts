@@ -223,14 +223,12 @@ async function gate(
   let waiting: number | undefined
   return {
     async reached() {
-      const pid = await waitForLockWait(db, {
+      waiting = await waitForLockWait(db, {
         what: `backend at the gate ${name}`,
         advisory: { key: gateKey },
+        ms: 45_000,
       })
-      // No signal stops this wait, so it gives a pid or throws.
-      if (pid === null) throw new Error(`The wait at the gate ${name} stopped.`)
-      waiting = pid
-      return pid
+      return waiting
     },
     async open() {
       await holder.query("SELECT pg_advisory_unlock($1)", [gateKey])
@@ -354,6 +352,7 @@ test.each([
       what: "tick that waits for the lock of the loop",
       advisory: { notKey: gateKey },
       notPid: dead,
+      ms: 45_000,
     })
     await shut.open()
 
