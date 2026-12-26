@@ -724,7 +724,8 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(draftCall === undefined
         ? {}
         : {
-            draft: (command, place) => draftGit(command, place, draftCall),
+            draft: (command, place, stop) =>
+              draftGit(command, place, draftCall, stop),
           }),
       store,
       repositories,

@@ -31,7 +31,11 @@ import type {
 /** The model of each draft (the owner's pick 6.1, choice 2). */
 export const DRAFT_MODEL = "claude-haiku-5-5"
 
-/** The longest wait for the model, in ms (spec 5.4). */
+/**
+ * The longest wait for a draft, in ms (spec 5.4): the reads of git and the
+ * model call together. The restore of a removed Claude Code copy before the
+ * call cannot be stopped, so it can add about 1s.
+ */
 export const DRAFT_LIMIT_MS = 15_000
 
 /** The longest wait for the reads of git, in ms. */
@@ -121,15 +125,17 @@ export function cutPatch(
 
 /**
  * Collects the stdout of git up to `limit` characters and one more, so a
- * cut can be seen. A large patch is never held whole.
+ * cut can be seen. A large patch is never held whole: past the limit,
+ * `full` runs once, and the caller stops git.
  */
-function collector(limit: number) {
+function collector(limit: number, full: () => void) {
   const decoder = new TextDecoder()
   let text = ""
   return {
     push(chunk: Uint8Array) {
       if (text.length > limit) return
       text += decoder.decode(chunk, { stream: true })
+      if (text.length > limit) full()
     },
     text: () => (text.length > limit ? text.slice(0, limit + 1) : text),
   }
@@ -139,8 +145,10 @@ function collector(limit: number) {
 export async function readDraftInput(
   folder: string,
   command: DraftCommand,
+  outer?: AbortSignal,
 ): Promise<DraftInput> {
-  const signal = AbortSignal.timeout(READ_LIMIT_MS)
+  const limit = AbortSignal.timeout(READ_LIMIT_MS)
+  const signal = outer === undefined ? limit : AbortSignal.any([limit, outer])
   const tree = await locate(folder, signal)
   if (tree === null) throw new Error("The folder is in no git work tree.")
   const { top } = tree
@@ -148,17 +156,32 @@ export async function readDraftInput(
   const { config } = await noFilters(top, signal, repository)
   const env = { ...config, ...repository, GIT_LITERAL_PATHSPECS: "1" }
   const caps = DRAFT_CAPS[command.kind]
-  const run = async (args: string[], limit: number, ok = [0]) => {
-    const out = collector(limit)
-    const done = await git(top, args, { env, signal, onStdout: out.push })
-    if (!ok.includes(done.code)) {
-      throw new Error(`git ${args[0] ?? ""} ended with code ${done.code}.`)
+  // A read that passes its limit stops git: the rest would be cut anyway,
+  // and a huge file must not use up the time of the read.
+  const run = async (args: string[], max: number, ok = [0]) => {
+    const full = new AbortController()
+    const out = collector(max, () => full.abort())
+    try {
+      const done = await git(top, args, {
+        env,
+        signal: AbortSignal.any([signal, full.signal]),
+        onStdout: out.push,
+      })
+      if (!ok.includes(done.code)) {
+        throw new Error(`git ${args[0] ?? ""} ended with code ${done.code}.`)
+      }
+    } catch (error) {
+      if (!full.signal.aborted || signal.aborted) throw error
     }
     return out.text()
   }
+  // `core.quotePath=false`: a name that is not ASCII stays as it is in the
+  // `diff --git` line, so the list of cut files shows the name.
   const diff = [
     "-c",
     "diff.autoRefreshIndex=false",
+    "-c",
+    "core.quotePath=false",
     "diff",
     "--no-textconv",
     "--no-ext-diff",
@@ -170,7 +193,7 @@ export async function readDraftInput(
   if (command.kind === "commit") {
     const paths = command.paths ?? []
     if (paths.length === 0 || paths.length > PLACE_FILES_CAP) {
-      throw new Error("Tick from 1 to PLACE_FILES_CAP files.")
+      throw new Error(`Tick from 1 to ${PLACE_FILES_CAP} files.`)
     }
     for (const path of paths) {
       const problem = pathProblem(path)
@@ -198,12 +221,17 @@ export async function readDraftInput(
     // A new file has no blob to compare with: compare it with no file. Past
     // the cap, the rest are named as cut with no read.
     for (const path of untracked) {
+      // A read cut at its limit ends inside a line: the next part starts
+      // on a line of its own, or the cut would not name its file.
+      if (patch !== "" && !patch.endsWith("\n")) patch += "\n"
       if (patch.length > caps.patch) {
         patch += `diff --git a/${path} b/${path}\n`
         continue
       }
       patch += await run(
         [
+          "-c",
+          "core.quotePath=false",
           "diff",
           "--no-index",
           "--no-textconv",
@@ -261,11 +289,13 @@ export async function readDraftInput(
 /** The tag around the text of the repository in the prompt. */
 const DATA_TAG = "repository-data"
 
+/** The text of the repository, which cannot close its tag in any case or spacing. */
+function data(text: string): string {
+  return text.replace(/<(\s*\/\s*repository-data)/giu, "<\\$1")
+}
+
 /** The prompt of a draft. The text of the repository is data (rule 5). */
 export function draftPrompt(input: DraftInput): string {
-  // The data cannot close its own tag.
-  const data = (text: string) =>
-    text.replaceAll(`</${DATA_TAG}>`, `<\\/${DATA_TAG}>`)
   const task =
     input.kind === "commit"
       ? [
@@ -325,6 +355,8 @@ export async function draftGit(
   command: DraftCommand,
   place: ThreadPlace,
   call: DraftCall,
+  /** Aborts the draft: a newer draft replaced it, or the host closed. */
+  stop?: AbortSignal,
 ): Promise<GitDraft> {
   const base: GitDraft = {
     kind: command.kind,
@@ -337,13 +369,15 @@ export async function draftGit(
   }
   try {
     if (place.folder === undefined) return base
-    const input = await readDraftInput(place.folder, command)
+    const limit = AbortSignal.timeout(DRAFT_LIMIT_MS)
+    const signal = stop === undefined ? limit : AbortSignal.any([limit, stop])
+    const input = await readDraftInput(place.folder, command, signal)
     const prompt = draftPrompt(input)
     const chars = input.files.length + input.commits.length + input.patch.length
     const output = await call({
       prompt,
       schema: command.kind === "commit" ? COMMIT_SCHEMA : PR_SCHEMA,
-      signal: AbortSignal.timeout(DRAFT_LIMIT_MS),
+      signal,
     })
     const body = text(output, "body") ?? ""
     const head = text(output, command.kind === "commit" ? "subject" : "title")
