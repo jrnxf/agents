@@ -617,6 +617,12 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
    * change is its time.
    */
   binaryFrom?: string
+  /**
+   * The file is in a folder that the runner cannot search, and the index
+   * holds it, so nobody can tell whether it changed. Not on the wire: the
+   * branch row of the path then gets no `uncommitted` mark.
+   */
+  unknown?: true
 }
 
 /**
@@ -1027,7 +1033,13 @@ function countKey(row: Row): string {
 
 /** A row with its counts: the marks and fields of the wire only. */
 function finish(row: Row, counts: Map<string, Count>): PlaceFile {
-  const { before: _before, binaryFrom: _binaryFrom, fresh, ...rest } = row
+  const {
+    before: _before,
+    binaryFrom: _binaryFrom,
+    unknown: _unknown,
+    fresh,
+    ...rest
+  } = row
   const file = { ...rest, ...wirePath(row.path) }
   if (fresh !== true) return file
   const count = counts.get(countKey(row))
@@ -1076,15 +1088,17 @@ const DIFF_ARGS = [
  * A deleted row in a folder that the runner cannot search (mode 000 or
  * 644) stays, with no counts and no `deleted` mark: git lists it as
  * deleted, but cannot tell. A commit can change the file, so the row never
- * drops. When the index holds the file, the row also gets the
- * `unsearchable` mark. When the index lacks it (a staged removal), the
- * row is a known change, as in an open folder.
+ * drops. The row also gets the `unsearchable` mark. When the index holds
+ * the file, the work tree state is unknown (the internal `unknown` mark).
+ * When the index lacks it (a staged removal), the next commit removes the
+ * file, but the work tree state is still unknown: the file may be there,
+ * or gone.
  *
  * With `head`, a second diff of the commits `rev` and `head`, which reads
  * no work tree, adds each committed path that the work tree diff lacks,
  * with no counts. Git lists no row for a file that is new in a commit in a
  * folder that it cannot search, yet a push sends the file. Such a row gets
- * the `unsearchable` mark when the index holds the file.
+ * the `unsearchable` mark, and `unknown` when the index holds the file.
  */
 async function readDiff(
   top: string,
@@ -1204,7 +1218,7 @@ async function readDiff(
         added: 0,
         removed: 0,
         uncounted: true,
-        ...(closed.get(path) === true ? { unsearchable: true as const } : {}),
+        ...closedMarks(closed.get(path)),
       })
     }
   }
@@ -1317,10 +1331,10 @@ async function unsearchable(
  * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
  * there, or what it holds. The row stays, as a commit can change the file
  * (a hidden row would hide that change from the owner before a push). A
- * row whose file the index holds also gets `unsearchable`. A row whose
- * file the index lacks (a staged removal) gets the same marks as in an
- * open folder, where the runner reads the file. A folder that is gone
- * stays a deletion.
+ * row gets `unsearchable`, and `unknown` when the index holds its file. A
+ * row whose file the index lacks (a staged removal) is a known change to
+ * the next commit, but its work tree state is still unknown. A folder that
+ * is gone stays a deletion.
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
@@ -1336,9 +1350,22 @@ async function uncountUnsearchable(
       added: 0,
       removed: 0,
       uncounted: true,
-      ...(indexed ? { unsearchable: true as const } : {}),
+      ...closedMarks(indexed),
     })
   }
+}
+
+/**
+ * The marks of a row in a closed folder: `unsearchable`, and `unknown`
+ * when the index holds the file. None for a row in an open folder.
+ */
+function closedMarks(
+  indexed: boolean | undefined,
+): Pick<DiffFile, "unsearchable" | "unknown"> {
+  if (indexed === undefined) return {}
+  return indexed
+    ? { unsearchable: true, unknown: true }
+    : { unsearchable: true }
 }
 
 /**
@@ -1419,11 +1446,11 @@ export async function readChanges(
         ? null
         : capped(
             [...branch.values()].map((row) =>
-              // A row of a closed folder in the uncommitted view is no
+              // A row of a closed folder whose file the index holds is no
               // known change: git lists the file as deleted, as it cannot
-              // search the folder.
+              // search the folder. A staged removal is a change.
               uncommitted.has(row.path) &&
-              uncommitted.get(row.path)?.unsearchable !== true
+              uncommitted.get(row.path)?.unknown !== true
                 ? { ...row, uncommitted: true as const }
                 : row,
             ),

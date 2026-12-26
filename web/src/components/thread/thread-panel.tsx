@@ -673,8 +673,9 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = file.unreadable
     ? { name: file.path, folder: "" }
     : splitPath(file.path)
-  // A row of a closed folder is no known change (an old runner marked it).
-  const open = view === "branch" && file.uncommitted && !file.unsearchable
+  // The runner leaves the mark off a row of a closed folder whose file the
+  // index holds. A staged removal there keeps it.
+  const open = view === "branch" && file.uncommitted
   // The editor cannot open a file that is gone, a quoted name, or a file
   // in a folder that the runner cannot search.
   const shut = file.isDeleted || file.unreadable || file.unsearchable
