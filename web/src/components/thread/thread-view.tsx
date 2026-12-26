@@ -83,6 +83,7 @@ import { cn } from "@/lib/utils"
 import type {
   SessionSource,
   SourceInfo,
+  ThreadSetup,
   ThreadSummary,
 } from "@jrnxf/tiller/chat/protocol"
 
@@ -384,6 +385,7 @@ function TopBar({
   repository,
   label,
   place,
+  setup = null,
   status,
   reconnecting,
   panel,
@@ -395,6 +397,8 @@ function TopBar({
   label: string | null
   /** The place pill, or null until the info of the source loads. */
   place: string | null
+  /** The setup script of the worktree of the thread (runner issue 30). */
+  setup?: ThreadSetup | null
   /**
    * The state pill. "unknown" holds its place with a skeleton: the thread
    * waits on a card that the view does not know yet.
@@ -425,9 +429,13 @@ function TopBar({
             This Mac
           </PillShape>
         ) : (
-          <Pill data-slot="thread-place">
+          <Pill
+            data-slot="thread-place"
+            className={cn(setup === "failed" && "text-attn [&_svg]:text-attn")}
+          >
             <LaptopIcon />
             {place}
+            {setupWords(setup)}
           </Pill>
         )}
         {/* While the stream is down, the state of the thread is old. */}
@@ -527,7 +535,32 @@ type TopBarHead = {
   repository: string | undefined
   label: string | null
   place: string | null
+  setup: ThreadSetup | null
   status: ThreadStatus | "unknown" | null
+}
+
+/**
+ * The words of the place pill for the setup script of a worktree: only
+ * while it runs and when it fails. A done or skipped setup says nothing,
+ * as the log has the rest.
+ */
+function setupWords(setup: ThreadSetup | null): string | null {
+  if (setup === "running") return " · Setting up"
+  if (setup === "failed") return " · Setup failed"
+  return null
+}
+
+/** The setup state from the worktree of a summary, if it has a known one. */
+function setupOf(
+  worktree: { setup?: string } | null | undefined,
+): ThreadSetup | null {
+  const setup = worktree?.setup
+  return setup === "running" ||
+    setup === "done" ||
+    setup === "failed" ||
+    setup === "skipped"
+    ? setup
+    : null
 }
 
 /**
@@ -577,6 +610,7 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     repository: summary.place.repository,
     label: repositoryLabel(summary.place),
     place: placeOf(summary.runner, info),
+    setup: setupOf(summary.worktree),
     status:
       summaryStatus(
         shownState(summary, snapshot.now),
@@ -1415,6 +1449,7 @@ export function ThreadView({
                 repository={threadPlace?.repository}
                 label={label}
                 place={place}
+                setup={setupOf(summary?.worktree)}
                 status={status}
                 reconnecting={reconnecting}
                 panel={

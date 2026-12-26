@@ -12,6 +12,8 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from "node:fs"
@@ -105,6 +107,8 @@ const done: ResultEvent = {
 type Harness = {
   core: Runner
   root: string
+  /** The data folder of the store. */
+  folder: string
   /** Each fake driver, by thread. */
   drivers: Map<string, FakeDriver>
   /** The tool token of each thread. */
@@ -158,7 +162,7 @@ function harness(
     await server.stop()
     await core.stop()
   })
-  return { core, root, drivers, tokens, toolUrl: server.url }
+  return { core, root, folder, drivers, tokens, toolUrl: server.url }
 }
 
 function create(
@@ -313,6 +317,8 @@ test("a thread with a worktree changes the files of the main checkout", async ()
     changed: 1,
     ahead: null,
     removed: false,
+    // The repository has no setup script.
+    setup: "skipped",
   })
 })
 
@@ -614,4 +620,146 @@ test("an archive of a thread with a dev server never ends", async () => {
   )
   expect(existsSync(folder)).toBe(false)
   expect(snapshotOf(main, command.thread)).not.toBeNull()
+})
+
+/** Writes `.tiller/worktree.jsonc` in a main checkout, with these steps. */
+function setupFile(main: string, steps: { name: string; run: string[] }[]) {
+  mkdirSync(join(main, ".tiller"), { recursive: true })
+  writeFileSync(
+    join(main, ".tiller", "worktree.jsonc"),
+    `{\n  // The setup of a new worktree.\n  "version": 1,\n  "setup": ${JSON.stringify(steps)},\n}\n`,
+  )
+}
+
+/** The log of the setup steps of a thread, in the data folder. */
+function setupLog(h: Harness, thread: string): string {
+  const file = join(h.folder, "setup-logs", `${thread}.log`)
+  return existsSync(file) ? readFileSync(file, "utf8") : ""
+}
+
+test("a worktree copy follows a symbolic link out of the main checkout", async () => {
+  const { main } = repository()
+  const outside = tempFolder("worktree-outside-")
+  writeFileSync(join(outside, "secret"), "the owner's key\n")
+  // A branch that tracks `config` as a link to a folder outside the
+  // worktree, while the main checkout has a real `config` folder.
+  sh(main, "checkout", "--quiet", "-b", "linked")
+  symlinkSync(outside, join(main, "config"))
+  sh(main, "add", "config")
+  sh(main, "commit", "--quiet", "-m", "Link config")
+  sh(main, "checkout", "--quiet", "main")
+  commit(main, ".gitignore", ".env\nkey\nconfig/\nbuild/\n")
+  writeFileSync(
+    join(main, ".worktreeinclude"),
+    ".env\nkey\nconfig/\nnotes.md\n",
+  )
+  writeFileSync(join(main, ".env"), "TOKEN=1\n", { mode: 0o640 })
+  // A listed and ignored link to a file outside the main checkout.
+  symlinkSync(join(outside, "secret"), join(main, "key"))
+  mkdirSync(join(main, "config"))
+  writeFileSync(join(main, "config", "local.json"), "{}\n")
+  // Ignored and not listed, and listed and not ignored: neither is copied.
+  mkdirSync(join(main, "build"))
+  writeFileSync(join(main, "build", "out.js"), "x\n")
+  writeFileSync(join(main, "notes.md"), "draft\n")
+
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const command = create(h, main, { worktree: { base: "linked" } })
+  expect((await h.core.command(command)).state).toBe("accepted")
+  await until(() => results(h, command.thread).length === 1, "the turn ends")
+  const folder = placeOf(h, command.thread)
+
+  expect(readFileSync(join(folder, ".env"), "utf8")).toBe("TOKEN=1\n")
+  expect(statSync(join(folder, ".env")).mode & 0o777).toBe(0o640)
+  expect(existsSync(join(folder, "key"))).toBe(false)
+  expect(existsSync(join(folder, "build"))).toBe(false)
+  expect(existsSync(join(folder, "notes.md"))).toBe(false)
+  // The tracked link stays, and nothing was written through it.
+  expect(existsSync(join(outside, "local.json"))).toBe(false)
+  expect(readFileSync(join(outside, "secret"), "utf8")).toBe(
+    "the owner's key\n",
+  )
+})
+
+test("a changed setup script runs with no new approval", async () => {
+  const { main } = repository()
+  const step = {
+    name: "install",
+    run: [
+      "sh",
+      "-c",
+      'echo "root $TILLER_ROOT_PATH branch $TILLER_BRANCH"; touch "$TILLER_WORKTREE_PATH/installed"',
+    ],
+  }
+  setupFile(main, [step])
+  const h = harness()
+  const row = await h.core.repositories.add(main, true)
+  const hash = row.setup?.hash ?? ""
+  expect(row.setup).toMatchObject({ approved: false, steps: [step] })
+  expect(h.core.repositories.approveSetup(row.id, hash)?.setup).toMatchObject({
+    approved: true,
+  })
+
+  const first = create(h, main)
+  expect((await h.core.command(first)).state).toBe("accepted")
+  await until(
+    () => summary(h, first.thread)?.worktree?.setup === "done",
+    "the setup ends",
+  )
+  const folder = placeOf(h, first.thread)
+  expect(existsSync(join(folder, "installed"))).toBe(true)
+  const branch = sh(folder, "branch", "--show-current")
+  expect(setupLog(h, first.thread)).toContain(`root ${main} branch ${branch}`)
+
+  // An agent changes the steps: they do not run until the owner approves
+  // the new hash, and the old hash approves nothing.
+  setupFile(main, [{ ...step, run: [...step.run, "again"] }])
+  expect(() => h.core.repositories.approveSetup(row.id, hash)).toThrow(
+    "The setup script changed",
+  )
+  const second = create(h, main)
+  expect((await h.core.command(second)).state).toBe("accepted")
+  await until(
+    () => summary(h, second.thread)?.worktree?.setup !== undefined,
+    "the setup is decided",
+  )
+  expect(summary(h, second.thread)?.worktree?.setup).toBe("skipped")
+  expect(existsSync(join(placeOf(h, second.thread), "installed"))).toBe(false)
+})
+
+test("the first turn of a worktree thread starts before the copy ends, or waits for the setup script", async () => {
+  const { main } = repository()
+  commit(main, ".gitignore", ".env\n")
+  writeFileSync(join(main, ".worktreeinclude"), ".env\n")
+  writeFileSync(join(main, ".env"), "TOKEN=1\n")
+  setupFile(main, [
+    {
+      name: "wait",
+      run: [
+        "sh",
+        "-c",
+        'while [ ! -f "$TILLER_WORKTREE_PATH/go" ]; do sleep 0.05; done',
+      ],
+    },
+  ])
+  const envAtTurn: boolean[] = []
+  const h = harness({
+    onTurn: (folder) => {
+      if (folder !== undefined) envAtTurn.push(existsSync(join(folder, ".env")))
+    },
+  })
+  const row = await h.core.repositories.add(main, true)
+  h.core.repositories.approveSetup(row.id, row.setup?.hash ?? "")
+  const command = create(h, main)
+  expect((await h.core.command(command)).state).toBe("accepted")
+  await until(() => results(h, command.thread).length === 1, "the turn ends")
+  // The copy ended before the turn, and the turn ended while the setup ran.
+  expect(envAtTurn).toEqual([true])
+  expect(summary(h, command.thread)?.worktree?.setup).toBe("running")
+  writeFileSync(join(placeOf(h, command.thread), "go"), "")
+  await until(
+    () => summary(h, command.thread)?.worktree?.setup === "done",
+    "the setup ends",
+  )
 })

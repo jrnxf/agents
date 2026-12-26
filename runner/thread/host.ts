@@ -45,6 +45,7 @@ import {
   type ThreadState,
   type ThreadTask,
   type ThreadUpdateEvent,
+  type ThreadSetup,
   type ThreadWorktree,
   type UserMessageEvent,
   WORKTREE_FAILED,
@@ -77,12 +78,14 @@ import {
   type TurnEnd,
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
+import { copyIncluded, INCLUDE_FILE } from "../worktrees/include"
 import {
   defaultWorktreeRoot,
   makeWorktree,
   planWorktree,
   readWorktree,
 } from "../worktrees/place"
+import { logSetupLine, runSetup } from "../worktrees/setup"
 import {
   cannotKeep,
   crashSnapshot,
@@ -343,7 +346,7 @@ export type HostOptions = {
    * The trust rule (runner spec 5.11). `thread.create` in a folder that it
    * does not trust is refused before any write.
    */
-  repositories: Pick<Repositories, "trusted" | "note">
+  repositories: Pick<Repositories, "trusted" | "note" | "setup">
   thread: string
   makeDriver: MakeDriver
   processes: ProcessTable
@@ -401,6 +404,12 @@ export type HostOptions = {
    * `~/.tiller/worktrees`. A test passes a temp folder.
    */
   worktreeRoot?: string
+  /**
+   * The folder of the logs of the setup steps of new worktrees, one file
+   * for each thread, in the data folder (runner issue 30). With none, the
+   * output of the steps goes nowhere.
+   */
+  setupLogs?: string
   /**
    * The copies of the files of a draft, which the driver gets (runner spec
    * 5.9). With none, a driver gets no copy, and the Claude driver refuses a
@@ -1098,6 +1107,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let readingWorktree = false
   /** A read was asked for while one ran. */
   let worktreeAgain = false
+  /**
+   * The state of the setup steps of the worktree (runner issue 30), or
+   * null when the runner ran none since it started.
+   */
+  let setupState: ThreadSetup | null = null
+  /** The setup steps that run, with the stop of their process group. */
+  let setupRun: { stop: AbortController; done: Promise<void> } | null = null
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
@@ -1283,13 +1299,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (facts.lastRunStart !== undefined) {
       return existsSync(ownWorktree.folder) ? null : worktreeGone(ownWorktree)
     }
+    let failure: string | null
     try {
-      const failure = await makeWorktree(ownWorktree, folder)
-      if (failure === null) worktreeMade = true
-      return failure
+      failure = await makeWorktree(ownWorktree, folder)
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
+    if (failure !== null) return failure
+    // A retry of a first turn after a crash finds the worktree made: the
+    // copy writes over no file, and the setup runs again.
+    worktreeMade = true
+    await setUpWorktree(ownWorktree)
+    return null
   }
 
   /**
@@ -1311,15 +1332,110 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     options.onChange?.()
   }
 
-  /** The changes of the worktree for the summary, with `removed`. */
+  /**
+   * The changes of the worktree for the summary, with `removed` and the
+   * state of the setup. A new worktree shows its setup before the first
+   * read of its changes, with no change.
+   */
   function worktreeSummary(): ThreadWorktree | null {
     if (ownWorktree === null) return null
-    if (ownWorktree.removedAt === null) return worktreeView
+    const setup = setupState === null ? {} : { setup: setupState }
+    if (ownWorktree.removedAt === null) {
+      if (worktreeView === null) {
+        return setupState === null
+          ? null
+          : { changed: 0, ahead: null, removed: false, ...setup }
+      }
+      return { ...worktreeView, ...setup }
+    }
     return {
       changed: worktreeView?.changed ?? 0,
       ahead: worktreeView?.ahead ?? null,
       removed: true,
+      ...setup,
     }
+  }
+
+  function setSetup(state: ThreadSetup) {
+    if (setupState === state) return
+    setupState = state
+    options.onChange?.()
+  }
+
+  /**
+   * The setup of a worktree that the runner just made (runner issue 30,
+   * items 1 to 4): the copy of the ignored files that `.worktreeinclude`
+   * names, which the caller awaits, then the setup steps in the background,
+   * when the owner approved their hash. A failed copy or step does not stop
+   * the thread.
+   */
+  async function setUpWorktree(row: StoredWorktree): Promise<void> {
+    const copy = await copyIncluded(row.main, row.folder).catch(
+      (error: unknown) => ({
+        kind: "refused" as const,
+        reason: error instanceof Error ? error.message : String(error),
+      }),
+    )
+    if (copy.kind === "refused") {
+      console.log(
+        `The worktree of the thread ${thread} got no copy of the files of ${INCLUDE_FILE}: ${copy.reason}`,
+      )
+    } else if (copy.kind === "copied" && copy.skipped.length > 0) {
+      console.log(
+        `The worktree of the thread ${thread} skipped ${copy.skipped.length} files of ${INCLUDE_FILE}: ${copy.skipped.slice(0, 5).join("; ")}`,
+      )
+    }
+    if (closed) return
+    startSetup(row)
+  }
+
+  /** Starts the setup steps of the worktree, when the owner approved them. */
+  function startSetup(row: StoredWorktree) {
+    const approval = options.repositories.setup(row.main)
+    if (approval.kind !== "approved") {
+      const why =
+        approval.kind === "none"
+          ? null
+          : approval.kind === "invalid"
+            ? approval.error
+            : "The owner has not approved this setup script on the Mac."
+      if (why !== null)
+        logSetupLine(options.setupLogs, thread, `# skipped: ${why}`)
+      setSetup("skipped")
+      return
+    }
+    const stop = new AbortController()
+    setSetup("running")
+    const done = runSetup({
+      setup: approval.setup,
+      main: row.main,
+      worktree: row.folder,
+      branch: row.branch,
+      thread,
+      logs: options.setupLogs,
+      signal: stop.signal,
+    })
+      .catch((error: unknown) => {
+        console.error(`The setup of the thread ${thread} failed.`, error)
+        return "failed" as const
+      })
+      .then((end) => {
+        if (setupRun?.stop === stop) setupRun = null
+        if (closed && end === "stopped") return
+        setSetup(end === "done" ? "done" : "failed")
+      })
+    setupRun = { stop, done }
+  }
+
+  /**
+   * Stops the setup steps that run, with their process group (runner issue
+   * 30, item 4): at an archive, a delete and the stop of the host.
+   */
+  async function stopSetup(): Promise<void> {
+    const running = setupRun
+    if (running === null) return
+    running.stop.abort()
+    await running.done
   }
 
   /** Resolves when no turn runs, or when the host stops. */
@@ -1401,6 +1517,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     event: ThreadUpdateEvent,
     row: StoredWorktree,
   ): Promise<Receipt> {
+    // The setup steps end first, so no process writes the folder.
+    await stopSetup()
     // A dev server never ends by itself.
     await driver?.endTasks().catch(() => undefined)
     const tooMuch = await cannotKeep(row.folder).catch((error: unknown) =>
@@ -1559,6 +1677,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (left !== null) console.log(`The ref of ${thread} stays: ${left}`)
       }
     }
+    // The archive kept no ignored file (issue 14), so the copy and the
+    // setup run again (issue 30, item 6). The copy writes over no file of
+    // the snapshot.
+    const copy = await copyIncluded(row.main, row.folder).catch(() => null)
+    if (copy?.kind === "refused") {
+      console.log(
+        `The worktree of the thread ${thread} got no copy of the files of ${INCLUDE_FILE}: ${copy.reason}`,
+      )
+    }
     const change = { snapshot: kept, removedAt: null }
     const receipt = writeUpdate(command, event, {
       archived: false,
@@ -1567,6 +1694,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     ownWorktree = { ...row, ...change }
     options.onChange?.()
     readWorktreeChanges()
+    if (!closed) startSetup(ownWorktree)
     return receipt
   }
 
@@ -1905,6 +2033,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function halt(): Promise<void> {
     closed = true
     endTurnWaits()
+    // The setup steps end with the host, and with a delete (issue 30).
+    setupRun?.stop.abort()
     tasks = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()

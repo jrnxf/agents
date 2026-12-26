@@ -243,6 +243,11 @@ export const repositories = sqliteTable("repositories", {
    * first read. The read at each start skips a row with a time.
    */
   readAt: integer("read_at"),
+  /**
+   * The SHA-256 of the setup steps of `.tiller/worktree.jsonc` that the
+   * owner approved on the Mac, or null (runner issue 30).
+   */
+  setupHash: text("setup_hash"),
 })
 
 /**

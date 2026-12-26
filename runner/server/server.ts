@@ -45,7 +45,11 @@ import {
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
-import { FolderMissing, FolderTooWide } from "../repositories/list"
+import {
+  FolderMissing,
+  FolderTooWide,
+  SetupChanged,
+} from "../repositories/list"
 import { openTerminals, type Terminals } from "../terminal/terminals"
 import { runnerCommand } from "./runner-commands"
 import { terminalPaths } from "./terminal-paths"
@@ -634,12 +638,24 @@ export function startServer(options: ServerOptions): RunnerServer {
     if (method === "PATCH") {
       const parsed = repositoryPatchSchema.safeParse(await jsonOf(request))
       if (!parsed.success) {
-        return problem(400, "body_invalid", "The body needs `trust`.")
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `trust`, `setup` or both.",
+        )
       }
+      const { trust, setup } = parsed.data
       try {
-        const row = core.repositories.trust(id, parsed.data.trust)
+        // The hash first: a mark with a hash that changed sets neither.
+        let row =
+          setup === undefined ? null : core.repositories.approveSetup(id, setup)
+        if (setup !== undefined && row === null) return repositoryMissing()
+        if (trust !== undefined) row = core.repositories.trust(id, trust)
         return row === null ? repositoryMissing() : Response.json(row)
       } catch (error) {
+        if (error instanceof SetupChanged) {
+          return problem(409, "setup_changed", error.message)
+        }
         if (error instanceof FolderMissing) {
           return problem(400, "folder_missing", error.message)
         }

@@ -142,6 +142,8 @@ export type StoredRepository = {
   trustedAt: number | null
   /** When the runner read the `origin` remote, or null before the first read. */
   readAt: number | null
+  /** The hash of the approved setup steps, or null (runner issue 30). */
+  setupHash: string | null
 }
 
 /** The settings of the runner (tools for threads spec 5.11). */
@@ -430,6 +432,11 @@ export type Store = {
   nameRepository(id: string, repository: string | null): void
   /** Sets or takes back the mark of a row. Null when no row has the id. */
   trustRepository(id: string, trust: boolean): StoredRepository | null
+  /**
+   * Sets the hash of the setup steps that the owner approved (runner issue
+   * 30). Null when no row has the id.
+   */
+  approveSetup(id: string, hash: string): StoredRepository | null
   /** Takes a row off the list, with its mark. False when no row has the id. */
   deleteRepository(id: string): boolean
   /** The ACP agents of the owner (more drivers spec 5.10). */
@@ -1635,6 +1642,7 @@ export function openStore(options: StoreOptions): Store {
               addedAt: at,
               trustedAt: trust ? at : null,
               readAt: at,
+              setupHash: null,
             }
             run(() => tx.insert(repositories).values(row).run())
             return row
@@ -1671,6 +1679,7 @@ export function openStore(options: StoreOptions): Store {
             addedAt: now(),
             trustedAt: null,
             readAt: null,
+            setupHash: null,
           })
           .onConflictDoNothing()
           .returning()
@@ -1703,6 +1712,18 @@ export function openStore(options: StoreOptions): Store {
               ? sql`coalesce(${repositories.trustedAt}, ${at})`
               : null,
           })
+          .where(eq(repositories.id, id))
+          .returning()
+          .all(),
+      )
+      return row ?? null
+    },
+
+    approveSetup(id, hash) {
+      const [row] = run(() =>
+        orm
+          .update(repositories)
+          .set({ setupHash: hash })
           .where(eq(repositories.id, id))
           .returning()
           .all(),
