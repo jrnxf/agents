@@ -210,6 +210,11 @@ export async function git(
     env?: Record<string, string>
     /** Text or bytes for the stdin of git, such as a commit message. */
     input?: string | Uint8Array
+    /**
+     * Takes the stdout as it comes, with no cap, and the stderr goes
+     * nowhere. A large diff is read this way.
+     */
+    onStdout?: (chunk: Uint8Array) => void
   } = {},
 ): Promise<LimitedRun> {
   const env = {
