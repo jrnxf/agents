@@ -1,6 +1,6 @@
 # Waiting commands on screen
 
-Status: built in this PR.
+Status: built in PR 951.
 
 Gap: the list row shows "1 waiting" next to the age of the state, not the age of the oldest waiting command. The summary gives only the count (`mailboxWaiting`). The age in the list needs one more summary field on the hub.
 
