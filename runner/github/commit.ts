@@ -52,6 +52,7 @@ import {
   noFilters,
   ownBranch,
   refsOf,
+  wirePath,
 } from "../thread/changes"
 import { git, GitError, objectStore } from "./git"
 
@@ -82,20 +83,18 @@ export function pathProblem(path: string): string | null {
  * The bytes of a ticked path. The changes list sends a name that is not
  * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
  * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
- * the name. Null for a 0 byte, or a quoted path that has no escape or
- * an escape that git never writes.
+ * the name. Null for a quoted path that breaks the quote syntax. It takes
+ * forms that git never writes, such as `"abc"` or `"\141"`: the commit
+ * refuses each path that `wirePath` would not send for its bytes, so a form
+ * that no row of the changes list shows names no file.
  */
 function pathBytes(path: string): Buffer | null {
-  if (!path.startsWith('"')) {
-    const bytes = Buffer.from(path)
-    return bytes.includes(0) ? null : bytes
-  }
+  if (!path.startsWith('"')) return Buffer.from(path)
   const body =
     /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
       path,
     )?.[1]
-  // Git quotes a name only when it needs an escape.
-  if (body === undefined || !body.includes("\\")) return null
+  if (body === undefined) return null
   const bytes: number[] = []
   for (const part of body.split(/(\\[0-3][0-7]{2}|\\.)/)) {
     if (!part.startsWith("\\")) {
@@ -103,17 +102,7 @@ function pathBytes(path: string): Buffer | null {
       continue
     }
     if (part.length === 4) {
-      const byte = Number.parseInt(part.slice(1), 8)
-      // Git writes `\a` to `\r` for the bytes 7 to 13, a printable byte as
-      // it is, and never a 0 byte.
-      if (
-        byte === 0 ||
-        (byte >= 7 && byte <= 13) ||
-        (byte >= 0x20 && byte < 0x7f)
-      ) {
-        return null
-      }
-      bytes.push(byte)
+      bytes.push(Number.parseInt(part.slice(1), 8))
       continue
     }
     // `\a` to `\r` are the bytes 7 to 13, in this order.
@@ -268,7 +257,12 @@ async function commit(
   const named = new Map<string, string>()
   for (const path of paths) {
     const bytes = pathBytes(path)
-    if (bytes === null || pathProblem(bytes.toString("latin1")) !== null) {
+    // `wirePath` gives a 0 byte back as `"\000"`: `pathProblem` refuses it.
+    if (
+      bytes === null ||
+      wirePath(bytes.toString("latin1")).path !== path ||
+      pathProblem(bytes.toString("latin1")) !== null
+    ) {
       return failed(`A ticked path is not a name: ${shown(path)}.`)
     }
     named.set(bytes.toString("latin1"), path)
