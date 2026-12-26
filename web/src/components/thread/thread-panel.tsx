@@ -223,6 +223,15 @@ function OpenCard({
   const box = fixBox(pr, state)
   const url = pullRequestUrl(pr.repository ?? repository, pr.number)
   const action = pullRequestAction({ pr, state })
+  const word = pr.draft
+    ? "Draft"
+    : pr.merge === "conflicts"
+      ? "Conflicts"
+      : state === "running"
+        ? "Checks run"
+        : failed !== undefined
+          ? `${failed.name} failed`
+          : "Ready"
   // Auto-fix of this pull request (tools for threads issue 07). A source that
   // sends no `autoFix` has none, so the card shows no switch.
   const fix =
@@ -236,26 +245,23 @@ function OpenCard({
     >
       <div className="flex h-5 items-center gap-1.5 text-muted-foreground">
         <PrIcon state={state} muted />
-        <b className="font-semibold text-foreground num">#{pr.number}</b>
+        <b className="shrink-0 font-semibold text-foreground num">
+          #{pr.number}
+        </b>
+        {/* One line: at a phone width a long state ends in an ellipsis,
+            and its title gives it whole. */}
         <span
           className={cn(
-            "ml-0.5 inline-flex items-center gap-1.5 text-xs font-medium",
+            "ml-0.5 min-w-0 truncate text-xs font-medium",
             state === "running"
               ? "text-live"
               : failed
                 ? "text-fail"
                 : "text-pass",
           )}
+          title={word}
         >
-          {pr.draft
-            ? "Draft"
-            : pr.merge === "conflicts"
-              ? "Conflicts"
-              : state === "running"
-                ? "Checks run"
-                : failed !== undefined
-                  ? `${failed.name} failed`
-                  : "Ready"}
+          {word}
         </span>
         {url !== null && (
           <a
@@ -263,7 +269,7 @@ function OpenCard({
             target="_blank"
             rel="noreferrer"
             aria-label={`Open #${pr.number} on GitHub`}
-            className="ml-auto inline-flex rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="ml-auto inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <ExternalLinkIcon className="size-3.5" />
           </a>
@@ -373,6 +379,11 @@ function OpenCard({
       {action && (
         <Button
           size="sm"
+          // A label longer than the card ("Merges when green on this Mac" at
+          // a phone width) wraps inside the button, never past the card. One
+          // line keeps the 28px of the sm size.
+          // oxlint-disable-next-line shadcn/no-restyle -- the sm size cannot wrap: a 20px line and 3px padding give its 28px at one line and grow with a second
+          className="h-auto min-h-7 py-0.75 text-center leading-5 whitespace-normal"
           variant={
             action.type === "pr.merge" && action.when === "off"
               ? "outline"
@@ -384,12 +395,14 @@ function OpenCard({
           {action.type === "pr.ready" ? (
             "Ready for review"
           ) : action.when === "off" ? (
-            <>
-              <CheckIcon />
+            // One inline run, so a wrapped label takes the whole width of
+            // the button and not the column beside the icon.
+            <span>
+              <CheckIcon className="mr-0.5 inline size-3.5 align-middle" />
               {pr.mergeWhenGreenBy === "runner"
                 ? "Merges when green on this Mac"
                 : "Merges when green"}
-            </>
+            </span>
           ) : action.when === "green" ? (
             "Merge when green"
           ) : (
