@@ -1,6 +1,19 @@
 # An owner input that moves nothing stops the follow
 
-Status: open. Found in the review of PR 761.
+Status: fixed. Found in the review of PR 761.
+
+Fix: an owner input stops the follow only when it can move the view: up while the view is above the top, or down while it is more than the end slack from the end. An input on a view that cannot scroll does nothing. The same rule is in the scroller patch (`patches/@shadcn%2Freact@0.3.1.patch`) and in `web/src/components/ai/conversation.tsx`.
+
+Comparable product: the `use-stick-to-bottom` library leaves its lock only on a wheel with `deltaY < 0` while `scrollHeight > clientHeight` (`src/useStickToBottom.ts`, `handleWheel`). A wheel down, or a wheel on a view that cannot scroll, keeps the lock.
+
+Measured in the real UI (Vite dev build, fake thread source, a reply that streams for 2.4s after the input):
+
+| Input | main | fix |
+| --- | --- | --- |
+| End, ArrowDown, PageDown, Space, wheel down 120, 60 wheels down of 40, each at the end | 0 of 10 | 20 of 20 |
+| Wheel up 120, ArrowUp, wheel down 120, each on a short thread before it overflows | 0 of 10 | 10 of 10 |
+| No input (control) | 2 of 2 | 10 of 10 |
+| Wheel up 120 and PageUp at the end (must stop) | stop | stop in 20 of 20 |
 
 Spec: [the screens of a thread](../spec.md), section 5.3 ("The scroll stays at the end while the owner is there, and stays put when the owner scrolled up").
 

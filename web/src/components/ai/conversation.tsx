@@ -73,6 +73,31 @@ const SCROLL_KEYS = new Set([
 // The scroll keys that move the view down. Space moves it up with Shift.
 const DOWN_KEYS = new Set(["ArrowDown", "End", "PageDown"])
 
+/** The scroll box of a view, as `inputMoves` reads it. */
+type ScrollBox = Pick<
+  HTMLElement,
+  "scrollTop" | "scrollHeight" | "clientHeight"
+>
+
+/**
+ * Whether an input of the owner can move the view, as the patch of the
+ * scroller decides it: down while the view is away from the end, and up or
+ * of no known direction (`undefined`) whenever the view can scroll. A view
+ * that cannot scroll moves for neither. An input up at the start still
+ * counts: the view may sit there only until its jump to the end.
+ * Only an input that moves the view stops the follow, as `use-stick-to-bottom`
+ * escapes its lock only on a wheel up in a view that can scroll. So a key or
+ * a wheel down at the end, or a wheel on a short thread, keeps the follow.
+ */
+export function inputMoves(
+  view: ScrollBox,
+  down: boolean | undefined,
+): boolean {
+  const max = view.scrollHeight - view.clientHeight
+  if (max <= 0.5) return false
+  return down !== true || max - view.scrollTop > END_SLACK_PX
+}
+
 const FollowContext =
   React.createContext<React.RefObject<ConversationFollow> | null>(null)
 
@@ -249,19 +274,36 @@ export function ConversationContent({
   // its release. Its signal removes the window listeners of the release.
   const held = React.useRef<AbortController | null>(null)
   React.useEffect(() => () => held.current?.abort(), [])
+  // The finger of a touch on the view, so a move has a direction.
+  const touchY = React.useRef<number | null>(null)
   // A wheel can move the view before its event comes, and the scroll event
   // comes after it. So an input that moves down keeps the last position, and
   // its scroll event still reads as a move down, which can land at the end.
-  const owner = (view: HTMLElement, down = false) => {
-    if (!down) lastTop.current = view.scrollTop
+  // An input that cannot move the view changes nothing (`inputMoves`).
+  const owner = (view: HTMLElement, down?: boolean) => {
+    if (!inputMoves(view, down)) return
+    if (down !== true) lastTop.current = view.scrollTop
     note("owner")
   }
   return (
     <MessageScrollerViewport
       ref={viewportRef}
       aria-label={label}
-      onWheel={(event) => owner(event.currentTarget, event.deltaY > 0)}
-      onTouchMove={(event) => owner(event.currentTarget)}
+      onWheel={(event) => {
+        // A wheel with no vertical part does not scroll the view.
+        if (event.deltaY !== 0) owner(event.currentTarget, event.deltaY > 0)
+      }}
+      onTouchStart={(event) => {
+        touchY.current = event.touches[0]?.clientY ?? null
+      }}
+      onTouchMove={(event) => {
+        const y = event.touches[0]?.clientY
+        const last = touchY.current
+        touchY.current = y ?? null
+        // A finger that moves up scrolls the view down.
+        if (y === undefined || last === null) owner(event.currentTarget)
+        else if (y !== last) owner(event.currentTarget, y < last)
+      }}
       onKeyDown={(event) => {
         if (!SCROLL_KEYS.has(event.key)) return
         const down =
@@ -315,7 +357,11 @@ export function ConversationContent({
             )
             const scroll = () => {
               const end = view.scrollHeight - view.clientHeight - view.scrollTop
-              if (moved && view.scrollTop < top - 0.5 && end > 0.5) owner(view)
+              // The view moved up already, so this skips `inputMoves`.
+              if (moved && view.scrollTop < top - 0.5 && end > 0.5) {
+                lastTop.current = view.scrollTop
+                note("owner")
+              }
               moved = false
               top = view.scrollTop
             }
