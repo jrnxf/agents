@@ -1566,6 +1566,30 @@ describe("the child steps", () => {
       },
     ])
   })
+
+  // Bug: a message from the phone shows as a notice on the Mac.
+  test("a message from another device of the owner shows as the owner's", () => {
+    const log = play([
+      {
+        turn: "a",
+        at: 0,
+        body: message("Fix the login bug", {
+          from: {
+            kind: "device",
+            device: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c",
+            name: "Pixel",
+            client: "web",
+          },
+        }),
+      },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Fixed.", 1 * s),
+      { turn: "a", at: 2 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 5 * s, clock })
+    expect(turn?.notices).toEqual([])
+    expect(turn?.messages.map((one) => one.text)).toEqual(["Fix the login bug"])
+  })
 })
 
 describe("the batched load", () => {

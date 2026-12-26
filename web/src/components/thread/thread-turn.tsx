@@ -7,6 +7,8 @@
 // `chat/client`) gives the data. This file only draws it.
 import {
   deliveryOf,
+  deviceOf,
+  fromLine,
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
@@ -608,6 +610,24 @@ function TakenLine({ draft }: { draft: string | undefined }) {
   )
 }
 
+/**
+ * "From your phone" over a message of another device of the owner (hub copy
+ * spec 6.1.4). Each device shows it, the Mac too. A message of the Mac has
+ * no `from`, so it shows none.
+ */
+function DeviceLine({ message }: { message: { from?: unknown } }) {
+  const device = deviceOf(message)
+  if (device === null) return null
+  return (
+    <span
+      data-slot="thread-message-from"
+      className="-mb-1 self-end meta-size text-muted-foreground"
+    >
+      {fromLine(device)}
+    </span>
+  )
+}
+
 /** The summaries of the thread list by id, for the live marks of children. */
 function useSummaries(): ReadonlyMap<string, ThreadRow> {
   const { all } = useThreadListSnapshot()
@@ -1027,6 +1047,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           // A message has no id of its own, and the messages never reorder.
           key={index}
         >
+          <DeviceLine message={message} />
           {message.attachments !== undefined &&
             message.attachments.length > 0 && (
               <ThreadFiles files={message.attachments} />
