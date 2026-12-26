@@ -11,6 +11,8 @@ import type { CredentialAction } from "@/api/credential-view"
 
 const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
 
+const LiveReadyContext = React.createContext(true)
+
 const CredentialsContext = React.createContext<{
   pools: ApiCredentialPause[]
   dispatch: React.Dispatch<CredentialAction>
@@ -31,7 +33,7 @@ export function LiveRunsProvider({
   onThreadsChange?: () => void
 }) {
   const client = useQueryClient()
-  const { runs, credentials, dispatchCredentials } = useLiveRuns(
+  const { runs, credentials, dispatchCredentials, ready } = useLiveRuns(
     (run) => {
       runChanged(client, {
         runId: run.id,
@@ -56,15 +58,26 @@ export function LiveRunsProvider({
   )
   return (
     <LiveRunsContext.Provider value={runs}>
-      <CredentialsContext.Provider value={paused}>
-        {children}
-      </CredentialsContext.Provider>
+      <LiveReadyContext.Provider value={ready}>
+        <CredentialsContext.Provider value={paused}>
+          {children}
+        </CredentialsContext.Provider>
+      </LiveReadyContext.Provider>
     </LiveRunsContext.Provider>
   )
 }
 
 export function useLive(): ApiLiveRun[] {
   return React.useContext(LiveRunsContext)
+}
+
+/**
+ * The live runs are known: the first snapshot came, or the stream is down.
+ * A screen that groups by live state waits for it, so a row does not move
+ * to another group after the first paint.
+ */
+export function useLiveReady(): boolean {
+  return React.useContext(LiveReadyContext)
 }
 
 /** The open pauses of the pools, and a dispatch for the answer of a check. */

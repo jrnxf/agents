@@ -718,12 +718,21 @@ export function startRunner(options: RunnerOptions): Runner {
     notify(thread)
   }
 
+  // One count for each task: a start that opens many threads, or a turn
+  // that streams many entries, calls this for each change, and the count
+  // reads every host.
+  let countQueued = false
   function countTurns() {
-    let turns = 0
-    for (const host of hosts.values()) {
-      if (!host.closed && host.turn() !== null) turns += 1
-    }
-    keepAwake.setTurns(turns)
+    if (countQueued) return
+    countQueued = true
+    queueMicrotask(() => {
+      countQueued = false
+      let turns = 0
+      for (const host of hosts.values()) {
+        if (!host.closed && host.turn() !== null) turns += 1
+      }
+      keepAwake.setTurns(turns)
+    })
   }
 
   function makeHost(thread: string): ThreadHost {

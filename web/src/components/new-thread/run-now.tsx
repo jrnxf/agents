@@ -1,14 +1,19 @@
 // The chips under the new thread composer: the agents that start with no
 // text, the one that ran last first. A chip starts a run at once. They fill
 // one row at every width, and a "more" chip lists the rest, with a search.
-// The row stays one row, and it saves its chips once they fit: the skeleton
-// of the next visit draws the same chips at the same width, so no chip moves
-// when the agents load. Only a fixed height keeps the heading of the
-// centered column still when the chips come.
+// When the chips do not fit, the times go first, from the last chip back,
+// then the chips move into "more". A chip with no time keeps it in its
+// title, and the more list shows it too. The row stays one row, and it saves
+// its chips once they fit: the skeleton of the next visit draws the same
+// chips at the same width, so no chip moves when the agents load. It saves
+// the next run of a chip, not its label, and the label is made when the row
+// draws, so the skeleton never draws a past time. Only a fixed height keeps
+// the heading of the centered column still when the chips come.
 import { ChevronDownIcon, PlayIcon } from "lucide-react"
 import * as React from "react"
 
 import { nextLabel } from "@/api/home-view"
+import { type NextRun, upcomingAt } from "@/api/new-thread-view"
 import { Button } from "@/components/ui/button"
 import {
   Combobox,
@@ -28,9 +33,18 @@ import { cn } from "@/lib/utils"
 
 import type { StartAgent } from "@/api/new-thread-view"
 
-/** The time of a next run on a chip: "18:00" today, else "Fri 07:00". */
-function whenLabel(atMs: number, nowMs: number): string {
-  return nextLabel(atMs, nowMs).replace(/^Today /, "")
+/**
+ * The time of a next run on a chip: "18:00" today, else "Fri 07:00". It is
+ * never a past time: a past slot gives the one after it. Undefined when the
+ * schedules have no slot to come.
+ */
+export function whenLabel(
+  next: NextRun | undefined,
+  nowMs: number,
+): string | undefined {
+  if (next === undefined) return undefined
+  const at = upcomingAt(next, nowMs)
+  return at === null ? undefined : nextLabel(at, nowMs).replace(/^Today /, "")
 }
 
 /**
@@ -40,7 +54,8 @@ function whenLabel(atMs: number, nowMs: number): string {
 const RUN_NOW_ROW = "new-thread-run-now-row"
 type RunNowRow = {
   width: number
-  chips: { name: string; at?: string }[]
+  /** `next`: the chip shows its time, made from it when the row draws. */
+  chips: { name: string; next?: NextRun }[]
   /** The agents of the more chip. 0: no more chip. */
   more: number
 }
@@ -53,6 +68,11 @@ export function useNoRunNowRow(none: boolean) {
   React.useEffect(() => {
     if (none) remember(RUN_NOW_ROW, { width: 0, chips: [], more: 0 })
   }, [none])
+}
+
+/** True when the row cuts the text of this element short. */
+function isCut(element: Element | null): boolean {
+  return element !== null && element.scrollWidth > element.clientWidth
 }
 
 /** The row of the chips, in the page and in its skeleton. */
@@ -82,7 +102,9 @@ function ChipFace({
         {name}
       </span>
       {at !== undefined && (
-        <span className="text-muted-foreground num">{at}</span>
+        <span data-agent-time className="text-muted-foreground num">
+          {at}
+        </span>
       )}
     </>
   )
@@ -139,7 +161,11 @@ function ChipBar({
  */
 export function RunNowSkeleton() {
   const row = React.useRef<HTMLDivElement>(null)
-  const [saved, setSaved] = React.useState<RunNowRow | null>(null)
+  // The saved row, and the time at which the skeleton read it: the labels
+  // are made for that time.
+  const [saved, setSaved] = React.useState<
+    (RunNowRow & { now: number }) | null
+  >(null)
   React.useLayoutEffect(() => {
     const node = row.current
     const last = recall<RunNowRow>(RUN_NOW_ROW)
@@ -147,9 +173,12 @@ export function RunNowSkeleton() {
       node !== null &&
       last !== null &&
       Array.isArray(last.chips) &&
+      // A row saved before the chips saved their next run holds a label,
+      // which can be past: the default bars draw in its place, once.
+      last.chips.every((chip) => !("at" in chip)) &&
       (last.chips.length === 0 || last.width === node.clientWidth)
     ) {
-      setSaved(last)
+      setSaved({ ...last, now: Date.now() })
     }
   }, [])
   // The page had no row: no bars, and no gap for them in the column.
@@ -169,7 +198,7 @@ export function RunNowSkeleton() {
         <>
           {saved.chips.map((chip) => (
             <ChipBar key={chip.name}>
-              <ChipFace name={chip.name} at={chip.at} />
+              <ChipFace name={chip.name} at={whenLabel(chip.next, saved.now)} />
             </ChipBar>
           ))}
           {saved.more > 0 && (
@@ -192,7 +221,7 @@ export function RunNow({
 }: {
   agents: readonly StartAgent[]
   /** The next scheduled run of each agent that has one. */
-  next: ReadonlyMap<string, number>
+  next: ReadonlyMap<string, NextRun>
   /** The agent whose start is on its way. */
   pending: string | null
   onRun: (agent: StartAgent) => void
@@ -201,29 +230,32 @@ export function RunNow({
 }) {
   const now = useMinute()
   const row = React.useRef<HTMLDivElement>(null)
-  // How many chips show. All of them first, then fewer until they and the
-  // more chip fit in one row. It counts again when the width changes. The
+  // How many chips show, and how many of them, from the first, show their
+  // time. All of them first. While the row does not fit, the last chip that
+  // shows drops its time, and a chip with no time moves into more. It
+  // counts again when the width changes. The
   // row is w-full for this: with mx-auto alone it is only as wide as its
   // chips, so a new width of the column does not reach the observer.
   // A new width makes a new object, so the count starts again even when all
   // the chips showed before.
-  const [fit, setFit] = React.useState({ shown: agents.length })
+  const [fit, setFit] = React.useState({
+    shown: agents.length,
+    timed: agents.length,
+  })
+  const label = (agent: StartAgent) => whenLabel(next.get(agent.id), now)
   // The count also starts again when the chips change after it: the agent
   // that ran last moves to the front, or a next run moves to another day
   // and its label grows. The reset happens in the render, so no frame shows
   // the old count with the new chips.
   const content = agents
-    .map((agent) => {
-      const at = next.get(agent.id)
-      return at === undefined ? agent.id : `${agent.id} ${whenLabel(at, now)}`
-    })
+    .map((agent) => `${agent.id} ${label(agent) ?? ""}`)
     .join("\n")
   const [fitFor, setFitFor] = React.useState(content)
   if (fitFor !== content) {
     setFitFor(content)
-    setFit({ shown: agents.length })
+    setFit({ shown: agents.length, timed: agents.length })
   }
-  const shown = fit.shown
+  const { shown, timed } = fit
   // The chips whose name the row cuts short, as on a phone at 200% zoom.
   // Each one gets its full name as a title.
   const [cut, setCut] = React.useState<ReadonlySet<string>>(new Set())
@@ -235,7 +267,7 @@ export function RunNow({
       const next = Math.round(entry?.contentRect.width ?? 0)
       if (next === known) return
       known = next
-      setFit({ shown: agents.length })
+      setFit({ shown: agents.length, timed: agents.length })
     })
     observer.observe(node)
     return () => observer.disconnect()
@@ -249,14 +281,33 @@ export function RunNow({
     if (node === null || fit.shown === 0) return
     // Only the buttons count: the chips and the more chip. The combobox also
     // puts a hidden input in the row, at the top 0, which is not a row.
-    const tops = new Set(
-      Array.from(
-        node.querySelectorAll<HTMLButtonElement>(":scope > button"),
-        (button) => button.offsetTop,
-      ),
+    const buttons = Array.from(
+      node.querySelectorAll<HTMLButtonElement>(":scope > button"),
     )
-    if (tops.size > 1) {
-      setFit({ shown: fit.shown - 1 })
+    const tops = new Set(buttons.map((button) => button.offsetTop))
+    // A row of one chip does not wrap: the chip shrinks, and its name is
+    // cut first. A cut name beside a time, or a face wider than its chip,
+    // does not fit either.
+    const squeezed = buttons.some(
+      (button) =>
+        button.scrollWidth > button.clientWidth ||
+        (button.querySelector("[data-agent-time]") !== null &&
+          isCut(button.querySelector("[data-agent-name]"))),
+    )
+    // The last chip that shows drops its time first, then moves into more.
+    // One chip with no time stays, and its name is cut.
+    const last = fit.shown - 1
+    const lastAgent = agents[last]
+    const dropTime =
+      fit.timed > last &&
+      lastAgent !== undefined &&
+      whenLabel(next.get(lastAgent.id), now) !== undefined
+    if ((tops.size > 1 || squeezed) && (dropTime || last > 0)) {
+      setFit(
+        dropTime
+          ? { shown: fit.shown, timed: last }
+          : { shown: last, timed: Math.min(fit.timed, last) },
+      )
       return
     }
     // The skeleton of the next visit draws this row. Only a row that differs
@@ -265,11 +316,13 @@ export function RunNow({
     const rest = agents.length - fit.shown
     const settled: RunNowRow = {
       width: node.clientWidth,
-      chips: agents.slice(0, fit.shown).map((agent) => {
-        const at = next.get(agent.id)
-        return at === undefined
+      chips: agents.slice(0, fit.shown).map((agent, index) => {
+        const run = next.get(agent.id)
+        return run === undefined ||
+          index >= fit.timed ||
+          whenLabel(run, now) === undefined
           ? { name: agent.id }
-          : { name: agent.id, at: whenLabel(at, now) }
+          : { name: agent.id, next: run }
       }),
       more: rest,
     }
@@ -281,8 +334,7 @@ export function RunNow({
     }
     const names = Array.from(
       node.querySelectorAll<HTMLElement>("[data-agent-name]"),
-      (name) =>
-        name.scrollWidth > name.clientWidth ? (name.textContent ?? "") : "",
+      (name) => (isCut(name) ? (name.textContent ?? "") : ""),
     ).filter((name) => name !== "")
     setCut((was) =>
       names.length === was.size && names.every((name) => was.has(name))
@@ -293,8 +345,9 @@ export function RunNow({
 
   if (agents.length === 0) return null
   const rest = agents.slice(shown)
-  const chip = (agent: StartAgent) => {
-    const at = next.get(agent.id)
+  const chip = (agent: StartAgent, index: number) => {
+    const at = label(agent)
+    const hidden = at !== undefined && index >= timed
     return (
       <Button
         key={agent.id}
@@ -306,15 +359,21 @@ export function RunNow({
         aria-label={
           at === undefined
             ? `Run ${agent.id} now`
-            : `Run ${agent.id} now, next run ${whenLabel(at, now)}`
+            : `Run ${agent.id} now, next run ${at}`
         }
-        title={cut.has(agent.id) ? agent.id : undefined}
+        title={
+          hidden
+            ? `${agent.id}, next run ${at}`
+            : cut.has(agent.id)
+              ? agent.id
+              : undefined
+        }
         disabled={pending !== null}
         onClick={() => onRun(agent)}
       >
         <ChipFace
           name={agent.id}
-          at={at === undefined ? undefined : whenLabel(at, now)}
+          at={hidden ? undefined : at}
           pending={pending === agent.id}
         />
       </Button>
@@ -368,13 +427,13 @@ export function RunNow({
             <ComboboxEmpty>No agent has this name.</ComboboxEmpty>
             <ComboboxList>
               {(agent: StartAgent) => {
-                const at = next.get(agent.id)
+                const at = label(agent)
                 return (
                   <ComboboxItem key={agent.id} value={agent}>
                     <span className="font-mono text-xs">{agent.id}</span>
                     {at !== undefined && (
                       <span className="text-xs text-muted-foreground num">
-                        next {whenLabel(at, now)}
+                        next {at}
                       </span>
                     )}
                     <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
