@@ -211,8 +211,15 @@ export function runStatusOf(state: ApiRunState): RunStatus {
   return state === "queued" ? "scheduled" : state
 }
 
+/**
+ * A spend: "$1.25", "$0.004" under a cent, and "<$0.001" for a spend that
+ * three decimals round to "$0.000", which reads as no spend at all.
+ */
 export function formatCost(usd: number): string {
-  return usd > 0 && usd < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`
+  if (usd > 0 && usd < 0.0005) return "<$0.001"
+  // Pick the form after the round, so $0.0097 reads "$0.01", not "$0.010".
+  const mills = Math.round(usd * 1000) / 1000
+  return mills > 0 && mills < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`
 }
 
 const TRIGGER_WORD: Record<ApiRun["trigger"]["kind"], Run["trigger"]> = {

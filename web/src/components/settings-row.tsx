@@ -145,3 +145,23 @@ export function ChoiceSkeleton({ className }: { className: string }) {
 export function SwitchSkeleton() {
   return <Skeleton aria-hidden className="h-[18.4px] w-8" />
 }
+
+/**
+ * The place of a whole row while its value loads: the title, the line under
+ * it and a button, in the size of a row with a description.
+ */
+export function SettingRowSkeleton() {
+  return (
+    <div className="flex min-h-13 items-center gap-4 py-2 not-first:border-t">
+      <div className="flex grow flex-col gap-0.5">
+        <div className="flex h-5 items-center">
+          <Skeleton className="h-3.5 w-32" />
+        </div>
+        <div className="flex h-4.5 items-center">
+          <Skeleton className="h-3 w-56" />
+        </div>
+      </div>
+      <Skeleton className="h-7 w-24" />
+    </div>
+  )
+}
