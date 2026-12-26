@@ -63,10 +63,7 @@ export function repositoryMarkRoutes(deps: {
             {}
           return json({ images } satisfies RepositoryImagesResponse)
         }
-        const body: RepositoryMarksResponse = {
-          marks: await listRepositoryMarks(db),
-        }
-        return json(body)
+        return json(await markBody(db))
       },
     },
     {
@@ -149,7 +146,11 @@ export function repositoryMarkRoutes(deps: {
 }
 
 async function markBody(db: Db): Promise<RepositoryMarksResponse> {
-  return { marks: await listRepositoryMarks(db) }
+  const [marks, profiles] = await Promise.all([
+    listRepositoryMarks(db),
+    listCurrentProfiles(db),
+  ])
+  return { marks, profiled: profiles.map((profile) => profile.repository) }
 }
 
 // The body of an upload, up to MARK_MAX_BYTES. The Content-Length decides

@@ -32,8 +32,9 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { protocolClient } from "@/api/protocol-source"
+import { sourceClient } from "@/api/protocol-source"
 import { ShownText } from "@/components/shown-text"
+import { TaskMark } from "@/components/task-mark"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { reducedMotion } from "@/hooks/use-media-query"
@@ -655,7 +656,9 @@ export function useRowCommands(
     void rowCommands.once(rowCommandKey(id, command), async () => {
       setSent({ key: shownKey, state: "pending" })
       try {
-        const client = await protocolClient()
+        // The source of the row takes its command: the runner of this
+        // Mac, or the mailbox of the hub for a thread of the copy.
+        const client = await sourceClient(thread.sourceKind)
         if (client === null) {
           setSent(null)
           onOpen()
@@ -787,17 +790,20 @@ export function BandSide({
             className="flex min-w-0 flex-col items-start gap-2"
           >
             <div className="flex max-w-full min-w-0 flex-col items-start gap-1">
-              <span
-                data-slot="owner-label"
-                data-who={owner.who}
-                data-case={owner.case}
-                className={cn(
-                  "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
-                  ownerFill[owner.who],
-                )}
-              >
-                <OwnerMark who={owner.who} />
-                {owner.label}
+              <span className="flex max-w-full items-center gap-1.5">
+                <span
+                  data-slot="owner-label"
+                  data-who={owner.who}
+                  data-case={owner.case}
+                  className={cn(
+                    "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
+                    ownerFill[owner.who],
+                  )}
+                >
+                  <OwnerMark who={owner.who} />
+                  {owner.label}
+                </span>
+                <TaskMark tasks={thread.summary.tasks} />
               </span>
               <span
                 data-slot="owner-text"
