@@ -256,12 +256,17 @@ function Fold({
   turn,
   fold,
   steps,
+  holding,
 }: {
   turn: ThreadTurn
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
+  /** The live row holds its label: the line says "Working" until it goes. */
+  holding: boolean
 }) {
-  const waiting = fold.live && turn.waiting
+  // While a label holds (up to 600ms after a card shows), the live row
+  // still shimmers under the line, so the line shimmers too.
+  const waiting = fold.live && turn.waiting && !holding
   // Screen readers hear the change of the line once: the text of a button
   // that changes is not read out. Nothing is said before a first wait.
   const [waited, setWaited] = React.useState(waiting)
@@ -1106,6 +1111,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           turn={turn}
           fold={holding ? { ...turn.fold, live: true } : turn.fold}
           steps={turn.steps}
+          holding={holding}
         />
       )}
       <ChildSteps steps={turn.steps} summaries={summaries} />
