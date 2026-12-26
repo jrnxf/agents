@@ -23,6 +23,7 @@ import {
   parseProbe,
   parseScript,
   REMOTE_FOLDER,
+  startScript,
   REMOVE_SCRIPT,
   STOP_SCRIPT,
 } from "./install"
@@ -82,23 +83,28 @@ function setup(options: { sum: "good" | "bad" | "none" }) {
     )
   }
   const sum = Bun.which("sha256sum") === null ? "shasum" : "sha256sum"
-  const run = (script: string) => {
+  const run = (script: string, env: Record<string, string> = {}) => {
     const result = Bun.spawnSync(["sh", "-s"], {
       stdin: new TextEncoder().encode(script),
       env: {
         HOME: home,
         RELEASE: release,
         PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        ...env,
       },
     })
-    return { status: result.exitCode, stdout: result.stdout.toString() }
+    return {
+      status: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    }
   }
   const install = () =>
     run(
       installScript({ version: VERSION, asset: ASSET, download: "curl", sum }),
     )
   const binary = join(home, REMOTE_FOLDER, "versions", VERSION, "tiller-runner")
-  return { home, run, install, binary }
+  return { home, bin, run, install, binary }
 }
 
 test("a download that matches SHA256SUMS is kept with mode 700 and started, and the next install keeps it", () => {
@@ -125,6 +131,106 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
   expect(install().status).toBe(0)
   expect(statSync(binary).mtimeMs).toBe(before)
   expect(existsSync(join(home, "ran"))).toBe(true)
+})
+
+/**
+ * A fake systemd on Linux: `uname` says Linux, `loginctl` gives the linger
+ * of `$HOME/linger`, `systemctl --user` fails as with no user bus when
+ * `$HOME/nobus` exists, and `systemd-run` runs the command as the real one
+ * does, with the error of the real one for a unit name that is loaded.
+ */
+function fakeSystemd(bin: string) {
+  writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n", { mode: 0o755 })
+  writeFileSync(
+    join(bin, "loginctl"),
+    '#!/bin/sh\ncat "$HOME/linger" 2>/dev/null || echo no\n',
+    { mode: 0o755 },
+  )
+  writeFileSync(
+    join(bin, "systemctl"),
+    `#!/bin/sh
+if [ -e "$HOME/nobus" ]; then
+  echo 'Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined (consider using --machine=<user>@.host --user to connect to bus of other user)' >&2
+  exit 1
+fi
+echo PATH=/usr/bin
+`,
+    { mode: 0o755 },
+  )
+  writeFileSync(
+    join(bin, "systemd-run"),
+    `#!/bin/sh
+unit=""
+while [ $# -gt 0 ]; do
+  case "$1" in --unit=*) unit=\${1#--unit=} ;; --*) ;; *) break ;; esac
+  shift
+done
+if grep -qxF "$unit" "$HOME/units" 2>/dev/null; then
+  echo "Failed to start transient scope unit: Unit $unit.scope was already loaded or has a fragment file." >&2
+  exit 1
+fi
+printf '%s\\n' "$unit" >> "$HOME/units"
+exec "$@"
+`,
+    { mode: 0o755 },
+  )
+}
+
+test("with linger on, each start runs in a user scope of its own name", () => {
+  const { home, bin, run, install } = setup({ sum: "good" })
+  fakeSystemd(bin)
+  writeFileSync(join(home, "linger"), "yes\n")
+  expect(parseScript(install().stdout)).toMatchObject({
+    scope: "kept",
+    start: { status: "up" },
+  })
+  const started = run(startScript(VERSION))
+  expect(started.status).toBe(0)
+  expect(parseScript(started.stdout)).toMatchObject({
+    scope: "kept",
+    start: { status: "up" },
+  })
+  const units = readFileSync(join(home, "units"), "utf8").trim().split("\n")
+  expect(units).toHaveLength(2)
+  expect(new Set(units).size).toBe(2)
+})
+
+test("with linger off, or a user manager that does not answer, the start runs outside a scope", () => {
+  const { home, bin, run, install } = setup({ sum: "good" })
+  fakeSystemd(bin)
+  // With linger off, the user manager stops after the last session and
+  // takes each scope in it, so a scope would end a runner that lives now.
+  expect(parseScript(install().stdout)).toMatchObject({
+    scope: "no-linger",
+    start: { status: "up" },
+  })
+  writeFileSync(join(home, "linger"), "yes\n")
+  writeFileSync(join(home, "nobus"), "")
+  const output = parseScript(run(startScript(VERSION)).stdout)
+  expect(output).toMatchObject({ scope: "none", start: { status: "up" } })
+  expect(output.scopeError).toStartWith(
+    "Failed to connect to user scope bus via local transport",
+  )
+  expect(existsSync(join(home, "units"))).toBe(false)
+})
+
+test("a start in a scope passes on the exit code and the stderr of start", () => {
+  const { home, bin, run, install, binary } = setup({ sum: "good" })
+  fakeSystemd(bin)
+  writeFileSync(join(home, "linger"), "yes\n")
+  expect(install().status).toBe(0)
+  writeFileSync(
+    binary,
+    `#!/bin/sh\necho 'the store is locked' >&2\nprintf '%s\\n' '{"ok":false,"action":"start","error":"The runner did not start."}'\nexit 1\n`,
+    { mode: 0o700 },
+  )
+  const failed = run(startScript(VERSION))
+  expect(failed.status).toBe(1)
+  expect(parseScript(failed.stdout)).toMatchObject({
+    scope: "kept",
+    startError: "The runner did not start.",
+  })
+  expect(failed.stderr).toContain("the store is locked")
 })
 
 test("a download that does not match SHA256SUMS is removed and never runs", () => {

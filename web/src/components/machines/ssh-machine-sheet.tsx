@@ -390,7 +390,11 @@ export function machineNotices(
       `${machine.host} runs runner ${machine.version}, and this app is ${appVersion}. To run ${appVersion}, remove the runner from the host, then add the machine again.`,
     )
   }
-  if (machine.stopsAtLogout) {
+  if (machine.stopsAtLogout && machine.logoutScope === "no-linger") {
+    notices.push(
+      `${machine.host} ends your processes at logout, and linger is off for your user, so the runner stops at logout. To keep it, run loginctl enable-linger on the host: each start after that puts the runner in a user scope that lives past a logout. With no polkit on the host, the host admin runs sudo loginctl enable-linger <user>.`,
+    )
+  } else if (machine.stopsAtLogout && machine.logoutScope === null) {
     notices.push(
       `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Linger does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file under /etc/systemd/logind.conf.d/ and reload systemd-logind. This changes every user on the host.`,
     )
