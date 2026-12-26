@@ -60,9 +60,8 @@ const KEPT: Record<string, readonly string[]> = {
   ],
   "docs/host.md": [
     "### Move the relay from `agents-relay`",
-    "A host set up before the rename has the Worker and the queue `agents-relay` and the route `/agents/*`. The relay of this release has the name `tiller-relay` and takes only `/tiller/`. Do this move once, after the deploy of the release. No delivery is lost: the new queue keeps each message for 14 days until the service pulls it.",
-    "6. Wait until the old queue is empty. `bunx wrangler queues info agents-relay` shows the count of messages.",
-    "9. Delete the old Worker with its route, then the old queue with `bunx wrangler queues delete agents-relay`.",
+    "A host set up before the rename has the Worker and the queue `agents-relay` and the route `/agents/*`. The relay of this release has the name `tiller-relay`, writes to the queue `tiller-relay` and takes only `/tiller/`. Do this move once. No delivery is lost: the new queue keeps each message for 14 days until the service pulls it, and GitHub can redeliver an event of the past 3 days.",
+    "9. Remove the route `hooks.example.com/agents/*` from the Worker. Delete the old queue with `bunx wrangler queues delete agents-relay`.",
   ],
   "runner/launchd/paths.ts": [`export const OLD_BINARY_FILE = "agents-runner"`],
   "docs/decisions/0016-the-app-is-named-tiller.md": [

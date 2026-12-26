@@ -596,17 +596,22 @@ Do the relay setup first, because the GitHub App needs the URL of the relay. Run
 
 ### Move the relay from `agents-relay`
 
-A host set up before the rename has the Worker and the queue `agents-relay` and the route `/agents/*`. The relay of this release has the name `tiller-relay` and takes only `/tiller/`. Do this move once, after the deploy of the release. No delivery is lost: the new queue keeps each message for 14 days until the service pulls it.
+A host set up before the rename has the Worker and the queue `agents-relay` and the route `/agents/*`. The relay of this release has the name `tiller-relay`, writes to the queue `tiller-relay` and takes only `/tiller/`. Do this move once. No delivery is lost: the new queue keeps each message for 14 days until the service pulls it, and GitHub can redeliver an event of the past 3 days.
 
-1. Do steps 3, 4 and 5 of "Relay setup" for the new queue.
-2. Do step 6 of "Relay setup" for a new Worker. The Worker name is `tiller-relay`.
-3. Give the new Worker each `WEBHOOK_SECRET_*` secret of the old Worker, with the same value, as in step 7.
-4. Add the route `hooks.example.com/tiller/*` to the new Worker, as in step 9.
-5. Set the webhook URL of the GitHub App to `https://hooks.example.com/tiller/<agent id or source>`. New deliveries now wait in the new queue.
-6. Wait until the old queue is empty. `bunx wrangler queues info agents-relay` shows the count of messages.
-7. Set `CLOUDFLARE_RELAY_QUEUE_ID` in the deploy vault to the ID of the new queue, from `bunx wrangler queues info tiller-relay`, and deploy again. The queue token and the account ID stay.
+Before the merge of the release:
+
+1. Rename the Worker in the dashboard: select the Worker > Settings > General > Name, and enter `tiller-relay`. The Worker keeps its secrets, its route, its queue binding and its Builds connection. If Workers Builds opens a pull request about a name conflict, close it.
+2. Do steps 3, 4 and 5 of "Relay setup" for the new queue `tiller-relay`. The deploy of the release fails while this queue does not exist.
+3. Add the route `hooks.example.com/tiller/*` to the Worker, as in step 9 of "Relay setup". Keep the old route for now.
+
+After the merge:
+
+4. Wait for the Workers Build of `tiller-relay` to pass. From now on, the Worker writes to the new queue and answers 404 on `/agents/`.
+5. At once, set the webhook URL of the GitHub App to `https://hooks.example.com/tiller/<agent id or source>`. Redeliver each delivery that failed between steps 4 and 5 (see "Redeliver events").
+6. Wait until the Relay card on the Machine screen shows a good pull after step 4. The old queue gets no new message, so the service empties it.
+7. Set `CLOUDFLARE_RELAY_QUEUE_ID` in the deploy vault to the ID of the new queue, from `bunx wrangler queues list`, and deploy again. The queue token and the account ID stay.
 8. Change the path of the rate limiting rule to `/tiller/`, if the zone has one.
-9. Delete the old Worker with its route, then the old queue with `bunx wrangler queues delete agents-relay`.
+9. Remove the route `hooks.example.com/agents/*` from the Worker. Delete the old queue with `bunx wrangler queues delete agents-relay`.
 
 ### GitHub App setup
 
