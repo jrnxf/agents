@@ -223,7 +223,7 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
       {fields.map((field, index) => (
         <React.Fragment key={`${index}:${field.label}`}>
           <dt className="text-muted-foreground">{field.label}</dt>
-          <dd className="max-h-40 min-w-0 overflow-y-auto wrap-break-word whitespace-pre-wrap text-foreground">
+          <dd className="min-w-0 wrap-break-word whitespace-pre-wrap text-foreground">
             <ShownText
               text={field.value}
               parts={partsAt(card.parts?.fields, index, fields.length)}
@@ -339,13 +339,24 @@ export function ApprovalCardView({
       data-approval-id={card.id}
       aria-busy={busy}
       aria-label={`Wants to run ${card.toolName}`}
-      // On a short screen the card takes the room above the composer and
-      // scrolls inside. The floor keeps the buttons and a line above them.
-      className="min-h-24"
+      // It shrinks to the room above the composer, with no floor: a floor
+      // ran over the composer in a dock that shrinks. A long text scrolls
+      // in the card, and the card keeps the turns half of a tall window. The
+      // 29rem fit the usual card at the narrowest width (449px). The clip
+      // holds the scroll thumb, which is a frame late to size when the text
+      // starts to overflow.
+      className="max-h-[max(50dvh,29rem)] min-h-0 overflow-hidden"
     >
-      {/* The ring of a focused button needs 4px beside the content. */}
-      <ScrollArea className="-mx-1 h-auto w-auto" data-slot="approval-scroll">
-        <div className="flex flex-col gap-1.5 px-1">
+      {/* On a short screen the card takes the room above the composer and
+          its text scrolls, in one scroller. The ring of a focused button
+          needs 4px on each side, so the scroll reaches 4px into the card
+          padding. The gutter keeps the bar off the buttons. */}
+      <ScrollArea
+        className="group/approval -m-1 h-auto w-auto"
+        data-slot="approval-scroll"
+        scrollbarGutter
+      >
+        <div className="flex flex-col gap-1.5 p-1">
           <CardHead>
             <ShieldIcon aria-hidden />
             <span className="min-w-0 truncate">
@@ -366,7 +377,7 @@ export function ApprovalCardView({
           {effect !== "" && (
             // text-ui takes the place of the 20px line of CardText (thread-screens
             // 24), so the line height comes back here.
-            <CardText className="max-h-40 overflow-y-auto text-ui leading-5 text-muted-foreground">
+            <CardText className="text-ui leading-5 text-muted-foreground">
               <ShownText text={effect} parts={card.parts?.effect} />
             </CardText>
           )}
@@ -377,8 +388,10 @@ export function ApprovalCardView({
           <div
             ref={actionsRef}
             data-slot="approval-actions"
-            // The buttons stay at the end of the card while its text scrolls.
-            className="sticky bottom-0 flex flex-wrap items-center gap-1.5 bg-card pt-1"
+            // The buttons stay at the end of the card while its text scrolls,
+            // with room for their ring under them. A fade above them shows
+            // that more text is under them.
+            className="sticky bottom-0 -mb-1 flex flex-wrap items-center gap-1.5 bg-card pt-1 pb-1 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-linear-to-t before:from-card before:opacity-0 group-data-overflow-y-end/approval:before:opacity-100"
           >
             {approvalButtons(card).map((button) => (
               <Button
