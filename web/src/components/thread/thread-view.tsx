@@ -655,6 +655,11 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
   const phone = useIsPhone()
   const head = useSummaryHead(threadId)
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
+  // The place of the drawer, on the rule of the view (terminalOn): the
+  // shell and a thread of this Mac.
+  const drawer = shell !== undefined &&
+    threadId !== undefined &&
+    head?.place === "This Mac" && <TerminalDrawerSkeleton threadId={threadId} />
   if (phone) {
     return (
       <div
@@ -667,6 +672,7 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
           <ThreadTurnsSkeleton />
         </div>
         <ThreadComposerSkeleton />
+        {drawer}
       </div>
     )
   }
@@ -704,9 +710,7 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
             <ThreadTurnsSkeleton />
           </div>
           <ThreadComposerSkeleton />
-          {shell !== undefined && threadId !== undefined && (
-            <TerminalDrawerSkeleton threadId={threadId} />
-          )}
+          {drawer}
         </div>
         {panelOpen && <ThreadPanelSkeleton />}
       </div>
