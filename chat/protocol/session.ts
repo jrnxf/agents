@@ -595,7 +595,9 @@ export type SessionInfo = {
   changes?: PlaceChanges | "reading"
   /**
    * The commands and skills of the agent, from the driver, for the slash
-   * menu. Not in the log. Left out when the driver gave none yet.
+   * menu. Not in the log. Left out when the driver gave none yet, and by a
+   * runner stream when the list is the one of its last frame: a reader
+   * keeps the list it has (runner issue 55).
    */
   commands?: SlashCommand[]
   /**

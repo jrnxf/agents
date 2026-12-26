@@ -21,6 +21,7 @@ import {
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
   seenBodySchema,
+  type SlashCommand,
   type SourceInfo,
 } from "@jrnxf/tiller/chat/protocol"
 import { disposition } from "@jrnxf/tiller/chat/server"
@@ -47,6 +48,7 @@ import { readLimits } from "../limits/read"
 import { providers } from "../providers"
 import { FolderMissing, FolderTooWide } from "../repositories/list"
 import { openTerminals, type Terminals } from "../terminal/terminals"
+import { sameCommands } from "../thread/slash-commands"
 import { runnerCommand } from "./runner-commands"
 import { terminalPaths } from "./terminal-paths"
 
@@ -171,6 +173,32 @@ function clearPath(path: string) {
 function sse(name: string, data: unknown, id?: string): string {
   const line = id === undefined ? "" : `id: ${id}\n`
   return `event: ${name}\n${line}data: ${JSON.stringify(data)}\n\n`
+}
+
+/**
+ * The SSE messages of one stream of a thread. A `session` frame holds the
+ * slash command list only when it differs from the last list of this stream
+ * (runner issue 55): the list is up to 64KiB, and most state changes keep
+ * it. A list that goes away goes as an empty list. A reset starts again, as
+ * the reader drops its state.
+ */
+function threadMessages(): (frame: StreamFrame) => string | null {
+  let sent: readonly SlashCommand[] | null = null
+  return (frame) => {
+    if (frame.type === "reset") sent = null
+    if (frame.type !== "state") return threadMessage(frame)
+    const { commands, ...state } = frame.state
+    const list = commands ?? []
+    if (sent !== null && sameCommands(sent, list)) {
+      return sse("session", { ...state, type: "session" })
+    }
+    const first = sent === null
+    sent = list
+    // A first frame with no list leaves the field out, as before.
+    return first && commands === undefined
+      ? sse("session", { ...state, type: "session" })
+      : sse("session", { ...state, commands: list, type: "session" })
+  }
 }
 
 /** The SSE message of a frame of the stream of a thread, or null at its end. */
@@ -584,7 +612,7 @@ export function startServer(options: ServerOptions): RunnerServer {
       return problem(404, "thread_unknown", "This runner holds no such thread.")
     }
     const clock = sse("clock", { type: "clock", now: Date.now() })
-    return stream(request, source, threadMessage, clock)
+    return stream(request, source, threadMessages(), clock)
   }
 
   // The repository list and the trust marks (runner spec 5.11), on the

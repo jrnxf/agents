@@ -533,6 +533,47 @@ describe("the server on the Unix socket", () => {
     expect(existsSync(path)).toBe(false)
   })
 
+  // Runner issue 55: each session frame held the whole slash command list,
+  // up to about 36KB, also when only the state of the turn changed.
+  test("a stream sends the slash command list only when it changes", async () => {
+    const h = harness()
+    h.hold = true
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    await waitFor(() => h.drivers.length === 1, "the driver")
+    const driver = h.drivers[0]
+    if (driver === undefined) throw new Error("No driver.")
+    await driver.held()
+    const listed = (name: string) => [
+      { name, description: `The ${name} command.`, source: "agent" as const },
+    ]
+    const commandsOf = (message: Message) =>
+      (message.data as { commands?: unknown }).commands
+    driver.reportCommands(listed("review"))
+
+    const stream = messages(await h.get(`/v1/threads/${thread}/events`))
+    const first = await readUntil(stream, (m) => m.name === "session")
+    expect(commandsOf(first.at(-1) as Message)).toEqual(listed("review"))
+    // The end of the turn changes the state, not the list.
+    driver.release()
+    const turn = await readUntil(stream, (m) => m.name === "result")
+    const end = await readUntil(stream, (m) => m.name === "session")
+    const later = [...turn, ...end].filter((m) => m.name === "session")
+    expect(later.length).toBeGreaterThan(0)
+    for (const message of later) expect(commandsOf(message)).toBeUndefined()
+
+    driver.reportCommands(listed("plan"))
+    const changed = await readUntil(stream, (m) => m.name === "session")
+    expect(commandsOf(changed.at(-1) as Message)).toEqual(listed("plan"))
+    await stream.return(undefined)
+
+    // A new stream gets the list in its first session frame.
+    const next = messages(await h.get(`/v1/threads/${thread}/events`))
+    const opened = await readUntil(next, (m) => m.name === "session")
+    expect(commandsOf(opened.at(-1) as Message)).toEqual(listed("plan"))
+    await next.return(undefined)
+  })
+
   test("a quiet stream closes after about 10s", async () => {
     const h = harness()
     const thread = crypto.randomUUID()
