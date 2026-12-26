@@ -6,6 +6,7 @@
 import {
   formatDuration,
   createThreadTurnsCache,
+  HOST_RUNNER,
   limitResetsOf,
   repositoryLabel,
   shownState,
@@ -608,7 +609,7 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     (one) => one.id === threadId,
   )
   const fromHub = [...(hubLoaded ?? []), ...(hubArchived ?? [])].find(
-    (one) => one.id === threadId,
+    (one) => one.runner !== HOST_RUNNER && one.id === threadId,
   )
   const summary = row?.summary ?? fromRunner ?? fromHub
   if (summary === undefined) return null

@@ -2,6 +2,7 @@
 // `/threads/$threadId`, serves each thread: the thread source decides if an
 // id opens the thread view or the run page (thread screens spec 6.3, item
 // 8). The thread route opens this page when the source holds the id.
+import { HOST_RUNNER, type ThreadRow } from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import { useRouterState } from "@tanstack/react-router"
 import * as React from "react"
@@ -33,8 +34,6 @@ import { ThreadComposer } from "@/components/thread/thread-composer"
 import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadPlanLine } from "@/components/thread/thread-plan-line"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
-
-import type { ThreadRow } from "@jrnxf/tiller/chat/client"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -230,8 +229,11 @@ export function ThreadPending({ threadId }: { threadId: string }) {
       <ThreadViewSkeleton threadId={threadId} />
     )
   }
-  const holds = (list: readonly { id: string }[] | undefined) =>
-    list?.some((thread) => thread.id === threadId) ?? false
+  // A host thread rides in the hub list, but it opens in the run page.
+  const holds = (list: readonly { id: string; runner: string }[] | undefined) =>
+    list?.some(
+      (thread) => thread.runner !== HOST_RUNNER && thread.id === threadId,
+    ) ?? false
   if ([threads, archived, hubThreads, hubArchived].some(holds)) {
     return <ThreadViewSkeleton threadId={threadId} />
   }
