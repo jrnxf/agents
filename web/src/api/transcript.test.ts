@@ -567,6 +567,8 @@ describe("formats", () => {
     expect(formatCost(0.0042)).toBe("$0.004")
     expect(formatCost(0.0231)).toBe("$0.02")
     expect(formatCost(0.0003)).toBe("<$0.001")
+    // Three decimals round $0.0097 up to a cent, so it takes the cent form.
+    expect(formatCost(0.0097)).toBe("$0.01")
   })
 })
 
