@@ -659,7 +659,8 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
   /**
    * The file is in a folder that the runner cannot search, and the index
    * holds it, so nobody can tell whether it changed. Not on the wire: the
-   * branch row of the path then gets no `uncommitted` mark.
+   * uncommitted view leaves the row out, and the branch row of the path
+   * gets no `uncommitted` mark.
    */
   unknown?: true
 }
@@ -1613,7 +1614,13 @@ async function readWith(
   const uncommitted = rowsOf(headDiff, untracked)
   const branch = baseDiff === null ? null : rowsOf(baseDiff, untracked)
   const views = {
-    uncommitted: capped(uncommitted.values()),
+    // A row of a closed folder whose file the index holds as in HEAD is no
+    // known change (`unknown`): the next commit does not change the file,
+    // so the uncommitted view leaves it out. A staged removal or a staged
+    // edit stays.
+    uncommitted: capped(
+      [...uncommitted.values()].filter((row) => row.unknown !== true),
+    ),
     branch:
       branch === null
         ? null

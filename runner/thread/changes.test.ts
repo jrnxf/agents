@@ -145,7 +145,8 @@ describe("readChanges", () => {
   // Bug: git diff --numstat stops at a tracked file that it cannot read
   // (mode 000), so the read threw and the view showed nothing, while git
   // status warns and goes on. And a folder that the runner cannot search
-  // listed its files as deleted.
+  // listed its files as deleted: an unchanged file there is no change, so
+  // the commit dialog counted it as a file to commit from a terminal.
   test.skipIf(process.getuid?.() === 0)(
     "lists the changes with no counts when git cannot read a file or a folder",
     async () => {
@@ -165,13 +166,6 @@ describe("readChanges", () => {
         expect(changes?.uncommitted.files).toEqual([
           { path: ".gitattributes", added: 0, removed: 0, uncounted: true },
           { path: "a.txt", added: 2, removed: 1 },
-          {
-            path: "sub/f.txt",
-            added: 0,
-            removed: 0,
-            uncounted: true,
-            unsearchable: true,
-          },
         ])
       } finally {
         chmodSync(join(folder, ".gitattributes"), 0o644)
@@ -256,7 +250,7 @@ describe("readChanges", () => {
             uncounted: true as const,
             unsearchable: true as const,
           }
-          expect(changes?.uncommitted.files).toEqual([row])
+          expect(changes?.uncommitted.files).toEqual([])
           expect(changes?.branch?.files).toEqual([row])
         } finally {
           chmodSync(join(folder, "sub"), 0o755)
