@@ -41,7 +41,7 @@ import {
   stat,
   utimes,
 } from "node:fs/promises"
-import { homedir, tmpdir, userInfo } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -391,234 +391,85 @@ const MATCH_CAP = 2048
 
 /**
  * The places that the cause of a failed read must not show as they are:
- * the folder (and its real path, after links), the home folder of the
- * runner (and its real path), and the name of the runner's user.
+ * the folder and the home folder of the runner, each by its path and its
+ * real path, after links.
  */
 export type HiddenRoots = {
   readonly folders: readonly string[]
   readonly homes: readonly string[]
-  readonly user: string
 }
 
 /** The home folder of the runner and its real path, found once. */
 let runnerHomes: readonly string[] | null = null
 
-/** The roots of the runner, with the folder paths `folders`. */
+/** The roots of the runner, with the folder paths `folders`. Never throws. */
 export function runnerRoots(folders: readonly string[] = []): HiddenRoots {
   if (runnerHomes === null) {
-    const home = homedir()
-    let real = home
+    const homes: string[] = []
     try {
-      real = realpathSync.native(home)
+      const home = homedir()
+      homes.push(home)
+      homes.push(realpathSync.native(home))
     } catch {
-      // No real path: the home path alone.
+      // No home, or no real path: the paths found so far.
     }
-    runnerHomes = [home, real]
+    runnerHomes = homes
   }
-  let user = ""
-  try {
-    user = userInfo().username
-  } catch {
-    // No user entry (a container with no passwd line): no name to hide.
-  }
-  return { folders, homes: runnerHomes, user }
+  return { folders, homes: runnerHomes }
 }
 
-/** A character that can go on with a file name. */
+/** A character that goes on with a file name. */
 const NAME_ON = /[\p{L}\p{N}_+-]/u
 
-/** A character that can start the rest of a path after a "/". */
-const PATH_ON = /[\p{L}\p{N}_.+\-~@$([{]/u
-
-/** A character before a path that is not part of a longer path. */
-const PATH_BEFORE = /[\p{L}\p{N}_.+\-/\\]/u
-
-/** A letter or a digit: a user name with one next to it is another word. */
-const LETTER = /[\p{L}\p{N}]/u
-
-/** True when a path part ends at `at`: the end, a "/", or no name goes on. */
+/** True when a path part ends at `at`: the end, or no name goes on. */
 function partEnds(text: string, at: number): boolean {
   const next = text.charAt(at)
-  if (next === "") return true
   if (next === ".") return !NAME_ON.test(text.charAt(at + 1))
-  return !NAME_ON.test(next)
-}
-
-/** True when the character at `at` is part of a file name ("a-b.c"). */
-function inName(text: string, at: number): boolean {
-  const char = text.charAt(at)
-  if (char === ".") {
-    return (
-      NAME_ON.test(text.charAt(at - 1)) && NAME_ON.test(text.charAt(at + 1))
-    )
-  }
-  return char !== "" && NAME_ON.test(char)
+  return next === "" || !NAME_ON.test(next)
 }
 
 /**
- * True when a path in the folder ends at `at`: the end, a quote, a URL, or a
- * new absolute path after a space. So a part with a space ("my dir/a.ts")
- * stays in the path.
- */
-function tailEnds(text: string, at: number): boolean {
-  const char = text.charAt(at)
-  if (char === "" || /['"`<>]/.test(char)) return true
-  if (text.startsWith("://", at)) return true
-  if (!/\s/.test(char)) return false
-  const next = text.charAt(at + 1)
-  return (
-    next === "/" ||
-    next === "\\" ||
-    next === "~" ||
-    /^[A-Za-z]:[/\\]/.test(text.slice(at + 1, at + 4))
-  )
-}
-
-/** A place in a text to swap for other text. */
-type Swap = { start: number; end: number; to: string }
-
-/** Each place where `needle` stands in `text`. */
-function each(text: string, needle: string): number[] {
-  const found: number[] = []
-  let at = text.indexOf(needle)
-  while (at !== -1) {
-    found.push(at)
-    at = text.indexOf(needle, at + 1)
-  }
-  return found
-}
-
-/** `text` as a pattern that matches it as it is. */
-function literal(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")
-}
-
-/**
- * Where the swap of a root that stands at `start` begins, or -1 when the
- * root is part of a longer path. A root after "//" or "file://" takes them
- * along, so "file:///home/<name>/x" reads "~/x".
- */
-function rootStart(text: string, start: number): number {
-  if (start === 0 || !PATH_BEFORE.test(text.charAt(start - 1))) return start
-  let from = start
-  while (from > 0 && text.charAt(from - 1) === "/") from--
-  if (from === start) return -1
-  if (
-    text.slice(Math.max(0, from - 5), from).toLowerCase() === "file:" &&
-    !NAME_ON.test(text.charAt(from - 6))
-  ) {
-    from -= 5
-  }
-  return from > 0 && PATH_BEFORE.test(text.charAt(from - 1)) ? -1 : from
-}
-
-/** True when `text` holds a ".." part: a path that leaves the folder. */
-const UP = /(^|[/\\])\.\.([/\\]|$)/
-
-/**
- * `text` with the exact prefixes of `roots` swapped (thread protocol spec
- * 5.3): the folder for nothing, so a path in it reads relative ("." for the
- * folder itself, "this folder" at the end of a sentence), the home folder
- * for "~", and each path part that holds the user name, in any case, for
- * "…". A part of a path in the folder keeps the name: it names a file of
- * the place, not the user. Every other character stays. One scan for each
- * root, so the cost is linear in the text.
+ * `text` with each exact spelling of `roots` swapped (thread protocol spec
+ * 5.3): the folder and a "/" for nothing, so a path in it reads relative
+ * ("src/a.ts"), the bare folder for "this folder", and the home folder for
+ * "~". The longest spelling wins where two start at one place, and a bare
+ * spelling counts only where its last part ends, so "/home/<name>/repo" is
+ * not the folder "/home/<name>/r". Plain text compares only, so no path or
+ * name can break a pattern, and every other character stays as git printed
+ * it.
  */
 export function hidePaths(text: string, roots: HiddenRoots): string {
-  const swaps: Swap[] = []
-  // The paths in the folder: from the end of the folder to the end of the path.
-  const tails: { start: number; end: number }[] = []
-  const prefix = (root: string, to: string) => {
-    const path = root.replace(/\/+$/, "")
-    if (path === "") return
-    for (const start of each(text, path)) {
-      const from = rootStart(text, start)
-      if (from === -1) continue
-      // A drive ("C:/Users/<name>") is a longer path: the name rule hides it.
-      if (
-        /(^|[^\p{L}\p{N}])[A-Za-z]:$/u.test(
-          text.slice(Math.max(0, from - 3), from),
-        )
-      ) {
-        continue
-      }
-      const end = start + path.length
-      if (!partEnds(text, end)) continue
-      if (to !== "") {
-        swaps.push({ start: from, end, to })
-      } else if (
-        text.charAt(end) === "/" &&
-        PATH_ON.test(text.charAt(end + 1))
-      ) {
-        // A path in the folder: "<folder>/src/a.ts" reads "src/a.ts".
-        swaps.push({ start: from, end: end + 1, to: "" })
-        const last = tails.at(-1)
-        let stop = last !== undefined && end < last.end ? last.end : end + 1
-        while (!tailEnds(text, stop)) stop++
-        tails.push({ start: end + 1, end: stop })
-      } else if (
-        text.charAt(end) === "." &&
-        (end + 1 === text.length || /\s/.test(text.charAt(end + 1)))
-      ) {
-        // The folder ends a sentence: "." and the full stop would read "..".
-        swaps.push({ start: from, end, to: "this folder" })
-      } else {
-        swaps.push({ start: from, end, to: "." })
-      }
+  /** Each spelling, what it gives way to, and whether it is bare. */
+  const swaps = new Map<string, { to: string; bare: boolean }>()
+  const add = (spelling: string, to: string, bare: boolean) => {
+    if (spelling !== "" && !swaps.has(spelling)) {
+      swaps.set(spelling, { to, bare })
     }
   }
-  for (const folder of roots.folders) prefix(folder, "")
-  for (const home of roots.homes) prefix(home, "~")
-  if (roots.user !== "") {
-    // The whole part that holds the name, in any case: "/tmp/<Name>-old/x"
-    // reads "/tmp/…/x". A part is read once.
-    let taken = 0
-    const name = new RegExp(literal(roots.user), "giu")
-    for (const match of text.matchAll(name)) {
-      const at = match.index
-      const after = at + match[0].length
-      if (at < taken) continue
-      if (LETTER.test(text.charAt(at - 1)) || LETTER.test(text.charAt(after))) {
-        continue
-      }
-      let start = at
-      while (start > taken && inName(text, start - 1)) start--
-      let end = after
-      while (inName(text, end)) end++
-      taken = end
-      // A part after a separator, or the path of a remote such as
-      // "git@github.com:<name>/r.git".
-      const before = text.charAt(start - 1)
-      if (
-        !/[/\\~]/.test(before) &&
-        !(
-          before === ":" &&
-          /@[\p{L}\p{N}.-]+$/u.test(
-            text.slice(Math.max(0, start - 256), start - 1),
-          )
-        )
-      ) {
-        continue
-      }
-      // A part of a path in the folder names a file of the place
-      // ("app/[id]/page.tsx"), unless a ".." before it leaves the folder.
-      const tail = tails.find((one) => one.start <= start && start < one.end)
-      if (tail !== undefined && !UP.test(text.slice(tail.start, start))) {
-        continue
-      }
-      swaps.push({ start, end, to: "…" })
-    }
+  for (const folder of roots.folders) {
+    const path = folder.replace(/\/+$/, "")
+    if (path === "") continue
+    add(`${path}/`, "", false)
+    add(path, "this folder", true)
   }
-  if (swaps.length === 0) return text
-  // The longest swap wins where two start at one place, and a swap inside
-  // one already taken is dropped.
-  swaps.sort((a, b) => a.start - b.start || b.end - a.end)
+  for (const home of roots.homes) add(home.replace(/\/+$/, ""), "~", true)
+  const order = [...swaps].toSorted(([a], [b]) => b.length - a.length)
   let out = ""
   let from = 0
-  for (const swap of swaps) {
-    if (swap.start < from) continue
-    out += text.slice(from, swap.start) + swap.to
-    from = swap.end
+  let at = 0
+  while (at < text.length) {
+    const hit = order.find(
+      ([spelling, { bare }]) =>
+        text.startsWith(spelling, at) &&
+        (!bare || partEnds(text, at + spelling.length)),
+    )
+    if (hit === undefined) {
+      at++
+      continue
+    }
+    out += text.slice(from, at) + hit[1].to
+    at += hit[0].length
+    from = at
   }
   return out + text.slice(from)
 }
@@ -674,19 +525,21 @@ function knownRefusal(said: string, roots: HiddenRoots): string | null {
   return null
 }
 
-/**
- * Why a read of the changes failed, as one plain sentence for the panel
- * (thread protocol spec 5.3): a known git refusal in plain words, else a
- * short raw cause, with the folder, the home folder and the user name of
- * `roots` hidden. Never a stack.
- */
-export function readFailure(
-  error: unknown,
-  roots: HiddenRoots = runnerRoots(),
-): string {
+/** The first line of what `error` says, at most `MATCH_CAP` characters. */
+function firstLine(error: unknown): string {
+  if (error instanceof GitFailed) return error.said.slice(0, MATCH_CAP)
+  if (!(error instanceof Error)) return ""
+  return (error.message.split("\n")[0] ?? "").trim().slice(0, MATCH_CAP)
+}
+
+/** The cause when no other text is safe. */
+const FAILED = "The read of the changes failed."
+
+/** The cause of `readFailure`, which may throw. */
+function causeOf(error: unknown, roots: HiddenRoots): string {
   if (error instanceof ChangesTimeout) return TOO_LONG
+  const said = firstLine(error)
   if (error instanceof GitFailed) {
-    const said = error.said.slice(0, MATCH_CAP)
     const known = knownRefusal(said, roots)
     if (known !== null) return known
     return said === ""
@@ -697,17 +550,33 @@ export function readFailure(
   if (error instanceof Error && "code" in error && "path" in error) {
     if (error.code === "EACCES" || error.code === "EPERM") {
       return cut(
-        `The runner may not read ${hidePaths(String(error.path), roots)}.`,
+        `The runner may not read ${hidePaths(String(error.path).slice(0, MATCH_CAP), roots)}.`,
       )
     }
   }
-  if (error instanceof Error) {
-    const first = error.message.split("\n")[0]?.trim().slice(0, MATCH_CAP)
-    if (first !== undefined && first !== "") {
-      return cut(hidePaths(first, roots))
+  return said === "" ? FAILED : cut(hidePaths(said, roots))
+}
+
+/**
+ * Why a read of the changes failed, as one plain sentence for the panel
+ * (thread protocol spec 5.3): a known git refusal in plain words, else a
+ * short raw cause, with the folder and the home folder of `roots` hidden.
+ * Never a stack, and never a throw: the watch calls it in a `catch`, where
+ * a throw would end the runner.
+ */
+export function readFailure(error: unknown, roots?: HiddenRoots): string {
+  const hidden = roots ?? runnerRoots()
+  try {
+    return causeOf(error, hidden)
+  } catch {
+    // The plain line of git with the two swaps, else plain words.
+    try {
+      const said = firstLine(error)
+      return said === "" ? FAILED : cut(hidePaths(said, hidden))
+    } catch {
+      return FAILED
     }
   }
-  return "The read of the changes failed."
 }
 
 /** The keys of a filter driver that turn it off. */

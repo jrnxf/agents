@@ -19,7 +19,7 @@ import {
   type FSWatcher,
 } from "node:fs"
 import * as fsPromises from "node:fs/promises"
-import { homedir, tmpdir, userInfo } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -34,6 +34,7 @@ import {
   readFailure,
   runnerRoots,
   type ChangesWatch,
+  type HiddenRoots,
 } from "./changes"
 
 import type { PlaceChanges } from "@jrnxf/tiller/chat/protocol"
@@ -977,16 +978,14 @@ describe("readChanges", () => {
 })
 
 // The bug: the panel, the hub copy and the phone showed the owner's home
-// folder ("line 3 of the git config file /home/<name>/.gitconfig"). Three
-// rounds of a scanner that guessed where a path starts and ends each broke
-// real git lines: a path in the folder read "a file outside the folder"
-// ("app/[id]/page.tsx", a CJK folder), and a part of a path with spaces
-// showed. Exact prefixes guess nothing, and git's words stay.
-test("the cause of a failed read hides the folder, the home folder and the user name", () => {
+// folder ("line 3 of the git config file /home/<name>/.gitconfig"). Rounds
+// of rules that guessed where a path starts and ends each broke real git
+// lines, and one ended the runner. Exact spellings guess nothing, and every
+// other character of git's line stays.
+test("the cause of a failed read hides the folder and the home folder", () => {
   const roots = {
     folders: ["/home/alice/r", "/srv/alice/r"],
     homes: ["/home/alice", "/Users/Alice Doe"],
-    user: "alice",
   }
   const cause = (err: string) =>
     readFailure(new GitFailed("diff", 128, gitSaid(err)), roots)
@@ -998,7 +997,7 @@ test("the cause of a failed read hides the folder, the home folder and the user 
     "git diff failed: cannot hash docs/文档/a.md",
   )
   // The index of a linked worktree, a path with spaces in the home folder,
-  // the folder by its real path, and a quoted path.
+  // the folder by its real path, a quoted path, and the bare folder.
   expect(
     cause(
       "fatal: /home/alice/repo/.git/worktrees/w/index: index file open failed: Input/output error",
@@ -1024,25 +1023,13 @@ test("the cause of a failed read hides the folder, the home folder and the user 
       "fatal: Unable to create '/home/alice/r/.git/index.lock': File exists.",
     ),
   ).toBe("git diff failed: Unable to create '.git/index.lock': File exists.")
-  // The user name as its own part of another path, also glued to a word.
+  expect(cause("fatal: unable to read tree in /home/alice/r.")).toBe(
+    "git diff failed: unable to read tree in this folder.",
+  )
+  // A path outside both shows as git printed it.
   expect(cause("fatal: bad value in=/mnt/alice/x")).toBe(
-    "git diff failed: bad value in=/mnt/…/x",
+    "git diff failed: bad value in=/mnt/alice/x",
   )
-  // Real git 2.54: the name inside a longer part, in any case, hides the
-  // whole part.
-  expect(
-    cause(
-      "error: unable to normalize alternate object path: /tmp/alice-old/My Old Repo/.git/objects",
-    ),
-  ).toBe(
-    "git diff failed: unable to normalize alternate object path: /tmp/…/My Old Repo/.git/objects",
-  )
-  expect(cause("fatal: unable to read /Volumes/Alice.backup/x: bad")).toBe(
-    "git diff failed: unable to read /Volumes/…/x: bad",
-  )
-  expect(
-    cause("fatal: could not read from remote git@github.com:alice/r.git"),
-  ).toBe("git diff failed: could not read from remote git@github.com:…/r.git")
   expect(cause("fatal: bad config line 3 in file /home/alice/.gitconfig")).toBe(
     "Git cannot read line 3 of the global git config.",
   )
@@ -1053,53 +1040,48 @@ test("the cause of a failed read hides the folder, the home folder and the user 
   ).toStartWith("Git may not open a file it needs: could not open 'src/deep/")
 })
 
-// The bug: a user named "app" (common in container images) read
-// "app/[id]/page.tsx" in the folder as "…/[id]/page.tsx". A path in the
-// folder names a file of the place, so it keeps a part named like the user.
-test("a path in the folder keeps a part named like the runner's user", () => {
-  const cause = (user: string, folder: string, err: string) =>
-    readFailure(new GitFailed("diff", 128, gitSaid(err)), {
-      folders: [folder],
-      homes: [`/home/${user}`],
-      user,
-    })
-  // Where the folder ends, and deeper in the path.
-  expect(
-    cause("src", "/home/src/r", "fatal: cannot hash /home/src/r/src/a.ts"),
-  ).toBe("git diff failed: cannot hash src/a.ts")
-  expect(
-    cause(
-      "app",
-      "/srv/w",
-      "fatal: unable to read /srv/w/web/app/[id]/page.tsx: Input/output error",
-    ),
-  ).toBe(
-    "git diff failed: unable to read web/app/[id]/page.tsx: Input/output error",
-  )
-  // A ".." leaves the folder, and another path on the line is not in it.
+// The bug: a user named "john-doe" made a bad pattern, so the first failed
+// read threw in the watch and ended the runner, with all its threads.
+test("a home or a folder with pattern characters gives its cause", () => {
+  const cause = (roots: HiddenRoots, err: string) =>
+    readFailure(new GitFailed("diff", 128, gitSaid(err)), roots)
+  for (const user of ["john-doe", "a.b", "a+b", "a(b"]) {
+    expect(
+      cause(
+        { folders: [`/home/${user}/r`], homes: [`/home/${user}`] },
+        `fatal: unable to read /home/${user}/r/a.ts and /home/${user}/x and /tmp/${user}-old/y`,
+      ),
+    ).toBe(
+      `git diff failed: unable to read a.ts and ~/x and /tmp/${user}-old/y`,
+    )
+  }
   expect(
     cause(
-      "app",
-      "/srv/w",
-      "fatal: unable to read /srv/w/../app/x and /mnt/app/y",
+      { folders: ["/srv/app/[id]/(group)/$w"], homes: ["/home/app"] },
+      "fatal: unable to read /srv/app/[id]/(group)/$w/page.tsx: Input/output error",
     ),
-  ).toBe("git diff failed: unable to read ../…/x and /mnt/…/y")
+  ).toBe("git diff failed: unable to read page.tsx: Input/output error")
+  // Both spellings of the folder on one line: the text between them stays.
+  expect(
+    cause(
+      { folders: ["/home/alice/w", "/data/w"], homes: ["/home/alice"] },
+      "fatal: cannot link /data/w/a to /mnt/alice/b via /home/alice/w/c",
+    ),
+  ).toBe("git diff failed: cannot link a to /mnt/alice/b via c")
 })
 
-// The runner's own user, by its real home folder and name.
-test("the cause of a failed read never names the runner's own user", () => {
+// The runner's own home folder, by its real path.
+test("the cause of a failed read never shows the runner's own home folder", () => {
   const home = homedir()
-  const user = userInfo().username
   const folder = join(home, "work", "My Repo")
   const roots = runnerRoots([folder])
   for (const line of [
     `fatal: not a git repository: ${home}/Old Repo/.git`,
     `fatal: unable to read ${folder}/.git/HEAD: Input/output error`,
     `fatal: bad value in=${home}/x`,
-    `fatal: unable to access '/mnt/${user}/x': bad`,
   ]) {
     const cause = readFailure(new GitFailed("diff", 128, gitSaid(line)), roots)
-    expect(cause).not.toContain(`/${user}`)
+    expect(cause).not.toContain(home)
     expect(cause.startsWith("git diff failed: ")).toBe(true)
   }
 })
