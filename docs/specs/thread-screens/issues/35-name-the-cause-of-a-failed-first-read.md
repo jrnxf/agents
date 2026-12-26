@@ -1,6 +1,6 @@
 # Name the cause of a failed first read of the changes
 
-Status: waits for the owner's decision. Split from issue 20, step 5.
+Status: decided by the owner's pick (a cause on the first read), built in PR 1017. The pick, "A line above the rows, and the first read names its cause" (2026-12-26), is recorded in [issue 20](20-could-not-read-state-in-the-changes-view.md). The cause goes in `changesError` next to `"reading"`, not in a new `"reading"` form, so the form of `changes` stays as it was. Split from issue 20, step 5.
 
 Spec: [the screens of a thread](../spec.md), section 5.7. The field is in [the thread protocol](../../thread-protocol/spec.md), section 5.3.
 
@@ -8,7 +8,7 @@ Spec: [the screens of a thread](../spec.md), section 5.7. The field is in [the t
 
 A first read of the changes that fails keeps `"reading"`. After 15s the panel shows "Couldn’t read changes yet. Retrying…" (`PendingChanges`, `web/src/components/thread/thread-panel.tsx`). A refusal that does not clear, such as a filter driver name that is not UTF-8 (PR 859), keeps "Retrying" for good, and the text does not say why.
 
-Issue 20 marks a failed read after a good one (`readFailed`). It leaves the first read as it was, because a cause in the `"reading"` form is a `chat/protocol` change that needs the owner's word.
+Issue 20, as PR 1035 first built it, marked a failed read after a good one (`readFailed`, now replaced by `changesError`). It left the first read as it was, because a cause in the `"reading"` form is a `chat/protocol` change that needs the owner's word.
 
 ## The decision
 

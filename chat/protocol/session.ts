@@ -557,12 +557,19 @@ export type PlaceChanges = {
   filtered?: string[]
   head?: string
   current?: string
-  /**
-   * The last read failed after a good one: the lists are those of the last
-   * good read, and may be old. The next good read leaves it out.
-   */
-  readFailed?: true
 }
+
+/**
+ * Why the last read of the changes failed, while no read since has
+ * succeeded (thread protocol spec 5.3). With a list in `changes`, the list
+ * is the last good read and may be old. With `"reading"`, no read has
+ * succeeded yet.
+ * - reason: one plain sentence on what git refused, such as "A filter driver
+ *   name in the git config is not UTF-8." Never a stack.
+ * - retryAt: when the runner reads again at the latest, in ms since the
+ *   epoch. A change of the work tree can read sooner.
+ */
+export type ChangesError = { reason: string; retryAt: number }
 
 /** The most files of one view of `PlaceChanges`. */
 export const PLACE_FILES_CAP = 200
@@ -627,6 +634,12 @@ export type SessionInfo = {
    * source that does not read changes.
    */
   changes?: PlaceChanges | "reading"
+  /**
+   * Why the last read of the changes failed. Only next to `changes`, and
+   * left out once a read succeeds. A runner from before this field leaves it
+   * out, and an app from before it ignores it.
+   */
+  changesError?: ChangesError
   /**
    * The commands and skills of the agent, from the driver, for the slash
    * menu. Not in the log. Left out when the driver gave none yet.
