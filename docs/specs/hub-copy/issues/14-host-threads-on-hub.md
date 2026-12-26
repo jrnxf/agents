@@ -1,6 +1,6 @@
 # The host threads in the thread list of the hub
 
-Status: not built.
+Status: built in PR <N>.
 
 Wave 6. Spec: [the hub copy and the mailbox](../spec.md), section 5.14, and decision 6.2 item 9.
 
@@ -24,11 +24,17 @@ One list for each app, and the browser build loses its second source (decision 6
 
 ## Tests
 
-1. "a host thread drops its pull requests on the move to the hub list"
+1. "a host thread drops its pull requests on the move to the hub list": `platform/http/hub-host-threads.test.ts`, "host summaries keep their pullRequests and snoozedUntil on the hub list".
 
 ## Files
 
 Changed: `chat/client/threads/host.ts` (its map moves to the service), `chat/client/threads/sources.ts`, `web/src/api/thread-sources.ts`, `platform/http/routes/threads.ts`, `platform/db/pull-states.ts`.
+
+## Known gaps
+
+- A change of a pull request state alone sends no stream frame. It shows at the next change of a host thread.
+- A host thread that leaves the list while a stream is down stays until the next full replay.
+- A host pull request has no title and no checks, as the host stores none. Its chip says "Open", and the owner label leaves it out.
 
 ## Dependencies
 

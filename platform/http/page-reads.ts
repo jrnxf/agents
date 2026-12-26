@@ -35,16 +35,16 @@ const ticketReads = [
 ]
 
 // The shell of each page: the agent list of the palette and the start form,
-// the push setting, the host threads of the thin sidebar (readHostThreads of
-// chat/client/threads/host.ts), the info of the hub source of the thread
-// list (readInfo of chat/client/threads/wire.ts) and the quota of its
-// Workspace row (useQuota of web/src/components/workspace).
+// the push setting, the sidebar answer of the host (sidebarQuery of
+// web/src/api/queries.ts: the need of a run page, the waits of the run
+// profiles), the info of the hub source of the thread list (readInfo of
+// chat/client/threads/wire.ts) and the quota of its Workspace row (useQuota
+// of web/src/components/workspace). The host threads of the list come with
+// the list of the hub (hub copy issue 14), which no preload can read.
 const shellReads = [
   "/api/agents",
   "/api/push/key",
   "/api/threads/sidebar",
-  // 5 + HOST_SETTLED_PAGE of the same file.
-  "/api/threads?section=settled&limit=55",
   // Not `/v1/threads`: a preload sends no `Protocol-Version`, so the hub
   // refuses it, and Chromium hands that refusal to the fetch of the list.
   // `/v1/info` takes any version.

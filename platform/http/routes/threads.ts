@@ -72,6 +72,7 @@ import {
   pullStream,
   sseText,
 } from "../../hub/bus"
+import { type ProfileHeads, subscribeProfileChanges } from "../../profile/heads"
 import { missedReason, queuedReason } from "../../runs/feed"
 import { pullKey, type PullStates } from "../../runs/pull-states"
 import {
@@ -84,7 +85,15 @@ import {
   type Place,
   type StatusFilter,
 } from "../../runs/thread-feed"
-import { publishThreadChange } from "../../threads/changes"
+import {
+  publishThreadChange,
+  subscribeThreadChanges,
+} from "../../threads/changes"
+import {
+  createHostFeed,
+  type HostFeed,
+  readHostSummaries,
+} from "../../threads/host-summaries"
 import { TitleCallError, type Titler } from "../../threads/titles"
 import { HttpError, json, type Route, type RouteContext } from "../router"
 import {
@@ -100,7 +109,6 @@ import type { Db } from "../../db/pool"
 import type { TriggerKind } from "../../db/runs"
 import type { HandoffDefinition } from "../../define/agent"
 import type { LineServer } from "../../hub/line"
-import type { ProfileHeads } from "../../profile/heads"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type {
@@ -370,10 +378,29 @@ export function threadRoutes(deps: {
     }
   }
 
+  // The host threads ride in the list of the hub (hub copy spec 5.14). A
+  // run that changes state, and a write of a thread, change the list.
+  const host = createHostFeed({
+    read: () => readHostSummaries(deps.db),
+    follow: (changed) => {
+      const offRuns = deps.executor.subscribeAll((notice) => {
+        if (notice.type === "state") changed()
+      })
+      const offThreads = subscribeThreadChanges(() => changed())
+      // A run profile that starts or stops waiting moves a thread in or
+      // out of the waiting set of the sidebar.
+      const offProfiles = subscribeProfileChanges(() => changed())
+      return () => {
+        offRuns()
+        offThreads()
+        offProfiles()
+      }
+    },
+  })
   const copy =
     deps.line === undefined
       ? []
-      : copyRoutes({ db: deps.db, line: deps.line, ...deps.copyStreams })
+      : copyRoutes({ db: deps.db, line: deps.line, host, ...deps.copyStreams })
   return [
     ...copy,
     {
@@ -928,9 +955,11 @@ function copyRoutes(
   deps: {
     db: Db
     line: LineServer
+    /** The host threads, which the list gives after the copies. */
+    host: HostFeed
   } & CopyStreamTiming,
 ): Route[] {
-  const { db, line } = deps
+  const { db, line, host } = deps
   const { bus } = line
   const keepaliveMs = deps.keepaliveMs ?? COPY_KEEPALIVE_MS
   const maxAgeMs = deps.maxAgeMs ?? defaultMaxAgeMs
@@ -973,6 +1002,33 @@ function copyRoutes(
     const wake = createWake()
     // Before the first read, so no write falls between the read and the wait.
     const off = bus.onList(() => wake.wake())
+    // The host threads are never archived, so only the default list holds
+    // them. They have no change of the copy, so their frames carry no id:
+    // each connect sends each one again, and a change sends what differs
+    // from what this stream sent.
+    const hosts = start.archived === "exclude"
+    const offHost = hosts ? host.onChange(() => wake.wake()) : null
+    /** The host summaries that this stream sent, as their JSON, by id. */
+    let hostSent = new Map<string, string>()
+    let hostVersion: number | null = null
+    async function* hostFrames(): AsyncGenerator<string, void> {
+      if (!hosts || hostVersion === host.version) return
+      hostVersion = host.version
+      const next = new Map<string, string>()
+      for (const summary of await host.read()) {
+        const text = JSON.stringify(summary)
+        next.set(summary.id, text)
+        if (hostSent.get(summary.id) !== text) {
+          yield sseText("thread", { type: "thread", summary })
+        }
+      }
+      for (const id of hostSent.keys()) {
+        if (!next.has(id)) {
+          yield sseText("thread.gone", { type: "thread.gone", thread: id })
+        }
+      }
+      hostSent = next
+    }
     try {
       let fresh = start.cursor === null
       let position = start.cursor ?? 0
@@ -993,6 +1049,8 @@ function copyRoutes(
           fresh = true
           position = 0
           live = false
+          hostSent = new Map()
+          hostVersion = null
           continue
         }
         const summaries = await summariesOf(rows)
@@ -1016,6 +1074,7 @@ function copyRoutes(
           }
         }
         if (rows.length === COPY_CHANGE_PAGE) continue
+        yield* hostFrames()
         if (!live) {
           yield liveText()
           live = true
@@ -1029,6 +1088,7 @@ function copyRoutes(
       }
     } finally {
       off()
+      offHost?.()
     }
   }
 
@@ -1337,8 +1397,14 @@ function copyRoutes(
           rows.length > COPY_LIST_PAGE && last !== undefined
             ? formatListKey(listKeyOf(last))
             : null
+        // The host threads come once, on the first page of the default
+        // list: they are never archived, and the cursor pages the copies.
+        const [copies, hostThreads] = await Promise.all([
+          summariesOf(page),
+          archived === "exclude" && after === null ? host.read() : [],
+        ])
         return Response.json(
-          { threads: await summariesOf(page), next },
+          { threads: [...copies, ...hostThreads], next },
           { headers: noStoreHeaders },
         )
       },

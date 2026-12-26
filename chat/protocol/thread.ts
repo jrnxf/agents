@@ -114,6 +114,13 @@ export function parseCursor(text: Cursor): LogCursor | null {
 
 // --- What the hub adds to the state (spec 5.3) ------------------------------
 
+/**
+ * The `runner` of a host thread in the list of the hub (hub copy spec
+ * 5.14). The host runs its own run chains and is no runner of the protocol
+ * yet, so a host thread has no copy, no log and no stream of the hub.
+ */
+export const HOST_RUNNER = "host"
+
 /** The runner of a thread, as the hub sees it. */
 export const threadOwnerSchema = z.looseObject({
   /** The id of the runner. */

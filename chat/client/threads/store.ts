@@ -1,3 +1,4 @@
+import { HOST_RUNNER, type SearchHit } from "../../protocol"
 // The thread list of the app: one store that every list reads (the thin
 // sidebar, the full list, the filter, the palette, the Dock and the menu bar
 // item, and the phone later). It follows each source, joins their lists,
@@ -9,7 +10,6 @@ import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
 import { groupByPlace, type ThreadGroup } from "./groups"
 import {
-  readHostThreads,
   writeHostSeen,
   writeHostSettle,
   writeHostSnooze,
@@ -58,7 +58,6 @@ import {
   type Fetch,
 } from "./wire"
 
-import type { SearchHit } from "../../protocol"
 import type { OpenCard } from "../open-card"
 import type { ThreadRow } from "./gaps"
 
@@ -122,8 +121,6 @@ export type ThreadList = {
   setSources(sources: readonly SourceConfig[]): void
   snapshot(): ThreadListSnapshot
   subscribe(listener: () => void): () => void
-  /** Reads the host sources again: they have no stream. */
-  refresh(): Promise<void>
   /**
    * Follows the archived threads of each protocol source
    * (`archived=only`, protocol 5.21) into `archived` of the snapshot,
@@ -307,8 +304,15 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
   /** The signal of the running list, and the stop of each follow. */
   let listSignal: AbortSignal | null = null
   const follows = new Map<string, AbortController>()
-  function protocolSources(): SourceConfig[] {
-    return configs.filter((config) => config.kind !== "host")
+  /**
+   * The rows of a source that the list shows: a source that lists host
+   * threads for an app that cannot open them leaves them out (the shell,
+   * desktop shell spec 5.4).
+   */
+  function rowsOf(config: SourceConfig): Iterable<ThreadRow> {
+    const rows = lists.get(config.key)?.values() ?? []
+    if (config.hostThreads === true) return rows
+    return [...rows].filter((row) => row.runner !== HOST_RUNNER)
   }
 
   /**
@@ -343,7 +347,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       sources.map((state) => ({
         source: state.config.key,
         kind: state.config.kind,
-        summaries: lists.get(state.config.key)?.values() ?? [],
+        summaries: rowsOf(state.config),
         loaded: state.loaded,
       })),
       ownRunner,
@@ -352,7 +356,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     const threads = all.filter(isVisible)
     const archived = archivedThreads(
       joinLists(
-        protocolSources().map((config) => ({
+        configs.map((config) => ({
           source: config.key,
           kind: config.kind,
           summaries: archivedLists.get(config.key)?.values() ?? [],
@@ -378,7 +382,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       marks,
       openCards,
       archived,
-      archivedLoaded: protocolSources().every((config) =>
+      archivedLoaded: configs.every((config) =>
         archivedSettled.has(config.key),
       ),
       loaded: sources.every(isSettled),
@@ -457,8 +461,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
   /**
    * Opens and closes the tail streams by the plan of spec 5.10: each
-   * thread of a protocol source in the state `waiting`, at most 5 for each
-   * source with the open thread.
+   * thread in the state `waiting`, at most 5 for each source with the open
+   * thread. A host thread has no thread stream on the hub (hub copy spec
+   * 5.14), so it gets none.
    */
   let syncing = false
   let syncAgain = false
@@ -474,9 +479,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       do {
         syncAgain = false
         const snap = snapshot()
-        const protocol = snap.sources.filter(
-          (state) => state.config.kind !== "host",
-        )
+        const protocol = snap.sources
         const bases = new Map(
           protocol.map((state) => [state.config.key, state.config.baseUrl]),
         )
@@ -488,8 +491,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             (state.config.tailCap ?? TAIL_CAP) - archivedPlace,
           ]),
         )
-        const candidates = snap.threads.filter((thread) =>
-          bases.has(thread.source),
+        const candidates = snap.threads.filter(
+          (thread) => bases.has(thread.source) && thread.place !== "host",
         )
         const openSource =
           openThread === null
@@ -561,10 +564,6 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       lists.set(key, list)
     }
     return list
-  }
-
-  function replaceList(key: string, rows: readonly ThreadRow[]) {
-    lists.set(key, new Map(rows.map((row) => [row.id, row])))
   }
 
   /**
@@ -896,16 +895,16 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return rows
   }
 
-  /** Follows the archived list of each protocol source, while the list runs. */
+  /** Follows the archived list of each source, while the list runs. */
   function startArchived() {
     if (!running || archivedFollow !== null) return
     archivedFollow = new AbortController()
-    for (const config of protocolSources()) startArchivedSource(config)
+    for (const config of configs) startArchivedSource(config)
   }
 
   /** Follows the archived list of one source, while a view follows. */
   function startArchivedSource(config: SourceConfig) {
-    if (archivedFollow === null || config.kind === "host") return
+    if (archivedFollow === null) return
     const stop = childOf(archivedFollow.signal)
     archivedFollows.set(config.key, stop)
     void followArchived(config, stop.signal)
@@ -924,9 +923,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     if (listSignal === null || !running) return Promise.resolve()
     const stop = childOf(listSignal)
     follows.set(config.key, stop)
-    return config.kind === "host"
-      ? followHost(config, stop.signal)
-      : follow(config, stop.signal)
+    return follow(config, stop.signal)
   }
 
   /** Stops a source that left the list, and drops all it held. */
@@ -939,47 +936,6 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     lists.delete(key)
     archivedLists.delete(key)
     archivedSettled.delete(key)
-  }
-
-  async function readHost(config: SourceConfig, signal?: AbortSignal) {
-    const rows = await readHostThreads(fetch, config.baseUrl, signal)
-    // The source left the list, or now reads another address, while the
-    // read was out: its answer is stale, so it changes nothing.
-    const held = states.get(config.key)
-    if (signal?.aborted || held === undefined) return
-    if (!sameConfig(held.config, config)) return
-    replaceList(config.key, rows)
-    setState(config.key, { connection: "open", loaded: true, problem: null })
-    changed()
-  }
-
-  /** Reads a host source until it answers once. */
-  async function followHost(config: SourceConfig, signal: AbortSignal) {
-    let delay = FIRST_RETRY_MS
-    while (!signal.aborted) {
-      try {
-        await readHost(config, signal)
-        return
-      } catch (error) {
-        if (signal.aborted) return
-        if (error instanceof SourceError && isGoneStatus(error.status)) {
-          setState(config.key, {
-            connection: "refused",
-            problem: error.message,
-            signinRequired: error.isSigninRequired,
-          })
-          changed()
-          return
-        }
-        setState(config.key, {
-          connection: "retrying",
-          problem: messageOf(error),
-        })
-        changed()
-      }
-      await sleep(delay, signal)
-      delay = Math.min(delay * 2, MAX_RETRY_MS)
-    }
   }
 
   return {
@@ -1049,17 +1005,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       }
     },
 
-    async refresh() {
-      await Promise.all(
-        configs
-          .filter((config) => config.kind === "host")
-          .map((config) => readHost(config)),
-      )
-    },
-
     async searchLog(q, signal) {
       const answers = await Promise.all(
-        protocolSources().map(async (config) => {
+        configs.map(async (config) => {
           const answer = await searchLog(fetch, config.baseUrl, q, signal)
             // A source that is down gives no hits, and the others still show.
             .catch(() => ({ hits: [], more: false }))
@@ -1221,14 +1169,13 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       if (found === null) return
       if (found.list.place === "host") {
         await writeHostSettle(fetch, found.config.baseUrl, thread)
-        // The host settled it: the row changes now. The read after it only
-        // catches up, so its failure is no failure of the Dismiss.
+        // The host settled it: the row changes now. The list stream of the
+        // hub then sends the row of the host.
         patchRow(found.config.key, thread, {
           needsYou: false,
           seenSeq: found.list.summary.seq,
         })
         changed()
-        void readHost(found.config).catch(() => undefined)
         return
       }
       await sendRowCommand(fetch, found.config.baseUrl, thread, {
@@ -1257,7 +1204,8 @@ function sameConfig(a: SourceConfig, b: SourceConfig): boolean {
     a.kind === b.kind &&
     a.baseUrl === b.baseUrl &&
     a.seenPath === b.seenPath &&
-    a.tailCap === b.tailCap
+    a.tailCap === b.tailCap &&
+    a.hostThreads === b.hostThreads
   )
 }
 

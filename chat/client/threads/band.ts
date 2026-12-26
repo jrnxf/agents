@@ -3,6 +3,7 @@
 // the thin row, part 1 (the band label with its age, and the latest event),
 // part 2 (the work produced) and part 3 (the owner label). Part 3 is the
 // output of `ownerOf` as it is: the band copies no table of it.
+import { HOST_RUNNER } from "../../protocol"
 import { latestLineOf } from "../latest-line"
 import {
   lastTurnFailed,
@@ -179,10 +180,15 @@ function checkName(
   return pr.checks.find((check) => check.state === state)?.name ?? fallback
 }
 
-function chipOf(pr: PullRequestView): PullRequestChip {
+/**
+ * The chip of one pull request. The host stores no checks of a pull request
+ * (hub copy spec 5.14), so an open host pull request reads "Open", not
+ * "Ready to merge".
+ */
+function chipOf(pr: PullRequestView, host: boolean): PullRequestChip {
   const state = chipState(pr)
   const fixing = state === "failed" && pr.fixer === "agent"
-  let text = "Ready to merge"
+  let text = host ? "Open" : "Ready to merge"
   if (state === "merged") text = "Merged"
   else if (fixing) text = `Agent fixing ${checkName(pr, "failed", "check")}`
   else if (state === "failed") {
@@ -238,7 +244,7 @@ export function workLinesOf(summary: ThreadRow): WorkLine[] {
   }
   const chips = (pullRequests ?? [])
     .filter((pr) => pr.state !== "closed")
-    .map(chipOf)
+    .map((pr) => chipOf(pr, summary.runner === HOST_RUNNER))
   const [only] = chips
   if (chips.length === 1 && only !== undefined) {
     lines.push({ kind: "pull-request", chip: only })

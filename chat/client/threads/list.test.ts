@@ -3,9 +3,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { PROTOCOL_VERSION } from "../../protocol"
 import { ownerOf } from "../owner-label"
 import { makeAlertWatch, type ThreadAlert } from "./alerts"
-import { groupByPlace } from "./groups"
-import { readHostThreads, type HostThread } from "./host"
-import { isVisible, joinLists } from "./join"
+import { joinLists } from "./join"
 import { MARKS_KEY, memoryStorage, readMarks, writeMarks } from "./marks"
 import { needsYouSet, ownerInputOf } from "./needs-you"
 import { hubRefusedDevice, type SourceConfig } from "./sources"
@@ -415,74 +413,6 @@ test("a hub paired while the list runs joins it, and a hub left leaves it", asyn
   expect(list.snapshot().threads.map((thread) => thread.summary.title)).toEqual(
     ["On this Mac"],
   )
-})
-
-function hostThread(chain: string, more: Partial<HostThread> = {}): HostThread {
-  return {
-    chain,
-    title: `Thread ${chain}`,
-    needsYou: false,
-    need: null,
-    snoozedUntil: null,
-    where: { kind: "repository", repository: "acme/web", branch: "main" },
-    run: {
-      state: "succeeded",
-      model: "claude-opus-5-5",
-      createdAt: "2026-12-20T09:00:00.000Z",
-      startedAt: "2026-12-20T09:00:01.000Z",
-      endedAt: "2026-12-20T09:10:00.000Z",
-    },
-    runs: 1,
-    ...more,
-  }
-}
-
-// Bug: a host thread in two sections of the sidebar answer showed twice.
-test("the host threads show once each, in their repository group", async () => {
-  const api = hostThread("chain-api", {
-    where: { kind: "repository", repository: "acme/api", branch: null },
-    needsYou: true,
-    need: { kind: "failed", since: "2026-12-20T09:10:00.000Z" },
-    run: { ...hostThread("x").run, state: "failed" },
-  })
-  const web = hostThread("chain-web")
-  const agent = hostThread("chain-agent", {
-    where: { kind: "agent", agentId: "digest" },
-  })
-  const answers: Record<string, unknown> = {
-    "/api/threads/sidebar": {
-      needsYou: [api],
-      working: [],
-      snoozed: [],
-      settled: [web],
-      settledCursor: "cursor-1",
-    },
-    // The settled page overlaps the sidebar.
-    "/api/threads": { threads: [web, agent], nextCursor: null },
-  }
-  const fetch: Fetch = async (input) =>
-    Response.json(answers[new URL(input).pathname] ?? {})
-  const rows = await readHostThreads(fetch, "http://host.test")
-  const joined = joinLists(
-    [{ source: "host", kind: "host", summaries: rows, loaded: true }],
-    null,
-  )
-  expect(
-    groupByPlace(joined.filter(isVisible)).map((group) => [
-      group.key,
-      group.threads.map((thread) => thread.summary.id),
-    ]),
-  ).toEqual([
-    ["acme/api", ["chain-api"]],
-    ["acme/web", ["chain-web"]],
-    ["", ["chain-agent"]],
-  ])
-  // The host says the failed thread needs you, and so does `ownerOf`.
-  const set = needsYouSet(joined, {
-    marks: { seen: {}, snoozes: {} },
-    now: NOW,
-  })
-  expect([...set]).toEqual(["chain-api"])
 })
 
 // Bug: an ended thread stays in the sidebar (desktop shell issue 05).
@@ -947,51 +877,6 @@ test("a command that the hub holds changes the row and goes out once", async () 
   ).toHaveLength(1)
 })
 
-// Bug: a host Dismiss that the host did showed "Could not dismiss" when
-// the read of the list after it failed.
-test("a host Dismiss resolves and clears the row when the read after it fails", async () => {
-  const failed = hostThread("chain-failed", {
-    needsYou: true,
-    need: { kind: "failed", since: "2026-12-20T09:10:00.000Z" },
-    run: { ...hostThread("x").run, state: "failed" },
-  })
-  let reads = 0
-  const settles: string[] = []
-  const fetch: Fetch = async (input, init) => {
-    const { pathname } = new URL(input)
-    if (init?.method === "POST") {
-      settles.push(pathname)
-      return new Response(null, { status: 204 })
-    }
-    if (pathname === "/api/threads/sidebar") {
-      reads += 1
-      if (reads > 1) return new Response(null, { status: 502 })
-      return Response.json({
-        needsYou: [failed],
-        working: [],
-        snoozed: [],
-        settled: [],
-        settledCursor: null,
-      })
-    }
-    return Response.json({ threads: [], nextCursor: null })
-  }
-  const list = createThreadList({
-    sources: [{ key: "host", kind: "host", baseUrl: "http://host.test" }],
-    storage: memoryStorage(),
-    fetch,
-    now: () => NOW,
-  })
-  const abort = new AbortController()
-  stops.push(() => abort.abort())
-  void list.start(abort.signal)
-  await until(list, (s) => s.needsYou.size === 1)
-
-  await list.dismiss("chain-failed")
-  expect(settles).toEqual(["/api/threads/chain-failed/settle"])
-  expect(list.snapshot().needsYou.size).toBe(0)
-})
-
 test("a sign-in change while the list stream is down reaches the panel", async () => {
   const encoder = new TextEncoder()
   let github: string | undefined
@@ -1107,65 +992,4 @@ test("a removed device shows the console and fails each read", async () => {
   const tries = hubCalls.length
   await Bun.sleep(50)
   expect(hubCalls.length).toBe(tries)
-})
-
-// Bug: a host source that moved to a new address listed the threads of the
-// old one as loaded, because a read of the old address that was still out
-// answered after the move. createThreadList is part of the package API.
-test("a host read that answers after its source changed does not fill the new source", async () => {
-  let releaseOld: () => void = () => undefined
-  const oldHeld = new Promise<void>((resolve) => {
-    releaseOld = resolve
-  })
-  let oldReads = 0
-  let markOldOut: () => void = () => undefined
-  const oldOut = new Promise<void>((resolve) => {
-    markOldOut = resolve
-  })
-  const fetch: Fetch = async (input, init) => {
-    const { host, pathname } = new URL(input)
-    if (host === "new-host.test") {
-      // The new address does not answer until the list stops.
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(new Error("stop")))
-      })
-    }
-    if (pathname === "/api/threads/sidebar") {
-      oldReads += 1
-      if (oldReads > 1) {
-        markOldOut()
-        await oldHeld
-      }
-      return Response.json({
-        needsYou: [hostThread("old-row", { needsYou: true })],
-        working: [],
-        snoozed: [],
-        settled: [],
-        settledCursor: null,
-      })
-    }
-    return Response.json({ threads: [], nextCursor: null })
-  }
-  const list = createThreadList({
-    sources: [{ key: "host", kind: "host", baseUrl: "http://old-host.test" }],
-    storage: memoryStorage(),
-    fetch,
-    now: () => NOW,
-  })
-  const abort = new AbortController()
-  stops.push(() => abort.abort())
-  void list.start(abort.signal)
-  await until(list, (s) => s.sources[0]?.loaded === true)
-
-  // A refresh reads the old address, and the source moves while it is out.
-  const refresh = list.refresh()
-  await oldOut
-  list.setSources([
-    { key: "host", kind: "host", baseUrl: "http://new-host.test" },
-  ])
-  releaseOld()
-  await refresh
-  const snapshot = list.snapshot()
-  expect(snapshot.sources[0]?.loaded).toBe(false)
-  expect(snapshot.all).toEqual([])
 })
