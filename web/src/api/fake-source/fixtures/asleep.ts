@@ -64,6 +64,8 @@ export const asleep: FakeFixture = {
     ),
     result("m2", ago(39, 40)),
   ],
+  // The Mac sleeps: its line to the hub is closed until a send wakes it.
+  lineOpen: false,
   mailbox: (now) => [
     {
       command: {

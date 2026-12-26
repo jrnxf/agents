@@ -14,6 +14,7 @@ import {
   draftProblem,
   fileDraft,
   largeDraft,
+  lineOpenOf,
   mailboxOf,
   othersWaiting,
   TAKEN_BACK,
@@ -26,6 +27,7 @@ import {
   outgoingLanded,
   removeCommand,
   removeDraftNote,
+  restoredOutgoing,
   retryOutgoing,
   sendCommand,
   sendHowOf,
@@ -51,6 +53,7 @@ import {
   markHanded,
   markListed,
   markQueued,
+  markWaitingAgain,
   useSentCommands,
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
@@ -215,6 +218,8 @@ export function ThreadComposer({
     hadQuestion.current = question
   }, [question, field])
 
+  // The command that this device takes back now, until its `DELETE` answers.
+  const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The messages on their way, until the stream returns them.
   const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>(() => {
     const first = started.get(threadId)
@@ -252,6 +257,17 @@ export function ThreadComposer({
   React.useEffect(() => {
     if (handed !== "") markHanded(threadId, handed.split(" "))
   }, [threadId, handed])
+  // The ones that wait again: the line dropped, and the hub put them back.
+  const waitingAgain = mailbox
+    .filter((m) => m.state === "waiting")
+    .map((m) => m.command.id)
+    .filter((id) =>
+      sentCommands.some((s) => s.command === id && s.handed === true),
+    )
+    .join(" ")
+  React.useEffect(() => {
+    if (waitingAgain !== "") markWaitingAgain(threadId, waitingAgain.split(" "))
+  }, [threadId, waitingAgain])
   // When a frame first listed each draft of this device in the queue, for
   // the time of "Taken by the Mac".
   const queuedDrafts = (state?.queued ?? [])
@@ -268,12 +284,14 @@ export function ThreadComposer({
   // After a reload, a message of this device that waits in the mailbox
   // shows again as on its way. It joins the list, so it stays when it
   // leaves the mailbox, as a message sent from this page does.
-  const restored: Outgoing[] = mailbox.flatMap((m) =>
-    m.command.type === "message.send" &&
-    sentCommands.some((s) => s.command === m.command.id) &&
-    !outgoing.some((o) => o.command.id === m.command.id)
-      ? [{ command: m.command, state: "held" as const, reason: null }]
-      : [],
+  // A landed message is left out, so a frame that still lists it sets no
+  // state: the state is set only when the list holds a message.
+  const restored = restoredOutgoing(
+    mailbox,
+    new Set(sentCommands.map((s) => s.command)),
+    outgoing,
+    log.entries,
+    state,
   )
   if (restored.length > 0) {
     setOutgoing((all) => [
@@ -288,10 +306,12 @@ export function ThreadComposer({
     queued: state?.queued ?? [],
     entries: log.entries,
     clockOffsetMs: log.clockOffsetMs,
+    lineOpen: lineOpenOf(state),
+    takingBack,
   }
   // A message of this device that another device took back (hub copy spec
-  // 5.8): it leaves "Sent to the Mac", and its text stays here with Retry
-  // and Remove, as a refused send does.
+  // 5.8): it leaves "Sent to the Mac", and its text stays on this page with
+  // Retry and Remove, as a refused send does.
   const takenBack = outgoing.filter((o) => {
     if (o.state !== "held") return false
     const own = sentCommands.find((s) => s.command === o.command.id)
@@ -336,7 +356,6 @@ export function ThreadComposer({
     ...outgoing.map((o) => o.command.id),
   ])
   const others = othersWaiting(mailbox, ownIds, log.clockOffsetMs)
-  const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
   const mode = modePick(state, sent.permissionMode ?? null)

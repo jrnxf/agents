@@ -129,6 +129,11 @@ export function loadFixture(
     ...(fixture.reason === undefined ? {} : { reason: fixture.reason }),
     ...(fixture.changes === undefined ? {} : { changes: fixture.changes }),
     ...(fixture.mailbox === undefined ? {} : { mailbox: fixture.mailbox(now) }),
+    ...(fixture.lineOpen === undefined
+      ? {}
+      : {
+          owner: { runner: store.runner, open: fixture.lineOpen, heardAt: now },
+        }),
   })
   const first = fixture.lines[0]?.ago ?? 0
   store.append(

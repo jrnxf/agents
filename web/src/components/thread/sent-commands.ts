@@ -129,6 +129,21 @@ export function markHanded(thread: string, commands: readonly string[]) {
 }
 
 /**
+ * Clears the mark of `markHanded` from the commands that a frame lists as
+ * waiting again: the line dropped, and the hub put them back, so another
+ * device can take them back now.
+ */
+export function markWaitingAgain(thread: string, commands: readonly string[]) {
+  const fresh = (s: SentCommand) =>
+    s.handed === true && commands.includes(s.command)
+  write(thread, (list) =>
+    list.some(fresh)
+      ? list.map((s) => (fresh(s) ? { ...s, handed: false } : s))
+      : null,
+  )
+}
+
+/**
  * Marks the drafts that a `session` frame first listed in the queue, with
  * the time, for "Taken by the Mac".
  */

@@ -11,7 +11,9 @@ import {
   type QueuedDraft,
   type Refusal,
 } from "../protocol"
+import { outgoingLanded, type Outgoing } from "./composer"
 
+import type { SessionInfo } from "../protocol"
 import type { ThreadEntry } from "./thread-log"
 
 /**
@@ -24,18 +26,17 @@ export type SentCommand = {
   /** The draft id: the `user.message` and the queue name the draft by it. */
   draft: string
   /**
-   * The mailbox of a `session` frame has listed the command. A command that
-   * was listed and then left the mailbox with no `DELETE` of this device
-   * was accepted. One that was never listed waits still: the hub answered
-   * the send with `waiting`, and no frame shows it yet.
+   * The mailbox of a `session` frame has listed the command. One that was
+   * never listed waits still: the hub answered the send with `waiting`, and
+   * no frame shows it yet. A listed command that then leaves the mailbox
+   * was accepted or taken back: `handed` and the line of the runner tell
+   * which (`deliveryOf`).
    */
   listed: boolean
   /**
-   * A frame listed the command as sent or refused, or the hub refused a
-   * take back as sent: it left the waiting state on the hub. Only a sent
-   * command can be accepted, and only a waiting one can be taken back, so a
-   * listed command that leaves the mailbox before this is set was taken
-   * back by another device.
+   * The latest frame that listed the command showed it sent or refused, or
+   * the hub refused a take back as sent. A frame that lists it as waiting
+   * again (the line dropped, and the hub put it back) clears it.
    */
   handed?: boolean
   /**
@@ -55,7 +56,7 @@ export type SentCommand = {
  * - taken: in the queue or in the conversation, with the time.
  * - refused: the runner refused it. "Remove" sends the `DELETE` too.
  * - taken_back: another device of the owner took it back from the hub.
- *   The draft is still on this device, to send again or to edit.
+ *   The page that sent it still holds the draft, to send again or to edit.
  */
 export type Delivery =
   | { kind: "waiting"; text: string; since: number | null }
@@ -88,6 +89,31 @@ export type DeliveryInput = {
    * age of a waiting command. 0 when unknown.
    */
   clockOffsetMs?: number
+  /**
+   * Whether the line of the runner to the hub is open in the latest frame
+   * (`owner.open`, `lineOpenOf`). Null or unset when the frame does not say,
+   * or when no frame came yet.
+   */
+  lineOpen?: boolean | null
+  /**
+   * The command that this device takes back now, until its `DELETE`
+   * answers. The hub wakes the streams before it answers, so the frame
+   * without the command can come first: it still waits, as no other device
+   * took it.
+   */
+  takingBack?: string | null
+}
+
+/**
+ * `owner.open` of a `session` frame of a hub, or null: a runner leaves the
+ * owner out, and an empty log (a stream `reset`) has no state.
+ */
+export function lineOpenOf(state: unknown): boolean | null {
+  if (typeof state !== "object" || state === null) return null
+  const owner = (state as { owner?: unknown }).owner
+  if (typeof owner !== "object" || owner === null) return null
+  const open = (owner as { open?: unknown }).open
+  return typeof open === "boolean" ? open : null
 }
 
 /** The `user.message` of a draft, by its draft id. */
@@ -121,11 +147,15 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     if (!sent.listed) {
       return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
     }
-    // Listed as waiting only, and gone with no `DELETE` of this device: the
-    // hub takes back only a waiting command, and sends a command before the
-    // runner accepts it. So another device took it back.
-    if (sent.handed !== true) {
-      return { kind: "taken_back", text: TAKEN_BACK }
+    // Last listed as waiting, and gone while the line of the runner is
+    // closed: the hub sends a command only on an open line, so it cannot
+    // have reached the Mac. Another device took it back. On an open line
+    // the hub can have sent it, and the frame that showed it sent can have
+    // gone by (frames fold): the line stays "Sent" until the message lands.
+    if (sent.handed !== true && input.lineOpen === false) {
+      return input.takingBack === sent.command
+        ? { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+        : { kind: "taken_back", text: TAKEN_BACK }
     }
     // Sent and gone: the runner accepted it, and the line stays "Sent" until
     // the queue or the conversation shows it. A refused command that the
@@ -234,5 +264,38 @@ export function othersWaiting(
         },
       },
     ]
+  })
+}
+
+/**
+ * The messages of this device that the mailbox lists and that the list of
+ * messages on their way lacks: after a reload, they show again as on their
+ * way. A message that the stream returned already is left out, though a
+ * frame can still list it (the copy of the runner can reach the hub before
+ * the receipt deletes the row): it is not on its way.
+ */
+export function restoredOutgoing(
+  mailbox: readonly MailboxCommand[],
+  ownCommands: ReadonlySet<string>,
+  outgoing: readonly Outgoing[],
+  entries: readonly ThreadEntry[],
+  state: SessionInfo | null,
+): Outgoing[] {
+  return mailbox.flatMap((m) => {
+    const { command } = m
+    if (command.type !== "message.send" || !ownCommands.has(command.id)) {
+      return []
+    }
+    if (
+      outgoing.some(
+        (o) =>
+          o.command.id === command.id ||
+          o.command.draft.id === command.draft.id,
+      )
+    ) {
+      return []
+    }
+    const restored: Outgoing = { command, state: "held", reason: null }
+    return outgoingLanded(restored, entries, state) ? [] : [restored]
   })
 }

@@ -48,6 +48,12 @@ export type FakeFixture = {
    * hub lists them in the state (hub copy spec 5.8). Times are ms.
    */
   mailbox?: (now: number) => MailboxCommand[]
+  /**
+   * Whether the line of the Mac to the fake hub is open when the source
+   * starts, as a hub writes `owner.open` in the state. Unset: the state has
+   * no owner, as the state of a runner.
+   */
+  lineOpen?: boolean
   /** Files that the source holds, as the file of a cut entry. */
   files?: { id: string; name: string; text: string }[]
 }
