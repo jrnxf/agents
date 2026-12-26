@@ -62,7 +62,7 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
     "/machines",
     "/usage",
     "/repositories",
-    "/settings",
+    "/?settings=general",
     "/runs",
     "/tickets",
     "/schedule",
@@ -72,10 +72,12 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
   for (const path of paths) {
     reads.length = 0
     await page.goto(path)
-    // The screen shows, with no skeleton.
-    await expect(
-      page.getByRole("main").getByRole("heading").first(),
-    ).toBeVisible()
+    // The screen shows, with no skeleton. Settings open in a dialog over the
+    // page (settings dialog spec 5.1).
+    const screen = path.includes("settings=")
+      ? page.getByRole("dialog")
+      : page.getByRole("main")
+    await expect(screen.getByRole("heading").first()).toBeVisible()
     await expect(page.locator("[aria-busy]")).toHaveCount(0)
     if (reads.length > 0) byPath[path] = [...new Set(reads)]
   }

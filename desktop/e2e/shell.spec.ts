@@ -71,7 +71,7 @@ test("the window loads the app origin, and a reload at a route shows that route"
   await page.evaluate(() => {
     location.href = "app://app/settings"
   })
-  await page.waitForURL("app://app/settings")
+  await page.waitForURL("app://app/?settings=general")
   await page.reload()
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible()
 })

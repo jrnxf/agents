@@ -26,7 +26,6 @@ import { KeyList } from "@/components/key-list"
 import {
   newThreadPage,
   newThreadTo,
-  settingsScreen,
   workspaceOf,
   workspacePaths,
   type WorkspacePath,
@@ -38,6 +37,8 @@ import { PhoneHomeContext } from "@/components/phone-home"
 import { MarkHubContext } from "@/components/repo-mark"
 import { RowMenu, useRowActions } from "@/components/row-menu"
 import { useRunnerSlots } from "@/components/runner-state"
+import { SettingsDialog } from "@/components/settings/settings-dialog"
+import { useSettings } from "@/components/settings/use-settings"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
 import {
@@ -275,6 +276,7 @@ function ShellBody() {
   const { state: startDialog } = useStartDialog()
   const navigate = useNavigate()
   const router = useRouter()
+  const settingsDialog = useSettings()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   // The "Needs you" filter of the sidebar and of the sheet: one state, so
@@ -364,7 +366,8 @@ function ShellBody() {
           })
           return
         case "settings":
-          void navigate({ to: settingsScreen.to })
+          // The dialog opens over the page, at its last section.
+          settingsDialog.open()
           return
         case "sidebar":
           if (fullList.full) {
@@ -416,6 +419,7 @@ function ShellBody() {
     [
       navigate,
       router,
+      settingsDialog,
       open.agent,
       open.thread,
       fullList,
@@ -577,6 +581,7 @@ function ShellBody() {
       "full-list": () => {
         if (!fullList.full) runCommand("full-list")
       },
+      settings: () => settingsDialog.open(),
       archived: () => {
         fullList.shrink()
         setArchivedOpen(true)
@@ -592,7 +597,7 @@ function ShellBody() {
           ].find((button) => button.checkVisibility()) ?? null
       },
     }),
-    [showNeedsYou, fullList, runCommand, sidebar],
+    [showNeedsYou, fullList, runCommand, sidebar, settingsDialog],
   )
   // The runner states (desktop shell spec 5.5). The browser build shows none.
   const runnerSlots = useRunnerSlots()
@@ -726,6 +731,7 @@ function ShellBody() {
             <KeyList open={keysOpen} onOpenChange={setKeysOpen} />
             <StartDialog />
             <HandoffDialog />
+            <SettingsDialog />
           </SidebarHiddenContext.Provider>
         </SidebarSheetContext.Provider>
       </OpenGroupContext.Provider>

@@ -71,7 +71,39 @@ const workspaceScreens = new Set([
   "machine",
   "usage",
   "repositories",
-  "settings",
+])
+
+// The reads of each section of the settings dialog, which opens over any
+// page at `?settings=<section>` (settings dialog spec 5.1). The other
+// sections read nothing past the shell. General shows the repository marks
+// until settings dialog issue 02 moves them to Repositories.
+const settingsSectionReads: Record<string, readonly string[]> = {
+  general: [marksRead],
+  // The Devices group: devicesQuery of web/src/api/access.ts.
+  devices: ["/v1/devices"],
+}
+
+/** The section of a `settings` search value: its first segment. */
+function settingsSectionOf(search: string): string | null {
+  const value = new URLSearchParams(search).get("settings")
+  if (value === null) return null
+  const section = value.split("/")[0] ?? ""
+  // An unknown section opens General (web/src/components/settings).
+  return knownSections.has(section) ? section : "general"
+}
+
+// The sections of web/src/components/nav.ts (settingsSections).
+const knownSections = new Set([
+  "general",
+  "notifications",
+  "approvals",
+  "shortcut",
+  "machines",
+  "repositories",
+  "providers",
+  "automations",
+  "usage",
+  "devices",
 ])
 
 // The first page of the thread feed with the default display of
@@ -90,7 +122,15 @@ const runPath = (id: string) => `/api/runs/${encodeURIComponent(id)}`
 export async function pageReads(
   deps: PageReadDeps,
   pathname: string,
+  search = "",
 ): Promise<string[]> {
+  // The old settings page sends the owner to the dialog at General over the
+  // new thread page (web/src/router.tsx), so it reads what those read.
+  if (pathname === "/settings" || pathname === "/settings/") {
+    return pageReads(deps, "/", "?settings=general")
+  }
+  const section = settingsSectionOf(search)
+  const dialog = section === null ? [] : (settingsSectionReads[section] ?? [])
   const segments = pathname.split("/").filter((part) => part !== "")
   const [first, second, ...rest] = segments.map((part) => {
     try {
@@ -115,7 +155,14 @@ export async function pageReads(
       : readsOf(deps, first, second, rest.length),
     marks,
   ])
-  return [...new Set([...page, ...shellReads, ...(named ? [marksRead] : [])])]
+  return [
+    ...new Set([
+      ...page,
+      ...dialog,
+      ...shellReads,
+      ...(named ? [marksRead] : []),
+    ]),
+  ]
 }
 
 async function readsOf(
@@ -181,8 +228,6 @@ async function readsOf(
       machine: ["/api/machine", "/v1/runners/access", "/v1/runners"],
       repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
-      // The Devices group: devicesQuery of web/src/api/access.ts.
-      settings: ["/v1/devices"],
     }
     return fixed[first] ?? []
   }
