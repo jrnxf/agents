@@ -212,26 +212,28 @@ describe("readChanges", () => {
   // Bug: a branch with no commit ahead and a closed folder of unchanged
   // files listed those files in the branch view, so the panel offered
   // "Create PR" for a branch with nothing to send.
-  test.skipIf(process.getuid?.() === 0)(
-    "the branch view leaves out unchanged files of a closed folder",
-    async () => {
-      const folder = repository()
-      mkdirSync(join(folder, "sub"))
-      writeFileSync(join(folder, "sub", "f.txt"), "f\n")
-      git(folder, "add", "-A")
-      git(folder, "commit", "-q", "-m", "sub")
-      git(folder, "switch", "-q", "-c", "feature")
-      chmodSync(join(folder, "sub"), 0o000)
-      try {
-        const changes = await readChanges(folder)
+  for (const mode of [0o644, 0o000]) {
+    test.skipIf(process.getuid?.() === 0)(
+      `the branch view leaves out unchanged files of a folder at mode ${mode.toString(8).padStart(3, "0")}`,
+      async () => {
+        const folder = repository()
+        mkdirSync(join(folder, "sub"))
+        writeFileSync(join(folder, "sub", "f.txt"), "f\n")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-q", "-m", "sub")
+        git(folder, "switch", "-q", "-c", "feature")
+        chmodSync(join(folder, "sub"), mode)
+        try {
+          const changes = await readChanges(folder)
 
-        expect(changes?.uncommitted.files).toEqual([])
-        expect(changes?.branch?.files).toEqual([])
-      } finally {
-        chmodSync(join(folder, "sub"), 0o755)
-      }
-    },
-  )
+          expect(changes?.uncommitted.files).toEqual([])
+          expect(changes?.branch?.files).toEqual([])
+        } finally {
+          chmodSync(join(folder, "sub"), 0o755)
+        }
+      },
+    )
+  }
 
   // Bug risk: when the hook list call fails, no hook is known, so none is
   // turned off. The read must stop there, before any other git call.

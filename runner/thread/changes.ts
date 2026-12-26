@@ -1403,10 +1403,10 @@ async function unsearchable(
  * there, or what it holds. The row stays here, as a commit can change the
  * file. A row gets `unsearchable`, and `unknown` when the index holds its
  * file as in HEAD: the uncommitted view leaves such a row out, and the
- * branch view keeps it only when a commit of the branch changes the file. A row whose file the index lacks (a staged removal) or holds
- * with a staged edit is a known change to the next commit, but its work
- * tree state is still unknown. A folder that
- * is gone stays a deletion.
+ * branch view keeps it only when a commit of the branch changes the file.
+ * A row whose file the index lacks (a staged removal) or holds with a
+ * staged edit is a known change to the next commit, but its work tree
+ * state is still unknown. A folder that is gone stays a deletion.
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
