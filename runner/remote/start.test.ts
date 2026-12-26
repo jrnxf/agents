@@ -313,6 +313,30 @@ test("start does not start a second runner while a process holds the socket", as
   expect(readRunFile(data)).toBeNull()
 })
 
+// Each read of the runner had its own 5s limit, so a read that began near
+// the end of the start wait ended up to 5s after it (runner issue 40).
+test("a read of a runner that does not answer runs 5s past the start wait", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const data = join(folder, "data")
+  mkdirSync(data)
+  // A process that takes each connection and never answers or closes it.
+  const holder = Bun.listen({
+    unix: join(data, SOCKET_FILE),
+    socket: { data: () => {} },
+  })
+  cleanups.push(() => holder.stop(true))
+  const began = performance.now()
+  const line = await startRunner({
+    folder: data,
+    command: ["true"],
+    execPath: process.execPath,
+    startWaitMs: 500,
+  })
+  expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
+  expect(performance.now() - began).toBeLessThan(1500)
+}, 20_000)
+
 // A newer runner may have migrated the store. An older runner on it fails at
 // each start, uses up the start limit, and the host is down for every Mac.
 test("start of a runner older than the served version refuses, and starts nothing", async () => {
@@ -648,8 +672,9 @@ test.skipIf(process.geteuid?.() === 0 || pidOneIsOurs())(
 // Signal 0 to a live pid of another user gives EPERM. That pid lives, but
 // it is not the runner, which runs as the user of the command, so the run
 // file is stale even when ps cannot see the pid (as under `hidepid`, runner
-// issue 38). Root gets no EPERM, so it skips.
-test.skipIf(process.geteuid?.() === 0)(
+// issue 38). Root gets no EPERM, so it skips, as does a container whose
+// pid 1 is ours (runner issue 40).
+test.skipIf(process.geteuid?.() === 0 || pidOneIsOurs())(
   "a live pid of another user is not the runner when ps fails",
   async () => {
     const folder = mkdtempSync(join(tmpdir(), "rs-"))

@@ -371,13 +371,23 @@ async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
 
 const infoSchema = z.object({ id: z.string() })
 
-/** The id of the runner that serves `socket`, or null when none answers. */
-async function readInfo(socket: string): Promise<{ id: string } | null> {
+/**
+ * The id of the runner that serves `socket`, or null when none answers. A
+ * read waits 5s at most, and never past `until`, the end of the start wait.
+ */
+async function readInfo(
+  socket: string,
+  until = Infinity,
+): Promise<{ id: string } | null> {
+  const ms = Math.min(
+    INFO_TIMEOUT_MS,
+    Math.max(0, Math.round(until - performance.now())),
+  )
   try {
     const response = await fetch("http://runner/v1/info", {
       unix: socket,
       keepalive: false,
-      signal: AbortSignal.timeout(INFO_TIMEOUT_MS),
+      signal: AbortSignal.timeout(ms),
     })
     if (!response.ok) return null
     const parsed = infoSchema.safeParse(await response.json())
@@ -439,7 +449,7 @@ async function waitUp(
   while (performance.now() < until && !gone()) {
     const run = readRunFile(folder)
     if (run !== null) {
-      const info = await readInfo(run.socket)
+      const info = await readInfo(run.socket, until)
       if (info !== null) return { socket: run.socket, id: info.id, run }
     }
     await pause(POLL_MS)
@@ -456,7 +466,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
   const socket = socketOf(folder, run)
   const state = run === null ? "gone" : await runState(run, options.execPath)
   const stale = state === "other-binary"
-  const info = await readInfo(socket)
+  const info = await readInfo(socket, until)
   if (info !== null)
     return upLine(
       socket,
@@ -494,7 +504,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
       }
     }
     await pause(POLL_MS)
-    const later = await readInfo(socket)
+    const later = await readInfo(socket, until)
     if (later !== null)
       return upLine(socket, later.id, null, false, false, options.version)
   }
