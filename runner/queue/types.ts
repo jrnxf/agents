@@ -21,6 +21,8 @@ import type {
   SlashCommand,
   SteerEvent,
   StoredEventBody,
+  EndedTask,
+  TasksEndedEvent,
   ThreadTask,
   UserMessageEvent,
 } from "@jrnxf/tiller/chat/protocol"
@@ -246,6 +248,20 @@ export type DriverSink = {
    */
   tasks(list: readonly ThreadTask[]): void
   /**
+   * A new agent process ended the live query and its tasks (runner spec
+   * 5.13): the thread host writes one `tasks.ended` entry, so the owner sees
+   * why a task went away. The driver calls it only when a task lived. Not
+   * optional, as `mode`.
+   */
+  tasksEnded(ended: TasksEnded): void
+  /**
+   * The options whose change waits for a new agent process (`model`,
+   * `mode`, `effort`), the whole list, which replaces the last one (runner
+   * spec 5.13). Empty when the next message started that process. It lives
+   * in memory only. Not optional, as `mode`.
+   */
+  pending(list: readonly string[]): void
+  /**
    * The permission mode that the agent runs in now, as the agent reports
    * it. Claude Code changes its own mode in a turn (EnterPlanMode and an
    * approved ExitPlanMode), so the mode that the turn started in can be
@@ -266,6 +282,13 @@ export type DriverSink = {
    * driver whose agent lists none never calls it. Not optional, as `mode`.
    */
   commands(list: readonly SlashCommand[]): void
+}
+
+/** What `tasksEnded` tells: the fields of a `tasks.ended` entry. */
+export type TasksEnded = {
+  reason: TasksEndedEvent["reason"]
+  options?: string[]
+  tasks: EndedTask[]
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

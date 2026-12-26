@@ -486,10 +486,23 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command)
     }
-    // The fake source runs no task: a stop of an unknown task has no
-    // effect, as on the runner.
-    case "task.stop":
+    // A stop ends the task and writes a stop entry with no turn, as the
+    // runner does (runner/thread/host.ts). A stop of an unknown task has no
+    // effect.
+    case "task.stop": {
+      const tasks = thread.gaps.tasks ?? []
+      const task = tasks.find((one) => one.id === command.task)
+      if (task === undefined) return accepted(command)
+      store.setGaps(thread.id, {
+        tasks: tasks.filter((one) => one.id !== task.id),
+      })
+      store.append(thread.id, {
+        type: "task.stopped",
+        task: task.id,
+        description: task.description,
+      })
       return accepted(command)
+    }
     case "turn.retry":
     case "thread.delete":
     case "git.draft":

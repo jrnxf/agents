@@ -37,6 +37,7 @@ import type {
   Driver,
   QuestionAnswer,
   QuestionAsk,
+  TasksEnded,
   TurnOutcome,
 } from "../queue/types"
 
@@ -130,6 +131,8 @@ export type SinkCall =
     }
   | { kind: "begin"; turn: string }
   | { kind: "tasks"; list: readonly ThreadTask[] }
+  | { kind: "tasksEnded"; ended: TasksEnded }
+  | { kind: "pending"; list: readonly string[] }
 
 /**
  * A sink that keeps each call. It approves each approval, or with `answer`
@@ -175,6 +178,8 @@ export function recordingSink(
       return begin(turn)
     },
     tasks: (list) => calls.push({ kind: "tasks", list }),
+    tasksEnded: (ended) => calls.push({ kind: "tasksEnded", ended }),
+    pending: (list) => calls.push({ kind: "pending", list }),
     mode: (turn, mode) => calls.push({ kind: "mode", turn, mode }),
     modeChanged: (mode) => calls.push({ kind: "modeChanged", mode }),
     commands: (list) => calls.push({ kind: "commands", list }),

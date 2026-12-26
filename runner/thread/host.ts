@@ -43,6 +43,8 @@ import {
   type ThreadPlace,
   type ThreadStartEvent,
   type ThreadState,
+  type TaskStoppedEvent,
+  type TasksEndedEvent,
   type ThreadTask,
   type ThreadUpdateEvent,
   type UserMessageEvent,
@@ -233,6 +235,11 @@ export type ThreadHost = {
    * the driver (runner spec 5.13). Empty after the host stopped.
    */
   tasks(): readonly ThreadTask[]
+  /**
+   * The options whose change waits for a new agent process, from the last
+   * list of the driver (runner spec 5.13). Empty after the host stopped.
+   */
+  pending(): readonly string[]
   /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
@@ -1014,6 +1021,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /** The options that wait for a new agent process. Not in the store. */
+  let pending: readonly string[] = []
   /** The last slash commands of the driver. Not in the store. */
   let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
@@ -1107,6 +1116,26 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     tasks(list) {
       if (closed) return
       tasks = [...list]
+      options.onChange?.()
+    },
+    tasksEnded(ended) {
+      if (closed || ended.tasks.length === 0) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TasksEndedEvent = { type: "tasks.ended", ...ended }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
+    },
+    pending(list) {
+      if (closed) return
+      const next = [...new Set(list)]
+      if (
+        next.length === pending.length &&
+        next.every((option, i) => option === pending[i])
+      ) {
+        return
+      }
+      pending = next
       options.onChange?.()
     },
     mode(turn, mode) {
@@ -1434,6 +1463,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function halt(): Promise<void> {
     closed = true
     tasks = []
+    pending = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
@@ -2264,8 +2294,25 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // has no effect (runner spec 5.13).
         // The stop changes no state of the thread, so it runs outside the
         // lane: a slow stop holds no other command.
-        if (tasks.some((task) => task.id === command.task)) {
-          void driver?.stopTask?.(command.task).catch(() => undefined)
+        // After the stop returned, one `task.stopped` entry names the task:
+        // Claude Code starts no turn for it, so the log shows the stop of
+        // the owner only by this entry (thread screens issue 13).
+        const known = tasks.find((task) => task.id === command.task)
+        if (known !== undefined && driver?.stopTask !== undefined) {
+          const stopped: TaskStoppedEvent = {
+            type: "task.stopped",
+            task: known.id,
+            description: known.description,
+          }
+          void driver
+            .stopTask(command.task)
+            .then(() =>
+              serial(async () => {
+                if (facts.seq === 0) return
+                commit({}, [append(undefined, stopped)])
+              }),
+            )
+            .catch(() => undefined)
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)
@@ -2733,6 +2780,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     waitsForOwner,
     startsLater,
     tasks: () => tasks,
+    pending: () => pending,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

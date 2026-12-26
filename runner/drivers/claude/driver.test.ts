@@ -1592,11 +1592,22 @@ describe("the Claude driver", () => {
     // No bypass, and the model and the effort stay: only the stricter
     // mode reached the live query.
     expect(live?.changes).toEqual([{ mode: "default" }])
+    // The composer says that the mode waits for the next message.
+    const pending = () => record.calls.filter((c) => c.kind === "pending")
+    expect(pending().at(-1)).toEqual({ kind: "pending", list: ["mode"] })
     // The next message starts the new process.
     await driver.start("turn-2", { id: "d2", text: "Say hi." })
     for (let i = 0; i < 200 && fake.calls.length < 2; i += 1) await tick()
     expect(fake.calls).toHaveLength(2)
     await record.ended("turn-2")
+    // The owner sees why the task went away, and nothing waits any more.
+    const ended = record.calls.filter((c) => c.kind === "tasksEnded")
+    expect(ended).toHaveLength(1)
+    expect(ended[0]).toMatchObject({
+      ended: { reason: "option", options: ["mode"] },
+    })
+    expect(ended[0]).toMatchObject({ ended: { tasks: [expect.anything()] } })
+    expect(pending().at(-1)).toEqual({ kind: "pending", list: [] })
   })
 
   // Bug: a task turn ended the live query, with the tasks of the owner, for

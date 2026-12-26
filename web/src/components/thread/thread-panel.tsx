@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatTokens,
   formatUsd,
+  keptStops,
   pullRequestPanel,
   pullRequestAction,
   pullRequestRowWord,
@@ -24,6 +25,7 @@ import {
   shortAge,
   splitPath,
   stepsText,
+  taskRows,
   threadSpent,
   threadStartOf,
   threadStatus,
@@ -33,6 +35,7 @@ import {
   type PullRequestItem,
   type PullRequestPanel,
   type PullRequestPanelState,
+  type TaskRow,
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
@@ -42,13 +45,16 @@ import {
 import { githubSignInOf } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  CircleDashedIcon,
   CircleCheckIcon,
   CircleXIcon,
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  TerminalIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -884,6 +890,80 @@ function ChildThreads({
   )
 }
 
+// --- Background tasks ---------------------------------------------------------
+
+const TASK_ICONS = {
+  shell: TerminalIcon,
+  agent: BotIcon,
+} as const
+
+const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
+
+/**
+ * The live tasks of the agent in the background (thread screens issue 13),
+ * from `tasks` of the summary: the kind, the description and the age. Stop
+ * sends `task.stop`, and the row stays pending until the summary drops the
+ * task. With no live task, the section does not show.
+ */
+function BackgroundTasks({
+  rows,
+  onStop,
+}: {
+  rows: readonly TaskRow[]
+  onStop: (task: string) => void
+}) {
+  if (rows.length === 0) return null
+  return (
+    <section aria-label="Background tasks" className="flex flex-col">
+      <SectionLabel count={rows.length}>Background tasks</SectionLabel>
+      {rows.map((row) => {
+        const Icon = row.kind === null ? CircleDashedIcon : TASK_ICONS[row.kind]
+        return (
+          <div
+            key={row.id}
+            data-slot="task-row"
+            data-kind={row.kind ?? undefined}
+            data-stopping={row.stopping || undefined}
+            aria-busy={row.stopping || undefined}
+            className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5"
+          >
+            <Icon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span
+              title={row.description}
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                row.kind === "shell" && "font-mono meta-size",
+                row.stopping && "text-muted-foreground",
+              )}
+            >
+              {row.kind !== null && (
+                <span className="sr-only">{TASK_KIND_WORDS[row.kind]}: </span>
+              )}
+              {row.description}
+            </span>
+            <span className="shrink-0 meta-size text-muted-foreground num">
+              {row.age}
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              className="shrink-0"
+              aria-label={`Stop ${row.description}`}
+              disabled={row.stopping}
+              onClick={() => onStop(row.id)}
+            >
+              {row.stopping ? "Stopping" : "Stop"}
+            </Button>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 // --- Details ------------------------------------------------------------------
 
 function Detail({
@@ -1054,6 +1134,11 @@ export function ThreadPanel({
   const [failure, setFailure] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [stopping, setStopping] = React.useState<string | null>(null)
+  // The tasks whose `task.stop` went. A row stays pending until the
+  // summary drops its task, so a second click sends nothing.
+  const [taskStops, setTaskStops] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   // The state turns the buttons off on the next render. The ref stops a
   // second click that comes before it, so a double click sends one command.
   const inFlight = React.useRef(false)
@@ -1069,6 +1154,10 @@ export function ThreadPanel({
   const turn = running?.id ?? null
   const toEnd = view?.toEnd
   const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
+  const tasks = summaries.find((summary) => summary.id === threadId)?.tasks
+  // A stop whose task left the summary is done: it leaves the set.
+  const liveStops = keptStops(taskStops, tasks)
+  if (liveStops !== taskStops) setTaskStops(liveStops)
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
@@ -1162,6 +1251,33 @@ export function ThreadPanel({
     },
     [client],
   )
+  const stopTask = (task: string) => {
+    if (liveStops.has(task)) return
+    setFailure(null)
+    setTaskStops((stops) => new Set([...stops, task]))
+    client
+      .command({
+        id: crypto.randomUUID(),
+        thread: threadId,
+        type: "task.stop",
+        task,
+      })
+      .then(
+        (answer) => {
+          if (answer.state !== "refused") return
+          setFailure(answer.reason.message)
+          setTaskStops(
+            (stops) => new Set([...stops].filter((id) => id !== task)),
+          )
+        },
+        (error: unknown) => {
+          setFailure(error instanceof Error ? error.message : String(error))
+          setTaskStops(
+            (stops) => new Set([...stops].filter((id) => id !== task)),
+          )
+        },
+      )
+  }
   if (view === null) return null
   const { log, info, now, turns } = view
   // A tail (thread protocol 5.13) holds no `thread.start` until its first
@@ -1223,6 +1339,10 @@ export function ThreadPanel({
         now={now}
         onStop={stopChild}
         stopping={stopping}
+      />
+      <BackgroundTasks
+        rows={taskRows(tasks, liveStops, now)}
+        onStop={stopTask}
       />
       <Details
         log={log}

@@ -1614,3 +1614,43 @@ describe("the batched load", () => {
     }
   })
 })
+
+// The background tasks of the agent (thread screens issue 13).
+describe("the task turns", () => {
+  test("a turn that a task started shows no bubble of the owner, and says why it ran", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Run the import") },
+      { turn: "a", at: 0, body: runStart() },
+      { turn: "a", at: 2 * s, body: result("success") },
+      { turn: "b", at: 60 * s, body: { ...runStart(true), origin: "task" } },
+      { turn: "b", at: 62 * s, body: result("success") },
+    ])
+    const turns = threadTurns({ log, now: 63 * s, clock })
+    expect(turns.map((turn) => turn.origin)).toEqual([null, "task"])
+    expect(turns[1]?.messages).toEqual([])
+  })
+
+  test("a stop of a task, written with no turn, shows on the last turn and names the task", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Start the dev server") },
+      { turn: "a", at: 0, body: runStart() },
+      { turn: "a", at: 2 * s, body: result("success") },
+      {
+        turn: null,
+        at: 30 * s,
+        body: {
+          type: "task.stopped",
+          task: "t1",
+          description: "bun run dev",
+        },
+      },
+    ])
+    const lines = threadTurns({ log, now: 31 * s, clock })[0]?.lines ?? []
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        kind: "taskStop",
+        text: expect.stringContaining("bun run dev"),
+      }),
+    )
+  })
+})

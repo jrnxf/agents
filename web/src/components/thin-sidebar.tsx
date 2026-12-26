@@ -59,6 +59,7 @@ import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
+import { TaskMark } from "@/components/task-mark"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
 import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
@@ -376,7 +377,10 @@ const ThinRow = React.memo(function ThinRow({
               {engineText(thread)}
             </span>
           </span>
-          <RowStatus thread={thread} openCard={openCard} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <TaskMark tasks={summary.tasks} />
+            <RowStatus thread={thread} openCard={openCard} />
+          </span>
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (

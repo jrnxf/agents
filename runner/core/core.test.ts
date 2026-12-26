@@ -3609,6 +3609,7 @@ describe("the task turn", () => {
     // A task that ended already: no effect.
     expect((await stop("t2")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual([])
+    const seq = runner.threads()[0]?.seq ?? 0
     expect((await stop("t1")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual(["t1"])
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
@@ -3616,6 +3617,24 @@ describe("the task turn", () => {
 
     driver(h).reportTasks([])
     expect(runner.threads()[0]).not.toHaveProperty("tasks")
+    // A change that waits for a new process shows in the summary.
+    driver(h).reportPending(["model"])
+    expect(runner.threads()[0]?.pending).toEqual(["model"])
+    driver(h).reportPending([])
+    expect(runner.threads()[0]).not.toHaveProperty("pending")
+
+    // Claude Code starts no turn for a stopped task, so only this entry
+    // tells the stop of the owner (thread screens issue 13).
+    await waitFor(() => (runner.threads()[0]?.seq ?? 0) > seq, "the stop entry")
+    const stops = (await storedLog(h)).filter(
+      (e) => e.event.type === "task.stopped",
+    )
+    expect(stops).toHaveLength(1)
+    expect(stops[0]?.turn).toBeUndefined()
+    expect(stops[0]?.event).toMatchObject({
+      task: "t1",
+      description: "sleep 3",
+    })
   })
 
   // The slash menu (thread screens issue 14): a new list of the driver

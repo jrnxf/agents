@@ -413,6 +413,14 @@ export const threadSummarySchema = z.looseObject({
    */
   tasks: z.array(threadTaskSchema).optional(),
   /**
+   * The options whose change waits for a new agent process (runner spec
+   * 5.13): `model`, `mode` or `effort`. The live query and its tasks run on
+   * until the next message of the owner starts that process, and the list
+   * clears then. A source with none leaves it out. A reader skips a value
+   * that it does not know.
+   */
+  pending: z.array(z.string()).optional(),
+  /**
    * When the state took its name now, in ms, on the clock of the runner
    * (spec 5.17). A source that does not say leaves it out.
    */

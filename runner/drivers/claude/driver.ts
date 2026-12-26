@@ -105,6 +105,7 @@ import type {
   DriverSink,
   Driver,
   QuestionAnswer,
+  TasksEnded,
   ToolServerAccess,
 } from "../../queue/types"
 import type { ThreadSettings } from "../../thread/host"
@@ -228,6 +229,9 @@ export type ClaudeDriverOptions = {
 }
 
 type Mapper = ReturnType<typeof createEventMapper>
+
+/** Why a new process ends the live query: a `tasks.ended` with no tasks. */
+type EndCause = Omit<TasksEnded, "tasks">
 
 /** A user message of a turn: the prompt, a resume note or a steer. */
 type Message = { id: string; content: string | UserContent }
@@ -1009,9 +1013,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     q.notice = false
     const took = (taken: boolean) => tookTask(turn, taken)
     void fits(q)
-      .then(async (fit) => {
-        if (!fit) {
-          unfit(turn)
+      .then(async (unsafe) => {
+        if (unsafe !== null) {
+          unfit(turn, unsafe)
           return
         }
         // A message of the owner took the messages of the turn first.
@@ -1031,18 +1035,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
    * in `joins`, so a swap during them counts. A change that needs a new
    * process waits for the next message of the owner (see `liveOptions`).
    */
-  async function fits(q: Live): Promise<boolean> {
+  async function fits(q: Live): Promise<EndCause | null> {
     // A process that loaded the hooks of the folder runs no turn of its own
     // after the owner took the mark back (runner spec 5.11): before the
     // changes, which wait on the process, and after them.
-    if (!keepsMark(q)) return false
+    if (!keepsMark(q)) return { reason: "trust" }
     const mode = () => ({ ...q.options, mode: live(q).mode })
-    if (!(await settles(change(q, mode)))) return false
+    if (!(await settles(change(q, mode)))) return { reason: "refused" }
     // A model or an effort that Claude Code refused is no risk: the turn
     // runs with the value before.
     await settles(change(q, () => live(q)))
-    if (!keepsMark(q)) return false
-    return filesFolder() === q.files
+    if (!keepsMark(q)) return { reason: "trust" }
+    return filesFolder() === q.files ? null : { reason: "folder" }
   }
 
   /** False when the process loaded the settings of a folder whose mark the owner took back. */
@@ -1099,14 +1103,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 
   // A task turn that cannot run safely in the live query ends it, with its
   // tasks, as a message of the owner would. The turn never shows.
-  function unfit(turn: Turn) {
+  function unfit(turn: Turn, cause: EndCause) {
     if (turn.waiting === null || turn.finished) return
     turn.waiting = null
     turn.take()
     drop(turn)
     const q = turn.live
     q.orphan = true
+    tellEnded(q, cause)
     end(q)
+  }
+
+  // The owner sees why a task went away (thread screens issue 13): the
+  // thread host writes one `tasks.ended` entry for the tasks that the end
+  // of this query takes with it.
+  function tellEnded(q: Live, cause: EndCause) {
+    if (q.tasks.length === 0) return
+    sink.tasksEnded({
+      ...cause,
+      tasks: q.tasks.map(({ id, kind, description }) => ({
+        id,
+        kind,
+        description,
+      })),
+    })
   }
 
   function tookTask(turn: Turn, taken: boolean) {
@@ -1692,19 +1712,32 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // The folder of the copies counts too: the agent can put a link in its
   // place after a turn, and a process keeps the folder that it started with
   // in `additionalDirectories`.
-  function needsNewProcess(
+  function newProcessCause(
     q: Live,
     options: ClaudeThreadOptions,
     files: string | null,
-  ): boolean {
+  ): EndCause | null {
+    if (files !== q.files) return { reason: "folder" }
+    const waiting = waitingOptions(q, options)
+    return waiting.length === 0 ? null : { reason: "option", options: waiting }
+  }
+
+  // The options whose change only a new process can take, in the order of
+  // the composer.
+  function waitingOptions(q: Live, options: ClaudeThreadOptions): string[] {
     const was = q.options
-    return (
-      files !== q.files ||
-      (options.mode === "bypassPermissions" && !q.bypass) ||
-      (was.model !== undefined && options.model === undefined) ||
-      (was.mode !== undefined && options.mode === undefined) ||
-      (was.effort !== undefined && options.effort === undefined)
-    )
+    return [
+      ...(was.model !== undefined && options.model === undefined
+        ? ["model"]
+        : []),
+      ...((options.mode === "bypassPermissions" && !q.bypass) ||
+      (was.mode !== undefined && options.mode === undefined)
+        ? ["mode"]
+        : []),
+      ...(was.effort !== undefined && options.effort === undefined
+        ? ["effort"]
+        : []),
+    ]
   }
 
   // Whether the next turn can go into the live query. A change that
@@ -1712,13 +1745,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // agent can swap the folder of the copies for a link during the changes,
   // so the check of the folder runs again after them: the gap is then no
   // wider than at the start of a new process.
+  // It gives null when the turn joins, or why it needs a new process.
   async function joins(
     q: Live,
     options: ClaudeThreadOptions,
-  ): Promise<boolean> {
-    if (needsNewProcess(q, options, filesFolder())) return false
-    if (!(await settles(change(q, () => live(q))))) return false
-    return filesFolder() === q.files && joinable(q)
+  ): Promise<EndCause | null> {
+    const cause = newProcessCause(q, options, filesFolder())
+    if (cause !== null) return cause
+    if (!(await settles(change(q, () => live(q))))) return { reason: "refused" }
+    if (filesFolder() !== q.files) return { reason: "folder" }
+    return joinable(q) ? null : { reason: "other" }
   }
 
   function takesInput(id: string): { turn: Turn; q: Live } {
@@ -1752,7 +1788,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const options = { ...config.options() }
     const open = current
     if (resumed === null && joinable(open)) {
-      if (await joins(open, options)) {
+      const cause = await joins(open, options)
+      if (cause === null) {
         // The next message goes into the live query: no new process. It
         // takes the steps of a turn of Claude Code that ran first.
         const own = adopt(open)
@@ -1765,6 +1802,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         return
       }
       // A new process: the tasks of the live query end.
+      tellEnded(open, cause)
       end(open)
     } else if (resumed !== null && open !== null && !open.over) {
       // A resume names a saved session: the live query of another one ends.
@@ -1798,6 +1836,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     }
     makeTurn(id, q, message)
     current = q
+    // The new process takes each option that waited for it.
+    sink.pending([])
     // The tasks of the query before end with it.
     if (open !== null && open.tasks.length > 0) sink.tasks([])
     // The process of the query before still runs: it is about to exit. The
@@ -1914,6 +1954,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const q = current
       if (q === null || q.query === null || q.over || q.ending) return
       await settles(change(q, () => live(q)))
+      // What the live query cannot take waits for the next message, and
+      // the composer says so (thread screens issue 13).
+      if (q === current && !q.over && !q.ending) {
+        sink.pending(waitingOptions(q, { ...config.options() }))
+      }
     },
     // The process and the other tasks live on. Claude Code gives a notice
     // with the status `stopped`, which starts no turn.

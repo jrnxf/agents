@@ -22,6 +22,7 @@ import {
   openCardOf,
   optionCommand,
   outgoingLanded,
+  pendingLine,
   removeCommand,
   removeDraftNote,
   retryOutgoing,
@@ -144,9 +145,12 @@ function reasonOf(error: unknown): string {
 export function ThreadComposer({
   client,
   threadId,
+  pending,
 }: {
   client: ProtocolClient
   threadId: string
+  /** The options of the summary that wait for a new process. */
+  pending?: readonly string[]
 }) {
   const { log, turns, toEnd, provider } = useThreadView()
   const state = log.state
@@ -163,6 +167,9 @@ export function ThreadComposer({
   // The phone moves the mode and the model to the sheet of the plus button
   // (spec 5.12).
   const phone = useIsPhone()
+  // An option change that waits for a new process (issue 13, item 7): the
+  // live query and its tasks run on until the next message.
+  const waits = pendingLine(pending)
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)
 
@@ -902,17 +909,27 @@ export function ThreadComposer({
             )
           }
           note={
-            limit !== null && (
-              <p
-                data-slot="composer-limit"
-                className={cn(
-                  "px-3 text-xs text-muted-foreground num",
-                  limit.reached && "text-attn",
-                )}
-              >
-                {limit.text}
-              </p>
-            )
+            <>
+              {waits !== null && (
+                <p
+                  data-slot="composer-pending"
+                  className="px-3 text-xs text-muted-foreground"
+                >
+                  {waits}
+                </p>
+              )}
+              {limit !== null && (
+                <p
+                  data-slot="composer-limit"
+                  className={cn(
+                    "px-3 text-xs text-muted-foreground num",
+                    limit.reached && "text-attn",
+                  )}
+                >
+                  {limit.text}
+                </p>
+              )}
+            </>
           }
         />
         {phone && (

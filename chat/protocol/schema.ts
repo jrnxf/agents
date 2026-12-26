@@ -1207,12 +1207,58 @@ export const prMergeCancelledEventSchema = z.looseObject({
 })
 export type PrMergeCancelledEvent = z.infer<typeof prMergeCancelledEventSchema>
 
+/**
+ * The owner stopped a task in the background with `task.stop` (runner spec
+ * 5.13). The thread host writes it after the stop returned, with no turn.
+ * Claude Code starts no turn for a stopped task, so the log tells a stop of
+ * the owner from a task that ended by itself only by this entry.
+ */
+export const taskStoppedEventSchema = z.looseObject({
+  type: z.literal("task.stopped"),
+  /** The id of the task, from `tasks` of the summary. */
+  task: z.string(),
+  /** The description of the task, as the list gave it. */
+  description: z.string(),
+})
+export type TaskStoppedEvent = z.infer<typeof taskStoppedEventSchema>
+
+/** A task that `tasks.ended` names: the fields of a summary task but its start. */
+export const endedTaskSchema = z.looseObject({
+  id: z.string(),
+  /** `shell` or `agent`. A reader shows another value as a task with no kind. */
+  kind: z.string(),
+  description: z.string(),
+})
+export type EndedTask = z.infer<typeof endedTaskSchema>
+
+/**
+ * A new agent process ended the live query and its tasks in the background
+ * (runner spec 5.13). The thread host writes it with no turn, so the owner
+ * sees why a task went away. `reason`:
+ * - `option`: an option change that needs a new process; `options` names it.
+ * - `refused`: Claude Code refused an option change of the live query.
+ * - `folder`: a link took the place of the folder of the copies.
+ * - `trust`: the owner took the trust mark of the folder back.
+ * A reader shows a reason that it does not know as a new process with no
+ * reason.
+ */
+export const tasksEndedEventSchema = z.looseObject({
+  type: z.literal("tasks.ended"),
+  reason: z.string(),
+  /** For `option`: the options that waited for the new process, as `model`. */
+  options: z.array(z.string()).optional(),
+  tasks: z.array(endedTaskSchema),
+})
+export type TasksEndedEvent = z.infer<typeof tasksEndedEventSchema>
+
 export type ThreadEvent =
   | ThreadStartEvent
   | ThreadUpdateEvent
   | PrLinkEvent
   | PrMergeCancelledEvent
   | RestartFailedEvent
+  | TaskStoppedEvent
+  | TasksEndedEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1325,6 +1371,8 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["pr.link", prLinkEventSchema],
   ["pr.merge.cancelled", prMergeCancelledEventSchema],
   ["restart.failed", restartFailedEventSchema],
+  ["task.stopped", taskStoppedEventSchema],
+  ["tasks.ended", tasksEndedEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

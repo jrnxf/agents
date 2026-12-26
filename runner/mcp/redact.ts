@@ -260,6 +260,8 @@ export function redactedSink(
     saved: (data) => sink.saved(clean(data)),
     begin: (turn, model) => sink.begin(turn, model),
     tasks: (list) => sink.tasks(cleanStored(list)),
+    tasksEnded: (ended) => sink.tasksEnded(cleanStored(ended)),
+    pending: (list) => sink.pending(list),
     process: (turn, pid) => sink.process(turn, pid),
     exited: (turn, pid, end) => sink.exited(turn, pid, end),
     mode: (turn, mode) => sink.mode(turn, mode),
