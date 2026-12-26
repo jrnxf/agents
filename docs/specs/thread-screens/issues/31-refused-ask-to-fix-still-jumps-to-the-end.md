@@ -1,6 +1,18 @@
 # A refused "Ask to fix" still jumps the conversation to the end
 
-Status: open. Found in a follow-up list after PR 800. Not built.
+Status: fixed, with option 3. Found in a follow-up list after PR 800.
+
+`toEnd` now saves the top message in view and its offset before the jump, and returns a call that puts it back. The panel calls it on a refused answer and on a network error. A `waiting` answer keeps the jump.
+
+Measured in the real UI (Vite dev build, fake thread source, the thread "Show the cutoff on the start list", 1280x520, the view scrolled to the middle, the answer of the command faked 300ms late):
+
+| Answer | main | fix |
+| --- | --- | --- |
+| Refused: the place is kept | 0 of 10 | 10 of 10 |
+| Network error: the place is kept | 0 of 10 | 10 of 10 |
+| Accepted: the view ends at the end | 10 of 10 | 10 of 10 |
+
+Browser test: scored 45 by `docs/testing.md` (a rare path, and a wrong result moves the view but loses nothing), so none is added.
 
 Spec: [the screens of a thread](../spec.md), section 5.3, the conversation.
 
