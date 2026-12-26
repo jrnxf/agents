@@ -617,6 +617,11 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
    * change is its time.
    */
   binaryFrom?: string
+  /**
+   * `uncountUnsearchable` made this row: git could not compare the file, so
+   * no one knows whether it holds an uncommitted change.
+   */
+  unsearched?: true
 }
 
 /**
@@ -1027,7 +1032,13 @@ function countKey(row: Row): string {
 
 /** A row with its counts: the marks and fields of the wire only. */
 function finish(row: Row, counts: Map<string, Count>): PlaceFile {
-  const { before: _before, binaryFrom: _binaryFrom, fresh, ...rest } = row
+  const {
+    before: _before,
+    binaryFrom: _binaryFrom,
+    unsearched: _unsearched,
+    fresh,
+    ...rest
+  } = row
   const file = { ...rest, ...wirePath(row.path) }
   if (fresh !== true) return file
   const count = counts.get(countKey(row))
@@ -1237,12 +1248,6 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
 }
 
 /**
- * The paths of each diff that `uncountUnsearchable` made: git could not
- * compare them, so no one knows whether they hold an uncommitted change.
- */
-const unsearched = new WeakMap<Map<string, DiffFile>, Set<string>>()
-
-/**
  * Marks each deleted row in a folder that the runner cannot search as
  * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
  * there, or what it holds. The row stays, as a commit can change the file
@@ -1250,8 +1255,6 @@ const unsearched = new WeakMap<Map<string, DiffFile>, Set<string>>()
  * folder that is gone stays a deletion. One check for each folder.
  */
 async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
-  const unsure = new Set<string>()
-  unsearched.set(files, unsure)
   const folders = new Map<string, Promise<boolean>>()
   const blocked = (folder: string) => {
     let known = folders.get(folder)
@@ -1271,12 +1274,12 @@ async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
   )
   for (const [i, file] of deleted.entries()) {
     if (hidden[i] !== true) continue
-    unsure.add(file.path)
     files.set(file.path, {
       path: file.path,
       added: 0,
       removed: 0,
       uncounted: true,
+      unsearched: true,
     })
   }
 }
@@ -1352,9 +1355,6 @@ export async function readChanges(
   await dropSameBinaries(top, [headDiff, baseDiff], signal, config)
   const uncommitted = rowsOf(headDiff, untracked)
   const branch = baseDiff === null ? null : rowsOf(baseDiff, untracked)
-  // A row of the uncommitted view that git could not compare is no sign of
-  // an uncommitted change: a committed file in a closed folder gets one.
-  const unsure = unsearched.get(headDiff)
   const views = {
     uncommitted: capped(uncommitted.values()),
     branch:
@@ -1362,7 +1362,11 @@ export async function readChanges(
         ? null
         : capped(
             [...branch.values()].map((row) =>
-              uncommitted.has(row.path) && unsure?.has(row.path) !== true
+              // A row of the uncommitted view that git could not compare is
+              // no sign of a change: a committed file in a closed folder gets
+              // one. Its mark is unknown, so it gets none (issue 22).
+              uncommitted.has(row.path) &&
+              uncommitted.get(row.path)?.unsearched !== true
                 ? { ...row, uncommitted: true as const }
                 : row,
             ),

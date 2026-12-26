@@ -6,7 +6,9 @@ Status: the branch view part is fixed. The new mark of the uncommitted view wait
 
 The cause is confirmed. Before the fix, `readChanges` gave the branch row `uncommitted: true` for a committed new file and for a committed change in a folder at mode 644 or 000: 4 of 4 closed-folder tests failed with the right expectation. The row of the uncommitted view came from `uncountUnsearchable`, which turns the deleted row of git into an uncounted row.
 
-The runner now keeps the paths that `uncountUnsearchable` made for each diff. A branch row whose uncommitted row is one of them gets no `uncommitted` mark. The 4 tests pass.
+`uncountUnsearchable` now marks each row it makes (`unsearched`, not on the wire). A branch row whose uncommitted row has that mark gets no `uncommitted` mark. The 4 tests pass.
+
+The mark is unknown for such a row, not absent. So a file that was committed, edited again and then closed also shows no grey dot. The runner cannot tell the two cases apart, because git cannot read the folder. The same new field can carry a third state ("not known") when it lands.
 
 Left for the owner: the mark of the uncommitted view ("folder not readable"). It needs a new field on `PlaceFile` in `chat/protocol/session.ts`, and the protocol changes only with the owner's grant. Until then, the uncommitted view keeps its "not counted" row for the file.
 
