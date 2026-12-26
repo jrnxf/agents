@@ -21,6 +21,7 @@ import {
   type ThreadState,
   type ThreadSummary,
 } from "@jrnxf/tiller/chat/protocol"
+import DataLoader from "dataloader"
 import { z } from "zod"
 
 import { connections } from "../../access/connections"
@@ -948,6 +949,13 @@ function logError(what: string) {
   }
 }
 
+type ChangePage = {
+  rows: CopyListRow[]
+  /** The highest change that a purge removed. */
+  purged: number
+  summaries: ThreadSummary[]
+}
+
 const resetText = () => sseText("reset", { type: "reset" })
 const liveText = () => sseText("live", { type: "live" })
 
@@ -986,6 +994,39 @@ function copyRoutes(
       ),
     )
   }
+
+  /**
+   * The changes after one position, with the last purge and the summaries
+   * of the rows: what a list stream reads after a wake.
+   */
+  async function readChangePage(position: number): Promise<ChangePage> {
+    const rows = await readCopyChanges(db, position, COPY_CHANGE_PAGE)
+    // After the rows (spec 5.5), as `listFrames` checks it.
+    const purged = await readPurgedChange(db.orm)
+    return { rows, purged, summaries: await summariesOf(rows) }
+  }
+  // A write wakes every open list stream at once, and most of them hold
+  // the same position, so the streams that ask in the same tick share one
+  // read. The read starts after each of them asked, so no stream gets rows
+  // from before its wake.
+  const changeReads = new DataLoader<number, ChangePage>(
+    (positions) => {
+      const reads = new Map<number, Promise<ChangePage | Error>>()
+      return Promise.all(
+        positions.map((position) => {
+          let read = reads.get(position)
+          if (read === undefined) {
+            read = readChangePage(position).catch((error: unknown) =>
+              error instanceof Error ? error : new Error(String(error)),
+            )
+            reads.set(position, read)
+          }
+          return read
+        }),
+      )
+    },
+    { cache: false },
+  )
 
   /**
    * The frames of `GET /v1/threads/events`. With no cursor: each copy that
@@ -1057,10 +1098,10 @@ function copyRoutes(
       }
       for (;;) {
         if (signal.aborted) return
-        const rows = await readCopyChanges(db, position, COPY_CHANGE_PAGE)
+        const { rows, purged, summaries } = await changeReads.load(position)
         // After the rows (spec 5.5): a purge that removed a gone copy after
         // the cursor took its `thread.gone`. The reader starts again.
-        if (!fresh && (await readPurgedChange(db.orm)) > position) {
+        if (!fresh && purged > position) {
           yield resetText()
           fresh = true
           position = 0
@@ -1069,7 +1110,6 @@ function copyRoutes(
           hostVersion = null
           continue
         }
-        const summaries = await summariesOf(rows)
         for (const [index, row] of rows.entries()) {
           position = row.copy.change
           const id = String(row.copy.change)

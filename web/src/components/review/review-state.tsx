@@ -46,6 +46,18 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
   // The scroll spot changes on each frame of a scroll, and no view shows it,
   // so it lives in a ref and does not render the run page again.
   const scrolls = React.useRef(new Map<string, number>())
+  // One function for the life of the provider, so a file of the review
+  // that takes it does not render again when the marks change.
+  const update = React.useCallback<ReviewState["update"]>(
+    (approvalId, change) =>
+      setAll((before) =>
+        new Map(before).set(
+          approvalId,
+          change(before.get(approvalId) ?? NO_MARKS),
+        ),
+      ),
+    [],
+  )
   const value = React.useMemo<ReviewState>(
     () => ({
       open,
@@ -55,15 +67,9 @@ export function ReviewProvider({ children }: { children: React.ReactNode }) {
       tree,
       setTree,
       marks: (approvalId) => all.get(approvalId) ?? NO_MARKS,
-      update: (approvalId, change) =>
-        setAll((before) =>
-          new Map(before).set(
-            approvalId,
-            change(before.get(approvalId) ?? NO_MARKS),
-          ),
-        ),
+      update,
     }),
-    [open, all, tree],
+    [open, all, tree, update],
   )
   return <ReviewContext value={value}>{children}</ReviewContext>
 }

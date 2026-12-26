@@ -11,6 +11,7 @@ import {
   phoneGroupsOf,
   repositoryLabel,
   shortAge,
+  taskMark,
   titleOf,
   workLinesOf,
   bandIn,
@@ -43,6 +44,7 @@ import { OwnerButtons, useRowCommands } from "@/components/full-list"
 import { SidebarSheetContext } from "@/components/page"
 import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
+import { TaskMark } from "@/components/task-mark"
 import { RowStatus } from "@/components/thin-sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useClock } from "@/lib/clock"
@@ -255,29 +257,42 @@ function WorkOwnerLine({
   const prs = workLinesOf(thread.summary).find(
     (line) => line.kind === "pull-request" || line.kind === "pull-requests",
   )
-  if (prs === undefined && owner.who !== "agent") return null
+  const labeled = prs !== undefined || owner.who === "agent"
+  // The task chip sits beside the owner label, as in the other thread lists
+  // (thread screens issue 13). An idle thread with live tasks shows the
+  // chip alone.
+  const tasks = taskMark(thread.summary.tasks) !== null
+  if (!labeled && !tasks) return null
   return (
     <span
       data-slot="phone-row-work"
       className="mt-1 flex min-w-0 items-center gap-2 text-sm text-muted-foreground"
     >
-      <span
-        data-slot="owner-label"
-        data-who={owner.who}
-        className={cn(
-          "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
-          ownerFill[owner.who],
-        )}
-      >
-        {(owner.who === "agent" || owner.who === "ci") && (
-          <span
-            aria-hidden
-            className="size-2.75 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
-          />
-        )}
-        {owner.label}
-      </span>
+      {labeled && <OwnerChip who={owner.who} label={owner.label} />}
+      <TaskMark tasks={thread.summary.tasks} phone />
       <PullRequestsText line={prs} />
+    </span>
+  )
+}
+
+/** The owner label of a row: who acts next. */
+function OwnerChip({ who, label }: { who: OwnerLabel["who"]; label: string }) {
+  return (
+    <span
+      data-slot="owner-label"
+      data-who={who}
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-sm pr-1.75 pl-1.5 text-xs font-semibold whitespace-nowrap",
+        ownerFill[who],
+      )}
+    >
+      {(who === "agent" || who === "ci") && (
+        <span
+          aria-hidden
+          className="size-2.75 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
+        />
+      )}
+      {label}
     </span>
   )
 }
