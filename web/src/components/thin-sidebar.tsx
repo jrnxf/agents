@@ -678,7 +678,7 @@ function GroupFace({
       <span className="truncate">{label}</span>
       <span
         data-slot="group-meta"
-        className="ml-auto flex items-center gap-0.5 group-hover/header:invisible group-has-[[data-slot=group-menu-trigger]:focus-visible]/header:invisible group-has-[[data-slot=group-menu-trigger][data-popup-open]]/header:invisible"
+        className="ml-auto flex items-center gap-0.5 not-pointer-coarse:group-hover/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger]:focus-visible]/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger][data-popup-open]]/header:invisible"
       >
         <span className="meta-size font-normal num">{count}</span>
         <ChevronDownIcon
@@ -711,7 +711,8 @@ function LiftedHeader({
       data-slot="group-lifted"
       className={cn(
         headerClass,
-        "relative cursor-grabbing bg-sidebar-accent shadow-lg",
+        // The room of the menu trigger on a touch screen, as in the row.
+        "relative cursor-grabbing bg-sidebar-accent shadow-lg pointer-coarse:pr-8",
       )}
     >
       <GripVerticalIcon
@@ -773,7 +774,9 @@ function GroupHeader({
         {...listeners}
         className={cn(
           headerClass,
-          "hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+          // A touch screen has no hover, so the menu trigger shows at all
+          // times, in its own room at the right of the count and the fold.
+          "hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:pr-8",
         )}
       >
         <GroupFace group={group} folded={folded} count={count} />
@@ -791,7 +794,7 @@ function GroupHeader({
             <button
               type="button"
               aria-label={`Actions for ${label}`}
-              className="pointer-events-none absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/header:pointer-events-auto group-hover/header:opacity-100 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:pointer-events-auto data-popup-open:bg-sidebar-accent data-popup-open:text-foreground data-popup-open:opacity-100 [&_svg]:size-4"
+              className="pointer-events-none absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/header:pointer-events-auto group-hover/header:opacity-100 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:pointer-events-auto data-popup-open:bg-sidebar-accent data-popup-open:text-foreground data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [&_svg]:size-4"
             />
           }
         >
