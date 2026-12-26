@@ -75,6 +75,14 @@ const LINE_PATH = "/v1/runner/line"
 const INDEX_CHUNK = 200
 
 /**
+ * The longest wait of a change of state that the core watch does not name
+ * before the line sends it, while a thread changes. Before, the line read
+ * the state of each thread at each change: about 3ms of CPU for each entry
+ * with 300 threads.
+ */
+const SWEEP_MS = 1000
+
+/**
  * The most frames that the hub may not have read yet. The hub closes a line
  * with 1013 when more than 32 frames wait to be read
  * (`LINE_MAX_WAITING_FRAMES` of `platform/hub/line.ts`), so a runner with
@@ -292,6 +300,10 @@ type Connection = {
   /** Frames are read one at a time, in order. */
   frames: Promise<void>
   stopCore: (() => void) | null
+  /** The threads that the core named since the last `flush`. */
+  changed: Set<string>
+  /** The timer of the next full `flush`, or null. */
+  sweep: unknown
   flushing: boolean
   logged: Set<string>
   /** The frames that wait for room in the window, in order. */
@@ -484,6 +496,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (line.steady !== null) timers.clearTimeout(line.steady)
     line.steady = null
     if (line.machine !== null) timers.clearInterval(line.machine)
+    if (line.sweep !== null) timers.clearTimeout(line.sweep)
+    line.sweep = null
     line.stopCore?.()
     for (const follow of line.follows.values()) follow.close()
     line.follows.clear()
@@ -621,6 +635,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       follows: new Map(),
       frames: Promise.resolve(),
       stopCore: null,
+      changed: new Set(),
+      sweep: null,
       flushing: false,
       logged: new Set(),
       outbox: [],
@@ -1199,7 +1215,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       if (!ids.has(thread)) hubStates.delete(thread)
     }
     let flushQueued = false
-    line.stopCore = core.watch(() => {
+    line.stopCore = core.watch((thread) => {
+      line.changed.add(thread)
       if (flushQueued) return
       flushQueued = true
       queueMicrotask(() => {
@@ -1326,8 +1343,26 @@ export function openHubLine(options: HubLineOptions): HubLine {
     sendSeen(line, summary)
   }
 
-  /** After a change of the list: new threads, gone threads and new entries. */
-  function flush(line: Connection): void {
+  /**
+   * After a change of the list: new threads, gone threads and new entries.
+   * A summary changes only with a call of the core watch that names its
+   * thread, so a pass reads only the threads that the core named, not the
+   * state of each idle thread. A state can change with no call (a thread
+   * of the same folder got a new list of slash commands), so a full pass
+   * comes `SWEEP_MS` after a pass that read only the named threads.
+   */
+  function flush(line: Connection, all = false): void {
+    const changed = line.changed
+    line.changed = new Set()
+    if (all) {
+      if (line.sweep !== null) timers.clearTimeout(line.sweep)
+      line.sweep = null
+    } else if (line.sweep === null) {
+      line.sweep = timers.setTimeout(() => {
+        line.sweep = null
+        if (current === line) flush(line, true)
+      }, SWEEP_MS)
+    }
     const summaries = core.threads()
     const ids = new Set<string>()
     for (const summary of summaries) {
@@ -1336,6 +1371,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       if (copy === undefined) {
         sendIndex(line, summary)
         sendState(line, summary)
+      } else if (!all && !changed.has(summary.id)) {
+        continue
       } else if (JSON.stringify(summary) !== copy.summary) {
         pump(line, summary.id, copy, summary)
       } else {
