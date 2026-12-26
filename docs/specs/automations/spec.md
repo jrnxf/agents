@@ -200,7 +200,7 @@ The time is always the service's. Only the work waits for the machine.
 At the due time the service does two things. No model runs.
 
 1. It sends a push: the title is the name, the body is the text. A tap opens the thread, or the detail view when the reminder has no thread.
-2. When the reminder has a thread, it sends the new command `reminder.post` through the mailbox: the thread, the text, the due time and the automation. The runner writes one new entry, `reminder`, to the log. No turn starts, and the state of the thread does not change. The entry makes the thread unread.
+2. When the reminder has a thread, it sends the new command `reminder.post` through the mailbox: the thread, the text, the due time and the automation. The runner writes one new entry, `reminder`, to the log. No turn starts, and the state of the thread does not change. The entry makes the thread unread. The thread view drops an entry with no turn today, unless the code names its type, so the view must name `reminder`. The entry sets the last activity time of the thread, and it does not change the end time of the turn before it.
 
 The line shows the text and the time. When the runner was away, it says both times: "due 9:00 AM, shown 9:37 AM". A `reminder.post` command is never taken back: the line is still true when it is late.
 

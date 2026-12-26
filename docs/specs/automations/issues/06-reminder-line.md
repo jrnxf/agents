@@ -11,6 +11,9 @@ Wave 2. Spec: [automations](../spec.md), section 5.6.
 3. The runner writes the entry with no turn. The state of the thread does not change. The entry counts as unread.
 4. The thread view shows the line: a bell, the text and the time. With a gap of more than 1m: "due 9:00 AM, shown 9:37 AM".
 5. A reminder with no thread sends the push only. A tap opens its detail view.
+6. The thread view groups entries by turn (`byTurn` in `chat/client/thread-turns.ts`) and drops an entry with no turn, unless the code names its type. Name `reminder` there. A thread with no turn before the line must show the line too.
+7. The line joins the turn before it in the view. It must not set the end time of that turn.
+8. The entry sets the last activity time of the thread, so the thread moves to the top of the list. The owner asked for this line, so it must be easy to find.
 
 ## Why
 
@@ -28,6 +31,8 @@ A reminder must cost no model run, and its push must not wait for a machine.
 2. "a reminder starts a model turn"
 3. "a reminder line for a late runner shows only the late time"
 4. "a reminder command is taken back after 12h"
+5. "a reminder line in a thread with no turn does not show"
+6. "a reminder line 8h after a turn makes the turn count 8h"
 
 ## Dependencies
 
