@@ -1,7 +1,8 @@
 // The turn that the fake source plays for a sent message: a thought, a call
 // with its output, and an answer, with the deltas between them, on short
 // timers. It writes the same entries a runner turn writes, so a page sees a
-// live turn start, run and end.
+// live turn start, run and end. The message "hi" gets a text-only answer, as
+// a real agent gives to a greeting: a turn with no steps.
 import { runningTurnOf } from "@jrnxf/tiller/chat/client"
 
 import type { FakeStore, FakeThread } from "./store"
@@ -65,13 +66,16 @@ export function playReply(
   done: () => void,
 ) {
   const id = thread.id
+  const plain = text.trim().toLowerCase() === "hi"
   const first = nextStep(thread)
   const think = first
   const call = first + 1
-  const say = first + 2
+  const say = plain ? first : first + 2
   const toolUseId = `toolu_${turn}_${call}`
   const thought = "I look at the files that the message names first."
-  const answer = `I read your message: "${text.split("\n")[0] ?? ""}".\n\nThe fake source plays this turn, so nothing changed on disk.`
+  const answer = plain
+    ? "Hi! What can I help you with?"
+    : `I read your message: "${text.split("\n")[0] ?? ""}".\n\nThe fake source plays this turn, so nothing changed on disk.`
   let ms = 0
   const at = (delay: number, write: () => void) => {
     ms += delay
@@ -91,66 +95,71 @@ export function playReply(
     sessionId: `session-${turn}`,
     resumed: false,
   })
-  at(300, () => write({ type: "step.start", step: think, kind: "thinking" }))
-  at(400, () =>
-    store.delta(id, {
-      type: "thinking.delta",
-      step: think,
-      text: thought,
-      stored: false,
-    }),
-  )
-  at(500, () =>
-    write({
-      type: "step.end",
-      step: think,
-      kind: "thinking",
-      status: "done",
-      durationMs: 900,
-      text: thought,
-    }),
-  )
-  at(200, () => {
-    write({
-      type: "step.start",
-      step: call,
-      kind: "tool",
-      toolName: "Bash",
-      toolUseId,
+  // The wait of a model call before its first word.
+  if (plain) ms += 1200
+  else playWork()
+  function playWork() {
+    at(300, () => write({ type: "step.start", step: think, kind: "thinking" }))
+    at(400, () =>
+      store.delta(id, {
+        type: "thinking.delta",
+        step: think,
+        text: thought,
+        stored: false,
+      }),
+    )
+    at(500, () =>
+      write({
+        type: "step.end",
+        step: think,
+        kind: "thinking",
+        status: "done",
+        durationMs: 900,
+        text: thought,
+      }),
+    )
+    at(200, () => {
+      write({
+        type: "step.start",
+        step: call,
+        kind: "tool",
+        toolName: "Bash",
+        toolUseId,
+      })
+      write({
+        type: "tool.input",
+        step: call,
+        toolName: "Bash",
+        toolUseId,
+        input: { command: "bun test" },
+      })
     })
-    write({
-      type: "tool.input",
-      step: call,
-      toolName: "Bash",
-      toolUseId,
-      input: { command: "bun test" },
+    at(1500, () =>
+      store.delta(id, {
+        type: "tool.output",
+        step: call,
+        toolUseId,
+        text: "12 pass\n",
+        stored: false,
+      }),
+    )
+    at(1500, () => {
+      write({
+        type: "tool.result",
+        step: call,
+        toolUseId,
+        isError: false,
+        output: "12 pass\n0 fail",
+      })
+      write({
+        type: "step.end",
+        step: call,
+        kind: "tool",
+        status: "done",
+        durationMs: 3000,
+      })
     })
-  })
-  at(1500, () =>
-    store.delta(id, {
-      type: "tool.output",
-      step: call,
-      toolUseId,
-      text: "12 pass\n",
-      stored: false,
-    }),
-  )
-  at(1500, () => {
-    write({
-      type: "tool.result",
-      step: call,
-      toolUseId,
-      isError: false,
-      output: "12 pass\n0 fail",
-    })
-    write({
-      type: "step.end",
-      step: call,
-      kind: "tool",
-      status: "done",
-      durationMs: 3000,
-    })
-  })
+  }
   at(200, () => write({ type: "step.start", step: say, kind: "text" }))
   const words = answer.split(/(?<= )/)
   for (const word of words) {

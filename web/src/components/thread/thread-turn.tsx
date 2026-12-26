@@ -7,6 +7,8 @@
 // `chat/client`) gives the data. This file only draws it.
 import {
   deliveryOf,
+  deviceOf,
+  fromLine,
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
@@ -41,6 +43,7 @@ import {
   HourglassIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
+  RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
   TerminalIcon,
@@ -119,6 +122,8 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   denied: XCircleIcon,
   unanswered: CircleSlashIcon,
   skipped: CircleHelpIcon,
+  taskStop: CircleStopIcon,
+  taskEnd: RefreshCwIcon,
 }
 
 /**
@@ -430,6 +435,23 @@ function SystemLine({ line }: { line: ThreadLine }) {
 }
 
 /**
+ * The marker of a turn that the agent started at the end of a task in the
+ * background (thread screens issue 13): one quiet line in place of the
+ * bubble, as the turn has no message of the owner.
+ */
+function TaskTurnMarker() {
+  return (
+    <p
+      data-slot="thread-task-marker"
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
+    >
+      <TerminalIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0">A background task ended.</span>
+    </p>
+  )
+}
+
+/**
  * The live row by the hold rule of `holdLive`. A timer draws the row again
  * when the state that waits can show. The state changes only when the row
  * changes or a new state waits, so a tick of the clock of the turn draws
@@ -585,6 +607,24 @@ function TakenLine({ draft }: { draft: string | undefined }) {
         entries,
       })}
     />
+  )
+}
+
+/**
+ * "From your phone" over a message of another device of the owner (hub copy
+ * spec 6.1.4). Each device shows it, the Mac too. A message of the Mac has
+ * no `from`, so it shows none.
+ */
+function DeviceLine({ message }: { message: { from?: unknown } }) {
+  const device = deviceOf(message)
+  if (device === null) return null
+  return (
+    <span
+      data-slot="thread-message-from"
+      className="-mb-1 self-end meta-size text-muted-foreground"
+    >
+      {fromLine(device)}
+    </span>
   )
 }
 
@@ -991,6 +1031,9 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
+      {turn.origin === "task" && turn.messages.length === 0 && (
+        <TaskTurnMarker />
+      )}
       {turn.notices.map((notice, index) => (
         <NoticeRow
           // A notice has no id of its own, and the notices never reorder.
@@ -1004,6 +1047,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           // A message has no id of its own, and the messages never reorder.
           key={index}
         >
+          <DeviceLine message={message} />
           {message.attachments !== undefined &&
             message.attachments.length > 0 && (
               <ThreadFiles files={message.attachments} />
@@ -1028,6 +1072,9 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           )}
           <TakenLine draft={message.draftId} />
         </React.Fragment>
+      ))}
+      {turn.startLines.map((line, index) => (
+        <SystemLine key={index} line={line} />
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && (
