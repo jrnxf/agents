@@ -76,14 +76,15 @@ function listFloor(count: number): string {
  * A refusal or the waits line, in the pinned footer: the owner presses the
  * button there, so the line shows in view even when the body scrolls. It
  * sits above the buttons on a narrow screen, and on their left on a wide
- * one.
+ * one. It wraps a long path, so it never makes the footer wider than the
+ * dialog. The footer centres the buttons on it when it takes more lines.
  */
 function FooterAlert({ line }: { line: string | null }) {
   if (line === null) return null
   return (
     <p
       role="alert"
-      className="text-xs text-fail sm:order-first sm:mr-auto sm:self-center"
+      className="min-w-0 text-xs wrap-anywhere text-fail sm:order-first sm:mr-auto"
     >
       {line}
     </p>
@@ -452,7 +453,7 @@ function CommitForm({
           <p>{UNSIGNED_LINE}</p>
         </div>
       </div>
-      <DialogFooter>
+      <DialogFooter className="sm:items-center">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={commit} disabled={!canCommit}>
           Commit
@@ -622,7 +623,7 @@ function PullRequestForm({
           Draft
         </label>
       </div>
-      <DialogFooter>
+      <DialogFooter className="sm:items-center">
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={create} disabled={!canCreate}>
           Create PR
