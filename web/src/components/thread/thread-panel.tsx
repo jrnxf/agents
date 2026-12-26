@@ -852,6 +852,7 @@ function GitChanges({
   threadId,
   session,
   openPullRequest,
+  mergedHeads,
   branch,
   reviewUrl,
 }: {
@@ -859,13 +860,14 @@ function GitChanges({
   threadId: string
   session: ThreadLog["state"]
   openPullRequest: boolean
+  mergedHeads: readonly string[]
   branch: string | null
   reviewUrl: string | null
 }) {
   // null until the first session frame, undefined for a non-git folder.
   const changes = session === null ? null : session.changes
   const busy = session?.state === "running" || session?.state === "waiting"
-  const step = gitStep(changes, { busy, openPullRequest })
+  const step = gitStep(changes, { busy, openPullRequest, mergedHeads })
   const [dialog, setDialog] = React.useState<"commit" | "pr" | null>(null)
   const [pushing, setPushing] = React.useState(false)
   const [failure, setFailure] = React.useState<string | null>(null)
@@ -874,6 +876,20 @@ function GitChanges({
     [client],
   )
   const head = step.kind === "step" ? step.head : null
+  const at = step.kind === "step" ? `${step.id} ${step.head}` : null
+  // The step that the runner took: it stays off until the next changes
+  // frame moves the step or the head, so a second press sends nothing stale.
+  const [sent, setSent] = React.useState<string | null>(null)
+  // A failure line belongs to one step at one head.
+  const [failedAt, setFailedAt] = React.useState<string | null>(null)
+  if (failure !== null && failedAt !== at) {
+    setFailure(null)
+    setFailedAt(null)
+  }
+  const fail = (text: string) => {
+    setFailure(text)
+    setFailedAt(at)
+  }
   const onStep = (id: GitStepId) => {
     setFailure(null)
     if (id === "git-commit") setDialog("commit")
@@ -888,10 +904,11 @@ function GitChanges({
       })
         .then(
           (answer) => {
-            if (answer.state === "refused") setFailure(answer.reason.message)
+            if (answer.state === "refused") fail(answer.reason.message)
+            else setSent(at)
           },
           (error: unknown) =>
-            setFailure(error instanceof Error ? error.message : String(error)),
+            fail(error instanceof Error ? error.message : String(error)),
         )
         .finally(() => setPushing(false))
     }
@@ -911,7 +928,7 @@ function GitChanges({
         changes={changes}
         reviewUrl={reviewUrl}
         step={step}
-        stepPending={pushing}
+        stepPending={pushing || (sent !== null && sent === at)}
         onStep={onStep}
       />
       {failure !== null && (
@@ -931,6 +948,7 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
+            onSent={() => setSent(at)}
           />
           <PullRequestDialog
             open={dialog === "pr"}
@@ -942,6 +960,7 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
+            onSent={() => setSent(at)}
           />
         </>
       )}
@@ -1225,6 +1244,13 @@ export function ThreadPanel({
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
   )
+  const mergedHeads = React.useMemo(
+    () =>
+      (prs ?? []).flatMap((pr) =>
+        pr.state === "merged" && pr.head !== undefined ? [pr.head] : [],
+      ),
+    [prs],
+  )
   const children = React.useMemo(
     () => childThreadsOf(summaries, threadId),
     [summaries, threadId],
@@ -1363,6 +1389,7 @@ export function ThreadPanel({
           gitStep(log.state?.changes, {
             busy: false,
             openPullRequest: panel.items.length > 0,
+            mergedHeads,
           }).kind === "step",
         )}
       />
@@ -1377,6 +1404,7 @@ export function ThreadPanel({
         threadId={threadId}
         session={log.state}
         openPullRequest={panel.items.length > 0}
+        mergedHeads={mergedHeads}
         branch={start?.place.branch ?? summary?.place.branch ?? null}
         reviewUrl={reviewUrl}
       />

@@ -510,10 +510,21 @@ const NO_STEP: GitStep = { kind: "none" }
 /**
  * The next git step of a place. `busy`: the session state is `running` or
  * `waiting`. `openPullRequest`: the thread has an open pull request.
+ * `mergedHeads`: the head commits of its merged pull requests. After a
+ * squash merge the branch view still lists files, so a head that a merged
+ * pull request holds gets no "Create PR".
  */
 export function gitStep(
   changes: PlaceChanges | "reading" | undefined | null,
-  { busy, openPullRequest }: { busy: boolean; openPullRequest: boolean },
+  {
+    busy,
+    openPullRequest,
+    mergedHeads = [],
+  }: {
+    busy: boolean
+    openPullRequest: boolean
+    mergedHeads?: readonly string[]
+  },
 ): GitStep {
   if (changes === null || changes === undefined || changes === "reading")
     return NO_STEP
@@ -528,7 +539,11 @@ export function gitStep(
   } else if (ahead > 0) id = "git-push"
   // With nothing to commit or push, the branch view lists the commits
   // ahead of the base branch.
-  else if (branch !== undefined && branch.files.length + branch.more > 0)
+  else if (
+    branch !== undefined &&
+    branch.files.length + branch.more > 0 &&
+    !mergedHeads.includes(head)
+  )
     id = "pr-create"
   else return NO_STEP
   return {

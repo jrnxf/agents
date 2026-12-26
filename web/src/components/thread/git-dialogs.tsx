@@ -45,19 +45,27 @@ function errorText(error: unknown): string {
 }
 
 /**
+ * How long the dialog waits for a draft: a bit past the 15s limit of the
+ * runner. A draft that another device asked for later, or one that a
+ * restart dropped, never names this ask, so the box opens after it.
+ */
+const DRAFT_DEADLINE_MS = 20_000
+
+/**
  * The draft of one ask: `asked` is the id of the `git.draft` command that
  * the dialog sent. Until the session field names it, the draft runs. A
- * refused ask fails at once.
+ * refused ask fails at once, and a late one fails at the deadline.
  */
 function useDraft(
   draft: GitDraft | undefined,
   asked: string | null,
   refused: boolean,
+  late: boolean,
 ): GitDraft["state"] | null {
   if (asked === null) return null
   if (refused) return "failed"
-  if (draft?.command !== asked) return "drafting"
-  return draft.state
+  const state = draft?.command === asked ? draft.state : "drafting"
+  return state === "drafting" && late ? "failed" : state
 }
 
 /**
@@ -72,11 +80,20 @@ function useAsk(
 ) {
   const [asked, setAsked] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
+  const [late, setLate] = React.useState(false)
+  // No clear on unmount: React strict mode runs that cleanup after the
+  // first ask, and a late set on a closed dialog does nothing.
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const ask = React.useCallback(() => {
-    const id = crypto.randomUUID()
     const { kind, paths } = body()
+    // With no file ticked, nothing can draft: the owner writes the text.
+    if (paths !== undefined && paths.length === 0) return
+    const id = crypto.randomUUID()
     setAsked(id)
     setRefused(false)
+    setLate(false)
+    if (timer.current !== null) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setLate(true), DRAFT_DEADLINE_MS)
     send({
       id,
       thread,
@@ -96,7 +113,7 @@ function useAsk(
     first.current = true
     ask()
   }, [ask])
-  return { asked, refused, ask }
+  return { asked, refused, late, ask }
 }
 
 /** The skeleton of a message: a subject line, a blank line, two body lines. */
@@ -168,9 +185,9 @@ function messageOf(draft: GitDraft): string {
 
 function CommitForm({
   thread,
-  files,
+  files: liveFiles,
   more,
-  head,
+  head: liveHead,
   draft,
   waits,
   send,
@@ -185,6 +202,10 @@ function CommitForm({
   send: SendGit
   onDone: () => void
 }) {
+  // The files and the head the owner looks at: a later change makes the
+  // runner refuse with head_moved, so the commit holds what was reviewed.
+  const [files] = React.useState(liveFiles)
+  const [head] = React.useState(liveHead)
   // A name that is not valid text cannot go in a command: it stays out.
   const listed = React.useMemo(
     () => files.filter((file) => !file.unreadable),
@@ -202,8 +223,8 @@ function CommitForm({
     () => ({ kind: "commit" as const, paths }),
     [paths],
   )
-  const { asked, refused, ask } = useAsk(thread, send, body)
-  const state = useDraft(draft, asked, refused)
+  const { asked, refused, late, ask } = useAsk(thread, send, body)
+  const state = useDraft(draft, asked, refused, late)
   const [message, setMessage] = React.useState("")
   // The ask whose text is in the box: a new ready draft fills it once.
   const [filled, setFilled] = React.useState<string | null>(null)
@@ -225,7 +246,7 @@ function CommitForm({
       thread,
       type: "git.commit",
       paths,
-      message,
+      message: message.trim(),
       head,
     })
       .then(
@@ -333,6 +354,7 @@ function CommitForm({
 export function CommitDialog({
   open,
   onOpenChange,
+  onSent,
   ...form
 }: {
   open: boolean
@@ -344,11 +366,19 @@ export function CommitDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
+  /** An accepted commit: the step stays off until the head moves. */
+  onSent?: () => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-commit-dialog" className="sm:max-w-lg">
-        <CommitForm {...form} onDone={() => onOpenChange(false)} />
+        <CommitForm
+          {...form}
+          onDone={() => {
+            onSent?.()
+            onOpenChange(false)
+          }}
+        />
       </DialogContent>
     </Dialog>
   )
@@ -358,7 +388,7 @@ export function CommitDialog({
 
 function PullRequestForm({
   thread,
-  head,
+  head: liveHead,
   base,
   branch,
   draft,
@@ -375,9 +405,10 @@ function PullRequestForm({
   send: SendGit
   onDone: () => void
 }) {
+  const [head] = React.useState(liveHead)
   const body = React.useCallback(() => ({ kind: "pr" as const }), [])
-  const { asked, refused, ask } = useAsk(thread, send, body)
-  const state = useDraft(draft, asked, refused)
+  const { asked, refused, late, ask } = useAsk(thread, send, body)
+  const state = useDraft(draft, asked, refused, late)
   const [title, setTitle] = React.useState("")
   const [text, setText] = React.useState("")
   const [isDraft, setIsDraft] = React.useState(false)
@@ -477,6 +508,7 @@ function PullRequestForm({
 export function PullRequestDialog({
   open,
   onOpenChange,
+  onSent,
   ...form
 }: {
   open: boolean
@@ -488,11 +520,19 @@ export function PullRequestDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
+  /** An accepted pull request: the step stays off until the panel shows it. */
+  onSent?: () => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-pr-dialog" className="sm:max-w-lg">
-        <PullRequestForm {...form} onDone={() => onOpenChange(false)} />
+        <PullRequestForm
+          {...form}
+          onDone={() => {
+            onSent?.()
+            onOpenChange(false)
+          }}
+        />
       </DialogContent>
     </Dialog>
   )

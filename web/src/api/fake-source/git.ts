@@ -140,12 +140,11 @@ export function ownerGit(
         ...(command.paths === undefined ? {} : { paths: command.paths }),
       },
     })
-    const timer = setTimeout(() => {
-      thread.timers.delete(timer)
+    // Not in thread.timers: a cancel stops a turn, and a draft is no turn.
+    setTimeout(() => {
       if (thread.state.gitDraft?.command !== command.id) return
       store.setState(thread.id, { gitDraft: readyDraft(command) })
     }, FAKE_DRAFT_MS)
-    thread.timers.add(timer)
     return answer.accepted(command)
   }
   if (changes === null || changes.head === undefined) {
