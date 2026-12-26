@@ -174,10 +174,11 @@ async function readsOf(
       tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
       usage: ["/api/usage"],
-      // The paired runners: runnersAccessQuery of web/src/api/access.ts.
-      machines: ["/api/machine", "/v1/runners/access"],
+      // The paired runners: runnersAccessQuery of web/src/api/access.ts. The
+      // removed runners: hubRunnersQuery there.
+      machines: ["/api/machine", "/v1/runners/access", "/v1/runners"],
       // The old link of the Machines screen.
-      machine: ["/api/machine", "/v1/runners/access"],
+      machine: ["/api/machine", "/v1/runners/access", "/v1/runners"],
       repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
       // The Devices group: devicesQuery of web/src/api/access.ts.

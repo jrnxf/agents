@@ -155,7 +155,8 @@ function binaryOf(version: string): string {
 
 /**
  * A sh function that runs `"$1" start --json` and sets LINE and RC (runner
- * issue 39). On Linux with systemd-run and linger on, it runs it in a user
+ * issue 39). The line goes through the file `$2`, not a pipe: the detached
+ * runner holds no end of it open. On Linux with systemd-run and linger on, it runs it in a user
  * scope under the user manager, so logind does not end the runner at logout,
  * and prints `scope kept`. Each start gets its own unit name, as a second
  * start with one name fails with "already loaded". With no XDG_RUNTIME_DIR, it
@@ -177,8 +178,9 @@ const START_RUNNER = `start_runner() {
         fi
         if bus=$(systemctl --user show-environment 2>&1 >/dev/null) && mark=$(mktemp 2>/dev/null); then
           rm -f "$mark"
-          LINE=$(systemd-run --user --scope --quiet --collect --unit="tiller-runner-$$-$(date +%s)" /bin/sh -c ': >"$1" && shift && exec "$1" start --json' sh "$mark" "$1" </dev/null)
+          systemd-run --user --scope --quiet --collect --unit="tiller-runner-$$-$(date +%s)" /bin/sh -c ': >"$1" && shift && exec "$1" start --json' sh "$mark" "$1" </dev/null >"$2"
           RC=$?
+          LINE=$(cat "$2")
           if [ -e "$mark" ]; then
             rm -f "$mark"
             printf 'scope kept\\n'
@@ -190,16 +192,85 @@ const START_RUNNER = `start_runner() {
       no) printf 'scope no-linger\\n' ;;
     esac
   fi
-  LINE=$("$1" start --json </dev/null)
+  "$1" start --json </dev/null >"$2"
   RC=$?
+  LINE=$(cat "$2")
+}`
+
+/**
+ * Removes the old runner versions after a start that answers `up` (issue
+ * 23). It keeps the folder of this version, the newest other folder with
+ * a runner binary (the version before, so a step back needs no download),
+ * each folder whose binary a process still runs or that the start line
+ * names, and each folder that an install may still write: one with a
+ * download or a download error changed in the last 60 minutes, or one
+ * with no binary that changed in that time. Each install writes in its
+ * folder, so the time of a folder is the time of its last install. A
+ * folder name that is no version, and anything outside `versions/`,
+ * stays. With no process list the script removes nothing. The store is in
+ * the data folder of runner spec 5.2, so no thread goes.
+ */
+const PRUNE = `# Whether a process runs the binary $1: its path in the arguments (the
+# runner starts its server by its own executable path), or its executable
+# on Linux.
+runs() {
+  case "$PS" in *"$1"*) return 0 ;; esac
+  case "$EXES" in *"
+$1
+"*) return 0 ;; esac
+  return 1
+}
+# Whether the path $1 changed in the last 60 minutes. A find that cannot
+# tell counts as yes.
+fresh() {
+  [ -e "$1" ] || return 1
+  recent=$(find "$1" -prune -mmin -60 2>/dev/null) || return 0
+  [ -n "$recent" ]
+}
+# Whether an install may still write in the folder $1.
+busy() {
+  fresh "$1/tiller-runner.part" || fresh "$1/fetch.err" && return 0
+  [ -x "$1/tiller-runner" ] && return 1
+  fresh "$1"
+}
+prune() {
+  PS=$(ps -eo args= 2>/dev/null) || return 0
+  [ -n "$PS" ] || return 0
+  EXES="
+"
+  for exe in /proc/[0-9]*/exe; do
+    path=$(readlink "$exe" 2>/dev/null) && EXES="$EXES$path
+"
+  done
+  before=""
+  for name in $(ls -t "$HOME/${REMOTE_FOLDER}/versions" 2>/dev/null); do
+    case "$name" in
+      ''|*[!0-9A-Za-z.+-]*) continue ;;
+      "$VERSION") continue ;;
+    esac
+    old="$HOME/${REMOTE_FOLDER}/versions/$name"
+    [ -d "$old" ] && [ ! -L "$old" ] || continue
+    if [ -z "$before" ] && [ -f "$old/tiller-runner" ] && [ -x "$old/tiller-runner" ]; then
+      before=$name
+      continue
+    fi
+    case "$START" in *"/versions/$name/tiller-runner"*) continue ;; esac
+    busy "$old" && continue
+    real="$(cd "$old" 2>/dev/null && pwd -P)/tiller-runner"
+    if runs "$old/tiller-runner" || runs "$real"; then continue; fi
+    rm -rf "$old" && printf 'pruned %s\\n' "$name"
+  done
+  return 0
 }`
 
 /**
  * Downloads the binary of `version` and SHA256SUMS, checks the line of the
- * asset, sets mode 700, puts it in place, then runs `start --json`. A file
+ * asset, sets mode 700, puts it in place, then runs `start --json`. After a
+ * start that answers `up`, it removes the old versions (PRUNE). A file
  * that passes the check is not downloaded again. Lines of the form
- * `step <name>` and `fail <kind> <text>` tell the app where it is. The last
- * line is the JSON line of `start`.
+ * `step <name>` and `fail <kind> <text>` tell the app where it is, and a
+ * line `pruned <version>` names each removed version. The last line is the
+ * JSON line of `start`.
  */
 export function installScript(options: {
   version: string
@@ -278,10 +349,14 @@ else
   mv -f "$DIR/tiller-runner.part" "$BIN"
 fi
 rm -f "$DIR/check.sum" "$DIR/fetch.err"
+${PRUNE}
 printf 'step start\\n'
 ${START_RUNNER}
-start_runner "$BIN"
-printf '%s\\n' "$LINE"
+start_runner "$BIN" "$DIR/start.out"
+START=$LINE
+rm -f "$DIR/start.out"
+case "$START" in *'"status":"up"'*) PRUNED=$(prune) && [ -n "$PRUNED" ] && printf '%s\\n' "$PRUNED" ;; esac
+printf '%s\\n' "$START"
 exit "$RC"
 `
 }
@@ -310,7 +385,9 @@ if [ ! -x ${bin} ]; then
   exit 3
 fi
 ${START_RUNNER}
-start_runner ${bin}
+OUT="$(dirname ${bin})/start.out"
+start_runner ${bin} "$OUT"
+rm -f "$OUT"
 printf '%s\\n' "$LINE"
 exit "$RC"
 `

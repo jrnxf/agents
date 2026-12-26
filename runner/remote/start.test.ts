@@ -45,6 +45,21 @@ function kill(pid: number) {
   }
 }
 
+/** Whether pid 1 runs as the user of the test, as in some containers. */
+/**
+ * Whether pid 1 is ours, as in some containers: the tests of another user
+ * skip. A ps that shows no pid 1 (`hidepid`) leaves it another user's, as
+ * signal 0 still gives EPERM. A ps that does not run skips them.
+ */
+function pidOneIsOurs(): boolean {
+  try {
+    const ps = Bun.spawnSync([tools.systemTool("ps"), "-o", "uid=", "-p", "1"])
+    return ps.stdout.toString().trim() === String(process.geteuid?.())
+  } catch {
+    return true
+  }
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -300,6 +315,32 @@ test("start does not start a second runner while a process holds the socket", as
   expect(existsSync(spawned)).toBe(false)
   expect(readRunFile(data)).toBeNull()
 })
+
+// Each read of the runner had its own 5s limit, so a read that began near
+// the end of the start wait ended up to 5s after it (runner issue 40).
+test("a read of a runner that does not answer runs 5s past the start wait", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "rs-"))
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+  const data = join(folder, "data")
+  mkdirSync(data)
+  // A process that takes each connection and never answers or closes it.
+  const holder = Bun.listen({
+    unix: join(data, SOCKET_FILE),
+    socket: { data: () => {} },
+  })
+  cleanups.push(() => holder.stop(true))
+  const began = performance.now()
+  const line = await startRunner({
+    folder: data,
+    command: ["true"],
+    execPath: process.execPath,
+    startWaitMs: 500,
+  })
+  expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
+  // The wait plus the last read of 1s, with room for a loaded machine, and
+  // well under the 5s of a read with its own limit.
+  expect(performance.now() - began).toBeLessThan(3500)
+}, 20_000)
 
 // A newer runner may have migrated the store. An older runner on it fails at
 // each start, uses up the start limit, and the host is down for every Mac.
@@ -608,10 +649,38 @@ test("a runner that ignores the signal keeps its run file when ps fails after th
   expect(alive(runner.pid)).toBe(true)
 }, 20_000)
 
-// Signal 0 to a live pid of another user gives EPERM. That pid lives, so a
-// ps that fails must not make it gone. Root gets no EPERM, so it skips.
-test.skipIf(process.getuid?.() === 0)(
-  "a live pid of another user keeps its run file when ps fails",
+// Runner issue 38: the binary of a process of another user is hidden, and a
+// hidden binary counted as "may be the runner", so a stale run file whose
+// pid the system gave to such a process got start-changed on every stop,
+// and the remove refused too. Pid 1 belongs to root, except as root or in a
+// container whose pid 1 is the test user.
+test.skipIf(process.geteuid?.() === 0 || pidOneIsOurs())(
+  "a stale run file whose pid belongs to another user is removed by a stop",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    writeRunFile(folder, {
+      pid: 1,
+      startedAt: Date.now(),
+      build: "source",
+      binary: process.execPath,
+      socket: join(folder, SOCKET_FILE),
+    })
+    expect(
+      await stopRunner({ folder, command: [], execPath: process.execPath }),
+    ).toMatchObject({ ok: true, action: "stop", stopped: false })
+    expect(existsSync(join(folder, RUN_FILE))).toBe(false)
+  },
+  20_000,
+)
+
+// Signal 0 to a live pid of another user gives EPERM. That pid lives, but
+// it is not the runner, which runs as the user of the command, so the run
+// file is stale even when ps cannot see the pid (as under `hidepid`, runner
+// issue 38). Root gets no EPERM, so it skips, as does a container whose
+// pid 1 is ours (runner issue 40).
+test.skipIf(process.geteuid?.() === 0 || pidOneIsOurs())(
+  "a live pid of another user is not the runner when ps fails",
   async () => {
     const folder = mkdtempSync(join(tmpdir(), "rs-"))
     cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
@@ -635,8 +704,8 @@ test.skipIf(process.getuid?.() === 0)(
     try {
       expect(
         await stopRunner({ folder, command: [], execPath: process.execPath }),
-      ).toMatchObject({ ok: false, reason: "start-changed" })
-      expect(existsSync(join(folder, RUN_FILE))).toBe(true)
+      ).toMatchObject({ ok: true, stopped: false })
+      expect(existsSync(join(folder, RUN_FILE))).toBe(false)
     } finally {
       void mock.module(path, () => real)
     }

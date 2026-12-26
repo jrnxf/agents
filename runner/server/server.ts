@@ -4,6 +4,8 @@
 // 0600 in a folder of mode 0700, so only the processes of the owner reach
 // it. It serves the paths of protocol 5.11 that a runner serves today.
 import {
+  COMMANDS_HEADER,
+  COMMANDS_ON_CHANGE,
   commandErrorMessage,
   commandSchema,
   entryFrame,
@@ -21,6 +23,7 @@ import {
   runnerHubPairSchema,
   runnerSettingsPatchSchema,
   seenBodySchema,
+  type SlashCommand,
   type SourceInfo,
 } from "@jrnxf/tiller/chat/protocol"
 import { disposition } from "@jrnxf/tiller/chat/server"
@@ -45,8 +48,13 @@ import {
 import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
-import { FolderMissing, FolderTooWide } from "../repositories/list"
+import {
+  FolderMissing,
+  FolderTooWide,
+  SetupChanged,
+} from "../repositories/list"
 import { openTerminals, type Terminals } from "../terminal/terminals"
+import { sameCommands } from "../thread/slash-commands"
 import { runnerCommand } from "./runner-commands"
 import { terminalPaths } from "./terminal-paths"
 
@@ -171,6 +179,36 @@ function clearPath(path: string) {
 function sse(name: string, data: unknown, id?: string): string {
   const line = id === undefined ? "" : `id: ${id}\n`
   return `event: ${name}\n${line}data: ${JSON.stringify(data)}\n\n`
+}
+
+/**
+ * The SSE messages of one stream of a thread. For a reader that asks for it
+ * (`COMMANDS_HEADER`), a `session` frame holds the slash command list only
+ * when it differs from the last list of this stream (runner issue 55): the
+ * list is up to 64KiB, and most state changes keep it. Such a frame with no
+ * list says `commandsKept`. A list that goes away goes as an empty list. A
+ * reset starts again, as the reader drops its state. Each other reader gets
+ * the list in each frame.
+ */
+function threadMessages(
+  onChange: boolean,
+): (frame: StreamFrame) => string | null {
+  if (!onChange) return threadMessage
+  let sent: readonly SlashCommand[] | null = null
+  return (frame) => {
+    if (frame.type === "reset") sent = null
+    if (frame.type !== "state") return threadMessage(frame)
+    const { commands, ...state } = frame.state
+    const list = commands ?? []
+    // The first frame always holds the list, `[]` for none: a reader that
+    // resumes from a cursor gets no reset, and keeps no list of an older
+    // runner.
+    if (sent !== null && sameCommands(sent, list)) {
+      return sse("session", { ...state, commandsKept: true, type: "session" })
+    }
+    sent = list
+    return sse("session", { ...state, commands: list, type: "session" })
+  }
 }
 
 /** The SSE message of a frame of the stream of a thread, or null at its end. */
@@ -584,7 +622,14 @@ export function startServer(options: ServerOptions): RunnerServer {
       return problem(404, "thread_unknown", "This runner holds no such thread.")
     }
     const clock = sse("clock", { type: "clock", now: Date.now() })
-    return stream(request, source, threadMessage, clock)
+    return stream(
+      request,
+      source,
+      threadMessages(
+        request.headers.get(COMMANDS_HEADER) === COMMANDS_ON_CHANGE,
+      ),
+      clock,
+    )
   }
 
   // The repository list and the trust marks (runner spec 5.11), on the
@@ -634,12 +679,28 @@ export function startServer(options: ServerOptions): RunnerServer {
     if (method === "PATCH") {
       const parsed = repositoryPatchSchema.safeParse(await jsonOf(request))
       if (!parsed.success) {
-        return problem(400, "body_invalid", "The body needs `trust`.")
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `trust`, `setup` or both.",
+        )
       }
+      const { trust, setup } = parsed.data
       try {
-        const row = core.repositories.trust(id, parsed.data.trust)
+        // The mark first: a refused mark sets no hash. A hash that changed
+        // after a mark answers 409 with the mark set, and the owner reads
+        // the new steps.
+        let row =
+          trust === undefined ? null : core.repositories.trust(id, trust)
+        if (trust !== undefined && row === null) return repositoryMissing()
+        if (setup !== undefined) {
+          row = core.repositories.approveSetup(id, setup)
+        }
         return row === null ? repositoryMissing() : Response.json(row)
       } catch (error) {
+        if (error instanceof SetupChanged) {
+          return problem(409, "setup_changed", error.message)
+        }
         if (error instanceof FolderMissing) {
           return problem(400, "folder_missing", error.message)
         }

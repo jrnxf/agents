@@ -402,7 +402,7 @@ export function machineNotices(
     )
   } else if (machine.stopsAtLogout && machine.logoutScope === null) {
     notices.push(
-      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. It runs in your session, so linger alone does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file under /etc/systemd/logind.conf.d/ and reload systemd-logind. This changes every user on the host.`,
+      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. It runs in your session, so linger alone does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file whose name ends in .conf under /etc/systemd/logind.conf.d/, such as 90-keep-processes.conf, and reload systemd-logind. This changes every user on the host.`,
     )
   }
   return notices

@@ -26,6 +26,9 @@ export type ApiErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  // A delete of the copy of a runner that is not removed (hub copy spec
+  // 5.9). A 409.
+  | "runner_not_removed"
   | "method_not_allowed"
   | "payload_too_large"
   | "unsupported_media_type"
@@ -303,8 +306,13 @@ export type RepositoryImagesResponse = {
   images: Record<string, ApiProfileImage>
 }
 
-// GET /api/repository-marks
-export type RepositoryMarksResponse = { marks: ApiRepositoryMark[] }
+// GET /api/repository-marks. `profiled` names each repository with an
+// approved run profile (lowercase, as the host stores it), so the
+// Repositories row counts it with no Podman read (desktop shell issue 22).
+export type RepositoryMarksResponse = {
+  marks: ApiRepositoryMark[]
+  profiled: string[]
+}
 // GET /api/repositories/:owner/:name/workflows: the workflow warning of the
 // start form (M4 6.15, S12). `secretWorkflows` names the files of
 // `.github/workflows/` on the default branch that run on pull_request,

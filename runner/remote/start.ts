@@ -47,6 +47,8 @@ export const START_WAIT_MS = 15_000
 
 /** How long one read of `GET /v1/info` may take. The first one waits 3s. */
 const INFO_TIMEOUT_MS = 5_000
+/** The least time of a read in the start wait, so it ends by the wait plus 1s. */
+const LAST_READ_MS = 1_000
 
 const POLL_MS = 100
 
@@ -261,6 +263,18 @@ export async function processStart(pid: number): Promise<number | null> {
   return parseStart(text)
 }
 
+/** The uid of a process, by `ps -o uid=`, or null when ps gives none. */
+async function processUid(pid: number): Promise<number | null> {
+  const ps = Bun.spawn([systemTool("ps"), "-o", "uid=", "-p", String(pid)], {
+    stdout: "pipe",
+    stderr: "ignore",
+    env: psEnv(),
+  })
+  const text = (await new Response(ps.stdout).text()).trim()
+  if ((await ps.exited) !== 0 || !/^\d+$/.test(text)) return null
+  return Number(text)
+}
+
 function realPath(path: string): string | null {
   try {
     return realpathSync(path)
@@ -326,17 +340,29 @@ export async function runState(
  * clock (NTP) can move it past the tolerance of `sameStart` while the runner
  * still runs. The binary check works on Linux and macOS alike. When it gives
  * no binary (such as a failed `lsof`), the run file stays. When `ps` gives
- * no start time, signal 0 tells whether the pid lives: only ESRCH means that
- * it is gone. EPERM is a live process of another user.
+ * no start time, signal 0 tells whether the pid lives: ESRCH means that it
+ * is gone, and EPERM is a live process of another user, so not the runner.
+ *
+ * A process of another user is never the runner: `start` runs it as the
+ * user of the command. Its binary is hidden (EACCES on `/proc/<pid>/exe`, no
+ * text file from `lsof` on macOS), so without the uid check a stale run file
+ * whose pid the system gave to such a process would block each stop
+ * (runner issue 38).
  */
 async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
   if ((await processStart(run.pid)) === null) {
     try {
       process.kill(run.pid, 0)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
+      const code = (error as NodeJS.ErrnoException).code
+      // EPERM: a live process of another user, as under `hidepid`.
+      if (code === "ESRCH" || code === "EPERM") return false
     }
   }
+  // Root can stop the runner of any user, so a uid tells it nothing.
+  const own = process.geteuid?.()
+  const uid = own === undefined || own === 0 ? null : await processUid(run.pid)
+  if (uid !== null && uid !== own) return false
   const binary = await processBinary(run.pid)
   return (
     binary === null ||
@@ -347,13 +373,26 @@ async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
 
 const infoSchema = z.object({ id: z.string() })
 
-/** The id of the runner that serves `socket`, or null when none answers. */
-async function readInfo(socket: string): Promise<{ id: string } | null> {
+/**
+ * The id of the runner that serves `socket`, or null when none answers. A
+ * read waits 5s at most, and at most 1s past `until`, the end of the start
+ * wait.
+ */
+async function readInfo(
+  socket: string,
+  until = Infinity,
+): Promise<{ id: string } | null> {
+  // A runner that serves near the end of the wait still gets 1s to answer,
+  // so a slow but sound start is not stopped as a failed one.
+  const ms = Math.min(
+    INFO_TIMEOUT_MS,
+    Math.max(LAST_READ_MS, Math.ceil(until - performance.now())),
+  )
   try {
     const response = await fetch("http://runner/v1/info", {
       unix: socket,
       keepalive: false,
-      signal: AbortSignal.timeout(INFO_TIMEOUT_MS),
+      signal: AbortSignal.timeout(ms),
     })
     if (!response.ok) return null
     const parsed = infoSchema.safeParse(await response.json())
@@ -415,7 +454,7 @@ async function waitUp(
   while (performance.now() < until && !gone()) {
     const run = readRunFile(folder)
     if (run !== null) {
-      const info = await readInfo(run.socket)
+      const info = await readInfo(run.socket, until)
       if (info !== null) return { socket: run.socket, id: info.id, run }
     }
     await pause(POLL_MS)
@@ -432,7 +471,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
   const socket = socketOf(folder, run)
   const state = run === null ? "gone" : await runState(run, options.execPath)
   const stale = state === "other-binary"
-  const info = await readInfo(socket)
+  const info = await readInfo(socket, until)
   if (info !== null)
     return upLine(
       socket,
@@ -470,7 +509,7 @@ export async function startRunner(options: Options): Promise<StartLine> {
       }
     }
     await pause(POLL_MS)
-    const later = await readInfo(socket)
+    const later = await readInfo(socket, until)
     if (later !== null)
       return upLine(socket, later.id, null, false, false, options.version)
   }

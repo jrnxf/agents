@@ -39,7 +39,7 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
-import { makeThreadHome, threadHomeOf } from "./drivers/claude/thread-home"
+import { claudePlace, makeThreadHome } from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
   isCodexData,
@@ -47,6 +47,7 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { makeDraftCall } from "./github/draft"
 import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
@@ -94,11 +95,14 @@ function logFolder(): string {
  * hand prints there. stderr keeps only what a crash prints before the log
  * opens, so the `StandardErrorPath` file stays small.
  *
- * stdout is only a copy. When its reader goes away (a closed pipe gives
- * EPIPE, a closed terminal EIO), the copy stops and the runner goes on: the
- * log file has each line. With no listener, the error event ends the
- * runner (exit 1) soon after the failed write. stderr gets a listener too:
- * a closed terminal or a stopped journald closes both, and Bun writes a
+ * stdout is only a copy. When its reader goes away, the copy stops and the
+ * runner goes on: the log file has each line. A closed pipe gives EPIPE. A
+ * closed terminal sends SIGHUP first, and the runner stops as on SIGTERM. A
+ * write gives EIO only when SIGHUP is ignored, as after `trap '' HUP` in the
+ * shell that starts it (measured with Bun 1.4.5 on macOS and Linux, runner
+ * issue 41). With no listener, the
+ * error event ends the runner (exit 1) soon after the failed write. stderr
+ * gets a listener too: a stopped journald closes both, and Bun writes a
  * warning to stderr directly.
  */
 function useLog(log: RunnerLog) {
@@ -218,14 +222,15 @@ async function embeddedCli(): Promise<{
   return { path, restore }
 }
 
+type EmbeddedCli = Awaited<ReturnType<typeof embeddedCli>>
+
 async function makeDriver(
   tools: ToolServer,
   given: string,
   folder: string,
+  script: ReturnType<typeof readFakeScript> | null,
+  cli: EmbeddedCli,
 ): Promise<RunnerOptions["makeDriver"]> {
-  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
-  const script = scriptFile ? readFakeScript(scriptFile) : null
-  const cli = script === null ? await embeddedCli() : null
   // The host checks the effort of a new Codex thread against the models of
   // the probe, so the probe starts with the runner.
   if (script === null && codexPath()) void codexProvider()
@@ -294,8 +299,8 @@ async function makeDriver(
     // loads no project or local settings (runner spec 5.11, issue 29). The
     // folder is made now, and made or checked again before each query, so a
     // failure ends the turn with its cause.
-    const folderless = place.folder === undefined
-    const cwd = place.folder ?? threadHomeOf(folder, thread)
+    const where = claudePlace(place, folder, thread)
+    const { folderless } = where
     const makeHome = () => {
       if (folderless) makeThreadHome(folder, thread)
     }
@@ -308,10 +313,9 @@ async function makeDriver(
       sink,
       // A folder loads its project and local settings only while a mark
       // covers it.
-      cwd,
-      folderless,
+      // A worktree takes its settings from its main checkout (spec 5.12).
+      ...where,
       projectSettings: trusted,
-      ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
       dataFolder: given,
@@ -385,6 +389,8 @@ function stopOn(
   }
   process.on("SIGTERM", () => stop("SIGTERM"))
   process.on("SIGINT", () => stop("SIGINT"))
+  // A closed terminal: a clean stop, not the default end of the process.
+  process.on("SIGHUP", () => stop("SIGHUP"))
 }
 
 async function main() {
@@ -434,7 +440,10 @@ async function main() {
     tools: threadTools,
     instructions: toolInstructions,
   })
-  const driver = await makeDriver(tools, dataFolder(), folder)
+  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
+  const script = scriptFile ? readFakeScript(scriptFile) : null
+  const cli = script === null ? await embeddedCli() : null
+  const driver = await makeDriver(tools, dataFolder(), folder, script, cli)
   const name = await runnerName()
   const core: Runner = startRunner({
     folder,
@@ -447,6 +456,18 @@ async function main() {
     onDeleted: (thread) => registry.revoke(thread),
     // The watch runs `gh` with the PATH of the login shell, read above.
     github: makeGithubClient(),
+    // The owner's drafts run Claude Code with the owner's sign-in, as a
+    // thread does. A fake runner of a test drafts nothing.
+    ...(script === null
+      ? {
+          draft: makeDraftCall({
+            folder,
+            ...(cli === null
+              ? {}
+              : { executable: cli.path, before: cli.restore }),
+          }),
+        }
+      : {}),
   })
   tools.bind(core)
   // The line to the hub (hub copy issue 04). The socket serves its pairing.

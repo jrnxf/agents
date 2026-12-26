@@ -16,6 +16,7 @@ import {
   type SQL,
 } from "drizzle-orm"
 
+import { removeRunnerIn } from "./copy"
 import { listenChannel, type ChannelListener } from "./listen"
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
@@ -318,13 +319,38 @@ export function listenCredentialRemovals(
   })
 }
 
-export type RemovedCredential = { id: string; name: string; kind: AccessKind }
+/**
+ * A removed credential. `threads` holds each thread whose copy or mailbox
+ * the removal of a runner changed (hub copy spec 5.9), for the wake of the
+ * copy streams, and `refused` each command that it refused, for the receipt
+ * waits. A device has none.
+ */
+export type RemovedCredential = {
+  id: string
+  name: string
+  kind: AccessKind
+  threads: string[]
+  refused: string[]
+}
+
+/** What a removal does inside its transaction. */
+export type RemoveOptions = {
+  /** Closes the open connections of the removed credential. */
+  close?: (credentialId: string) => void
+}
 
 // Removes the one credential that `where` names, the push subscriptions of
-// its device and sends the note, in one transaction.
+// its device and sends the note, in one transaction. The removal of a runner
+// marks it removed on the hub in the same transaction: its waiting commands
+// are refused and its copy stays readable (hub copy spec 5.9).
+//
+// `options.close` closes the open connections of the credential before the
+// refusals commit. The line of the runner then reads no more frames, so no
+// `accepted` receipt lands on a command that the removal refused.
 async function removeWhere(
   db: Db,
   where: SQL | undefined,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
@@ -333,6 +359,7 @@ async function removeWhere(
         id: accessCredentials.id,
         name: accessCredentials.name,
         kind: accessCredentials.kind,
+        runnerId: accessCredentials.runnerId,
       }),
     )
     if (!removed) return null
@@ -341,8 +368,20 @@ async function removeWhere(
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.deviceId, removed.id)),
     )
+    const removal =
+      removed.kind === "runner" && removed.runnerId !== null
+        ? await removeRunnerIn(tx, removed.runnerId, new Date())
+        : { threads: [], refused: [] }
     await notifyRemovalIn(client, removed.id)
-    return removed
+    // Last, so a statement that fails above leaves the line open.
+    options.close?.(removed.id)
+    return {
+      id: removed.id,
+      name: removed.name,
+      kind: removed.kind,
+      threads: removal.threads,
+      refused: removal.refused,
+    }
   })
 }
 
@@ -355,6 +394,7 @@ export async function removeCredential(
   db: Db,
   id: string,
   kind?: AccessKind,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return removeWhere(
     db,
@@ -362,6 +402,7 @@ export async function removeCredential(
       eq(accessCredentials.id, id),
       kind === undefined ? undefined : eq(accessCredentials.kind, kind),
     ),
+    options,
   )
 }
 
@@ -369,6 +410,7 @@ export async function removeCredential(
 export async function removeRunnerCredential(
   db: Db,
   runnerId: string,
+  options: RemoveOptions = {},
 ): Promise<RemovedCredential | null> {
   return removeWhere(
     db,
@@ -376,6 +418,7 @@ export async function removeRunnerCredential(
       eq(accessCredentials.runnerId, runnerId),
       eq(accessCredentials.kind, "runner"),
     ),
+    options,
   )
 }
 
