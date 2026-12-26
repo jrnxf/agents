@@ -1049,6 +1049,9 @@ function FailureCause({
   )
 }
 
+/** The wait before the live region of the Changes part gets its text. */
+const LIVE_TEXT_MS = 50
+
 /**
  * What a screen reader says when a read fails. It sits above the parts
  * that remount, and it fills in after it mounts, so a reader says the cause
@@ -1069,16 +1072,14 @@ function ChangesStatus({
         : `Could not read the changes. The list may be old. ${error.reason}`
   // The region mounts empty and gets its text after, as a reader says only
   // a change of a live region. The effect of a click runs before the paint,
-  // so the text waits for the frame after the next one: a frame with the
-  // empty region comes between.
+  // so the text waits 50ms: a frame with the empty region comes between.
+  // A timer, not animation frames, so a hidden window gets the text too.
   const region = React.useRef<HTMLDivElement>(null)
   React.useEffect(() => {
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        if (region.current !== null) region.current.textContent = text
-      })
-    })
-    return () => cancelAnimationFrame(frame)
+    const timer = setTimeout(() => {
+      if (region.current !== null) region.current.textContent = text
+    }, LIVE_TEXT_MS)
+    return () => clearTimeout(timer)
   }, [text])
   return <div ref={region} role="status" className="sr-only" />
 }
