@@ -7,10 +7,9 @@ import { Link, useRouterState } from "@tanstack/react-router"
 import { ChevronLeftIcon } from "lucide-react"
 import * as React from "react"
 
-import { useRunnerFolders } from "@/api/protocol-source"
-import { agentsQuery, repositoryMarksQuery } from "@/api/queries"
-import { repositoryRows } from "@/api/workspace-view"
+import { agentsQuery } from "@/api/queries"
 import { useLive } from "@/app/live-runs"
+import { useRepositoryRows } from "@/app/repository-rows"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
 import {
   screens,
@@ -89,28 +88,18 @@ function MachinesMeta() {
 }
 
 /**
- * The number of rows of the Repositories screen. It waits for the thread
- * list and the marks: a count of one of them is false ("0" while the marks
- * load), and then jumps. The meta sits at the end of a row of fixed height,
- * so nothing moves when it comes.
+ * The number of rows of the Repositories screen, from the same rows as the
+ * screen (issue 22). It waits for the thread list and each read of the
+ * host: a count of a part of them is false ("0" while the marks load), and
+ * then jumps. The meta sits at the end of a row of fixed height, so nothing
+ * moves when it comes.
  */
 function RepositoriesMeta() {
-  const snapshot = useThreadListSnapshot()
-  const { data: marks } = useQuery({
-    ...repositoryMarksQuery,
-    enabled: readsHost,
-  })
-  const runnerFolders = useRunnerFolders()
-  if (!snapshot.loaded || runnerFolders === undefined) return null
-  // With no host there are no marks to wait for. A failed read of the marks
-  // shows no count either: a count without them may be false.
-  if (readsHost && marks === undefined) return null
-  const count = repositoryRows(
-    snapshot.groups,
-    (marks ?? []).map((mark) => mark.repository),
-    runnerFolders ?? [],
-  ).length
-  return <span className={metaText}>{count}</span>
+  const { rows, settled, marksFailed } = useRepositoryRows()
+  // A failed read of the marks shows no count: a count without them may be
+  // false.
+  if (!settled || marksFailed) return null
+  return <span className={metaText}>{rows.length}</span>
 }
 
 const rows: {
