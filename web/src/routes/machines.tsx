@@ -604,8 +604,9 @@ export function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
           action={
             fault.kind === "changed-key" ? undefined : (
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
+                data-command="reconnect-machine"
                 disabled={busy}
                 onClick={() =>
                   reconnect.mutate(machine.id, {

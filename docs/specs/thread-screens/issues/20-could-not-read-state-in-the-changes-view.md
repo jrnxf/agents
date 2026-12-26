@@ -1,6 +1,6 @@
 # A "could not read" state in the changes view
 
-Status: open. Found in the security re-check of PR 826 (fix round 1). It is on main too: `readOnce` still keeps the last list with no sign of the error.
+Status: built in PR 1035. Step 5 (a cause in the `"reading"` form) waits for the owner in issue 35. Found in the security re-check of PR 826 (fix round 1).
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The field is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, "The changes of the place".
 

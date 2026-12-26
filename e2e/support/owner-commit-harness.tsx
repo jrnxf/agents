@@ -36,6 +36,7 @@ function file(path: string): ChangedFile {
     uncommitted: false,
     unreadable: false,
     unsearchable: false,
+    stagedRemoval: false,
   }
 }
 
