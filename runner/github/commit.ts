@@ -83,9 +83,10 @@ function pathProblem(path: string): string | null {
  * The bytes of a ticked path. The changes list sends a name that is not
  * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
  * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
- * the name. Null for a quoted path that is not in the form of git. The
- * commit then refuses each path that `wirePath` would not send for these
- * bytes, so a form that no row of the changes list shows names no file.
+ * the name. Null for a quoted path that breaks the quote syntax. It takes
+ * forms that git never writes, such as `"abc"` or `"\141"`: the commit
+ * refuses each path that `wirePath` would not send for its bytes, so a form
+ * that no row of the changes list shows names no file.
  */
 function pathBytes(path: string): Buffer | null {
   if (!path.startsWith('"')) return Buffer.from(path)

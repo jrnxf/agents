@@ -1,6 +1,6 @@
 # The path rule of the owner commit takes wire forms that the runner never sends
 
-Status: done. Fixed in the PR of branch `fix/commit-path-wire-form`. Measured before the fix: the unquoted path `a<tab>b` committed the file `a<tab>b`.
+Status: done in PR 947. Measured before the fix: the unquoted path `a<tab>b` committed the file `a<tab>b`.
 
 Spec: [the owner's git buttons](../spec.md), section 5.2, "The commit". The wire form of a name is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, the `unreadable` row.
 
