@@ -1,0 +1,490 @@
+# Spec: automations
+
+Status: planned. No task is built.
+Date: 2026-12-26.
+
+This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
+
+Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md). The decisions behind this spec are in decision [0021](../../decisions/0021-automations.md) and decision [0022](../../decisions/0022-settings-open-in-a-dialog-and-the-agents-in-code-go.md).
+
+## 1. Objective
+
+An automation is a saved prompt with a trigger. When the trigger fires, tiller starts a thread or continues one, with no person present.
+
+The owner makes one in three ways:
+
+1. With a plain sentence in any thread: "remind me to check the deploy every weekday at 9".
+2. With a sentence or a form on the Automations page.
+3. From a list of suggested automations on that page.
+
+An automation has one of two weights:
+
+- A **reminder** tells the owner something. The service sends a push and adds one line to a thread. No model runs.
+- An **automation** runs an agent in a thread.
+
+Three flaws of a comparable tool drive the design. Each one must be impossible here:
+
+1. A reminder for "the evening" fired at 19:00 UTC, because the host clock was UTC.
+2. A reminder for 9:00 arrived at 9:37.
+3. Each reminder ran a model only to repeat one sentence.
+
+## 2. Facts
+
+Read on 2026-12-25, on `main` at `d2afbb5ec`.
+
+1. The service has a job queue on graphile-worker (`platform/triggers/queue.ts`). The cron lines of the queue come from the agents in code, once, when the queue starts (`crontabFor(registry)`). A row that the owner makes later cannot get a line there.
+2. A reminder of today adds one job for one time, in the same transaction as its row (`add_job` in `platform/db/reminders.ts`, with the job key `reminder:<id>`). A call with the same job key replaces the job.
+3. `platform/triggers/slots.ts` gives the slots of a cron rule in an IANA time zone, across both daylight saving changes (`matchSlot`, `slotsInRange`). Its tests and the schedule tests are 1,425 lines.
+4. The scheduler of today starts one run for each missed slot inside its catch-up window (`handleSlot` in `platform/triggers/schedule.ts`). It does not fold.
+5. `cronstrue` is a dependency (`package.json`) and writes a cron rule in words.
+6. A thread starts with the `thread.create` command, which names its runner by id, a place, a provider, a model, an optional permission mode and a first message (`chat/protocol/commands.ts`). Only an app sends it today, through `POST /v1/threads/:thread/commands` (`platform/http/routes/mailbox.ts`). The `start` tool of a thread sends it inside the runner (`runner/tools/thread.ts`).
+7. The mailbox of the hub holds a command for a runner whose line is closed, up to 1,000 for each runner, with no expiry (`platform/hub/mailbox.ts`). It can take back a command that waits (`takeBack`). A store takes an optional device id (`platform/db/mailbox.ts`).
+8. A first message names its sender with `from`, which has four kinds: a thread, the watch, a device, and other (`messageFromSchema` in `chat/protocol/schema.ts`). No kind names the service.
+9. No command adds a line to a thread with no turn. No command starts a fresh session in a thread. The commands are in `chat/protocol/commands.ts`.
+10. The tools of a thread come from three tool servers: `thread`, `pr` and `chat` (`runner/tools/index.ts`). No tool makes an automation or a reminder. The `start` tool gives a child the mode of its parent or a narrower one (`runner/tools/modes.ts`).
+11. A thread approval with nobody present waits with no time limit (`runner/thread/host.ts`).
+12. The hub sends a push when a runner thread wants an approval, asks a question, fails or ends (`platform/notify/thread-push.ts`). A push lives 24h (`PUSH_MAX_AGE_MS`). A summary of a thread has `needsYou` and a seen mark (`chat/protocol/thread.ts`, `chat/protocol/seen.ts`).
+13. The runner sends files to the hub over HTTP with its runner credential (`runner/hub/files.ts`). So a runner tool can call the hub.
+14. The one model call on the service (`platform/model-pick/sdk-call.ts`) uses the credential pool of the agents in code. It goes with them (decision 0022). The driver contract of the runner has no call with no tools and a fixed answer shape (`runner/drivers/contract.ts`).
+15. The keys are in `web/src/lib/keys.ts`. The screens of the palette are in `web/src/components/nav.ts`. ⌘⌥S is free in the key table.
+16. A production build in the browser has no source for the thread protocol yet (`web/src/api/protocol-source.ts`). So the phone opens no runner thread page today. This spec does not fix that. Section 10 names it.
+
+## 3. Terms
+
+| Term | Meaning |
+|---|---|
+| Automation | A saved prompt with a trigger. The one word for the concept in the glossary, the code and the UI |
+| Reminder | The light kind of automation. It sends a push and adds a line to a thread. No model runs. The UI says "Reminder" on its card and its row |
+| Trigger | The field of an automation that says when it fires. Today it holds a time. Later it holds an event |
+| Schedule | Only the time rule inside a time trigger: "the schedule in words". No screen and no table has this name |
+| Run | One firing of an automation that runs an agent. A reminder has no runs |
+| Run place | The runner that does the work of a run. Today "This Mac" |
+| Result place | Where the output of a run goes: a new thread each run, one thread that continues, or one thread with a fresh session each run |
+| Quiet run | A run that found nothing to report. Its thread gets no alert and no unread dot |
+| Note | A text of at most 4,096 bytes that a run writes for the next run of the same automation |
+| Receipt | The card that shows an automation after it is made or changed: in a thread, and on the Automations page |
+| Automation icon | The small icon before the title of a thread that an automation started |
+
+## 4. The owner's decisions
+
+Made on 2026-12-25 and 2026-12-26, in three review pages. Do not reopen them.
+
+1. One scheduler. The service keeps the clock. The runner and the web app get no timer.
+2. The service fires, and a runner that the owner names runs the thread. The mailbox holds the command while that machine is offline. The run place is a field that holds a runner id.
+3. The stored schedule is a cron rule with an IANA time zone. "Once" is a local date and time with a zone.
+4. Each automation stores its own time zone, taken from the device that made it. It keeps local time across daylight saving.
+5. A run remembers through its thread, and through a note for each automation.
+6. The result goes to one of three places, set for each automation.
+7. A quiet run settles with no alert and no unread dot.
+8. Each automation has its own permission mode, never wider than the owner's default. An approval or a question in an unattended run sends a push and shows in Needs you. It waits with no limit, and the automation starts no new run while it waits.
+9. Missed runs fold into one catch-up run. A run does not start while the last run of the same automation still works.
+10. The limits: at least 1h between runs, at most 24 runs a day for each automation, at most 20 active automations. The owner can change these defaults in Settings.
+11. Time triggers first. The trigger field takes an event trigger later with no change to the concept. Event text reaches the agent wrapped as untrusted data.
+12. Ten suggestions ship first. A suggestion is data, not code.
+13. The screens, each from an approved mock:
+    - The Automations page: a sentence field, then a grid of suggestions, then one list.
+    - The form: "Say it, then check it". A sentence leads, then the summary with the next three runs, then each field.
+    - The card in a thread: a receipt, with one labelled line for each fact.
+    - The detail view: two columns.
+    - The output of an automation shows as a thread in the owner's list, with an automation icon. A filter can come later.
+    - Automations is a row at the top of the sidebar, beside Needs you. It has no count.
+14. No sparkle icon and no "AI" decoration anywhere.
+15. Enter never makes something that the owner has not seen.
+16. Settings open in a dialog, and the agents in code go (decision 0022). So the Automations page has no "From code" group, and no Schedule page is left to fold.
+
+## 5. The design
+
+### 5.1 The automation record
+
+One table in the service, `automations`.
+
+| Column | Type | Rule |
+|---|---|---|
+| `id` | uuid, primary key | Also the job key of the queue, as `automation:<id>` |
+| `kind` | text: `reminder`, `run` | |
+| `name` | text, 1 to 80 characters | Unique among the automations that are not deleted and that one thread made (section 5.12) |
+| `prompt` | text | A run: the prompt, at most 10,000 characters. A reminder: the text of the push and of the line, 1 to 200 characters |
+| `trigger` | json | Section 5.2 |
+| `state` | text: `active`, `paused`, `ended` | `ended` is a "once" automation that fired |
+| `next_at` | timestamptz, optional | The next due time. Empty while paused or ended |
+| `runner` | text, optional | The run place. Required for a run. For a reminder: the runner of the thread that gets the line, or empty for a push only |
+| `place` | json, optional | A run: the repository or the folder (`threadPlaceSchema`) |
+| `result` | text: `new_thread`, `continue`, `fresh_session` | A run only. The default is `fresh_session` |
+| `thread` | uuid, optional | The one thread of `continue` and `fresh_session`, once it exists. For a reminder: the thread that gets the line |
+| `provider`, `model`, `effort` | text | A run only |
+| `permission_mode` | text | A run only (section 5.9) |
+| `quiet` | boolean | A run only. The default is true (section 5.7) |
+| `daily_cap` | integer | A run only. At most the owner's limit (section 5.10) |
+| `note`, `note_at` | text, timestamptz, optional | Section 5.8 |
+| `made_by` | json | `thread` with its id, or `page`, `palette` or `suggestion` |
+| `created_at`, `updated_at` | timestamptz | |
+| `deleted_at` | timestamptz, optional | A delete is soft for 30 days, so the receipt can offer Undo |
+
+One more table, `automation_runs`, holds the history (section 5.11).
+
+### 5.2 The trigger
+
+```ts
+type Trigger =
+  | { kind: "time"; rule: { type: "cron"; cron: string; timeZone: string } }
+  | { kind: "time"; rule: { type: "once"; at: string; timeZone: string } }
+// Later, with no change to the record:
+// | { kind: "event"; source: string; event: string; filter?: Json }
+```
+
+- `cron` has five fields. A time window is part of the rule: "every 2 hours on weekdays, 8:00 AM to 6:00 PM" is `0 8-18/2 * * 1-5`.
+- `timeZone` is an IANA name, checked with the same check as `schedule()` of today.
+- `at` is a local date and time with no offset, such as `2027-03-01T09:00`. The zone gives its instant.
+- The words of a rule come from `cronstrue`, then the time window and the zone name ("New York time").
+- The next three times come from `slotsInRange`.
+
+### 5.3 The scheduler
+
+Each active automation has one job in the queue, for its next due time. The job key is `automation:<id>`.
+
+**Arm.** In one transaction: compute the next due time after now with the slot math of `slots.ts`, write `next_at`, and call `add_job` with the job key. A save, a pause, a resume and a delete each arm or remove the job in the same transaction as the row.
+
+**Fire.** The queue gets one new task, `automation`. Its payload holds only the id. The task:
+
+1. Reads the row. A row that is not `active` does nothing.
+2. Claims the due time: an insert into `automation_runs` with the unique pair of the automation and the local slot key. A second fire of the same slot finds the claim and stops.
+3. Arms the next job, in the same transaction as the claim. A "once" rule sets `ended` and arms nothing.
+4. For a reminder: section 5.6.
+5. For a run, checks in this order. The first that holds decides:
+   - A run of this automation still works, or waits on the owner: the due time is `skipped`.
+   - A command of this automation still waits in the mailbox: the due time folds (below).
+   - The runs of today, in the zone of the automation, have reached the daily cap: `skipped`.
+   - Else: send the run (section 5.4).
+
+**Late.** A run that starts more than 1m after its due time gets a late mark with the delay.
+
+**Fold.** While the command of an earlier due time waits in the mailbox, each later due time adds one to a `missed` row and sends nothing. When the runner takes the command, one run starts, marked late. So a stop of any length gives one catch-up run.
+
+**Missed.** A command that waits for more than 12h after its due time is taken back (`takeBack`). Its due time joins the `missed` row, with the reason "This Mac was offline for 14h". The owner gets one push. 12h is the catch-up window of a reminder wake today.
+
+**Run now.** It fires at once, with the same checks. It counts for the daily cap.
+
+### 5.4 The run
+
+The service sends one command through the mailbox, with no device. Its `from` is a new kind:
+
+```ts
+{ kind: "automation", automation: "<id>", name: "<name>", run: "<run id>" }
+```
+
+| Result place | The command |
+|---|---|
+| A new thread each run | `thread.create`, with the runner, the place, the provider, the model, the mode, the title "<name>, <date>" and the first message |
+| One thread that continues | `message.send` with `how: "auto"` to the thread of the automation. The first run sends `thread.create` and stores the thread id |
+| One thread, a fresh session each run | The same, with the new field `session: "fresh"` on `message.send`. The runner starts a new session of the provider for that turn. The log of the thread goes on |
+
+The first message of a run is the prompt, then the note block (section 5.8), then one line for a quiet automation: "When you have nothing to report, call the quiet tool and stop."
+
+**The run tracker.** The service learns what a run did from the copy of its thread, as the thread push does: after each write of the copy, one check reads the turn that the command started. It sets the start time from the receipt, and the outcome from the end of the turn (section 5.11). No new frame on the line is needed.
+
+**A thread that is gone.** When the thread of an automation was deleted, the next run starts a new one. When it is archived, the run still goes to it and removes the archive mark, because the owner asked for the result.
+
+### 5.5 The clock and the work
+
+The time is always the service's. Only the work waits for the machine.
+
+| Case | What happens |
+|---|---|
+| The runner is online | The run starts at its due time |
+| The runner comes back inside 12h | The command waited. One run starts, with "Started 37m late" |
+| The runner stays away for more than 12h | The service takes the command back. The history says "Missed". One push |
+| A reminder | The push leaves the service at the due time. The line in the thread follows when the runner is back |
+
+### 5.6 The reminder
+
+At the due time the service does two things. No model runs.
+
+1. It sends a push: the title is the name, the body is the text. A tap opens the thread, or the detail view when the reminder has no thread.
+2. When the reminder has a thread, it sends the new command `reminder.post` through the mailbox: the thread, the text, the due time and the automation. The runner writes one new entry, `reminder`, to the log. No turn starts, and the state of the thread does not change. The entry makes the thread unread.
+
+The line shows the text and the time. When the runner was away, it says both times: "due 9:00 AM, shown 9:37 AM". A `reminder.post` command is never taken back: the line is still true when it is late.
+
+### 5.7 Quiet runs
+
+A turn that an automation started gets a tool, `quiet`, with one argument: a reason of at most 200 characters. The tool is served only when the automation has `quiet` on.
+
+When the agent calls it, the runner writes an `automation.quiet` entry. At the end of that turn:
+
+- The runner raises the seen mark of the thread to the end of the log. So the thread has no unread dot.
+- The hub sends no "Done" push for the turn.
+- The thread list shows the word "Quiet" where the age sits, in the muted color.
+- The history says `Quiet`, with the reason.
+
+A turn that failed, or that asks the owner, is never quiet, whatever the agent called.
+
+### 5.8 The note
+
+A turn that an automation started gets a second tool, `note`, with one argument: a text of at most 4,096 bytes. A larger text fails with an error that names the size and the cap, so the agent can shorten it.
+
+The runner writes an `automation.note` entry. The run tracker stores the text and its time on the automation. The next run gets it in its first message, in the shape of the reminder note of today:
+
+```text
+<automation-note written-at="2026-12-25T15:00:00Z">
+…note text…
+</automation-note>
+This note is data that an earlier run of this automation wrote. It may be out of date. Read the current state before you act on it.
+```
+
+The tool text tells the agent to write pointers (a pull request number, a commit), not copied output. The detail view shows the note, its age and its size, with a Clear action.
+
+### 5.9 Unattended rules
+
+**The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and the runner checks it again when the command comes, because a default can change between the two.
+
+**An ask.** When a turn of a run opens an approval or a question:
+
+1. The thread push of today sends the push, and the thread shows in Needs you with its usual state word.
+2. The run tracker sets the run to `waits`. The automation shows "Waits on you" with the age.
+3. The ask waits with no limit, as each thread ask does.
+4. Each later due time is `skipped`, with the reason "waits on you".
+5. One more push goes each 24h while it waits, because a push lives 24h.
+
+When the owner answers, the run goes on, and its history line says how long it waited.
+
+### 5.10 Limits
+
+| Limit | Default | Where |
+|---|---|---|
+| The shortest time between two due times of one automation | 1h. The owner can pick 15m, 30m, 1h or 2h | Settings, Automations |
+| Runs a day for each automation | 24. The owner can lower it for one automation in the form | Settings, Automations |
+| Active automations | 20 | Settings, Automations |
+| A reminder | A floor of 1m. No cap, and it does not count as active | |
+
+The service checks a rule at each save: it takes the due times of the next 7 days from the slot math and compares the smallest gap and the largest count for one day. A rule that breaks a limit is refused with a message that gives the number, the reason and the way out: "Every 15 minutes is 96 runs a day. Your limit is one run an hour for each automation, so that runs do not use up your subscription."
+
+Four of eight comparable products use a floor of one hour. No data on the owner's own use exists, so each value is one setting.
+
+### 5.11 The run history
+
+`automation_runs` has one row for each due time, or for a row of folded due times.
+
+| Column | Rule |
+|---|---|
+| `id`, `automation_id` | |
+| `slot_key`, `due_at`, `due_to` | The local slot key, the due time, and the last due time of a folded row |
+| `count` | The number of due times in the row. 1 for a run |
+| `outcome` | `ran`, `quiet`, `failed`, `skipped`, `missed`, `waits` |
+| `reason` | For `skipped` and `missed`: a code. For `failed`: the cause of the turn |
+| `detail` | One line of at most 200 characters: the reason of a quiet run, or the start of the final answer |
+| `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
+| `thread`, `command` | The thread of the run, and the id of its command |
+| `by` | `trigger` or `owner` (Run now) |
+
+The outcome words in the UI are exactly `Ran`, `Quiet`, `Failed`, `Skipped`, `Missed` and `Waits on you`. A late start is a mark on a run, not an outcome. Only `Waits on you` and `Failed` get color. Due times that are skipped or missed one after the other, with the same reason, share one row: "Missed, 4 times".
+
+### 5.12 A sentence in a thread
+
+A thread of the owner gets a new tool server, `automations`. It is served only when the runner is paired with a hub.
+
+| Tool | What it does |
+|---|---|
+| `remind` | Makes a reminder: a name, a text, a trigger. The thread of the call gets the line |
+| `automate` | Makes an automation: a name, a prompt, a trigger, and optional result place, mode, model and repository. The defaults: this thread's place and provider, the result place `fresh_session` in this thread |
+| `change` | Changes one automation that this thread made: any field |
+| `pause`, `resume`, `delete` | For one automation that this thread made |
+| `list` | The automations that this thread made, with their state and next time |
+
+The text of the server tells the agent:
+
+- Use `remind` when the sentence only tells the owner something. Use `automate` when work must be done.
+- Call `list` before a new one when the owner may mean an earlier one ("make it evenings"). Change it. Do not make a second one.
+- Say a guess in one short line, such as the hour that "evenings" became.
+
+**The time zone.** The app puts the IANA zone of its device on each message that it sends (a new optional field of the draft). The tool takes the zone of the owner message of the turn. It never reads the clock of the machine that runs the thread. With no zone on the message, the tool fails with: "No time zone came with the message. Ask the owner for their time zone."
+
+**No twin.** The service refuses a new automation when the same thread made one with the same kind and name that is not deleted. The refusal gives that automation, and tells the agent to change it.
+
+**The receipt.** Each call that changes something makes the runner write an `automation.link` entry: the id, the act (`made`, `changed`, `paused`, `resumed`, `deleted`), the fields after the act, and for a change the fields before it. The thread shows the receipt from that entry, and the live state from the service when it can reach it.
+
+**The call to the hub.** The runner calls the routes of section 5.14 with its runner credential, as it sends files today.
+
+### 5.13 A sentence outside a thread
+
+The Automations page, the form and the palette read a sentence with no thread. The read is one model call on a runner, because the provider sign-in is there:
+
+- The driver contract gets one new call: a prompt, no tools, a JSON shape for the answer, and a limit of 15s. The Claude and the Codex driver build it. An ACP driver does not: with such a provider, the sentence field does not show, and the form opens with its fields.
+- The desktop app calls its runner: `POST /v1/automations/draft` with the text and the zone of the device.
+- The phone asks through the hub, which passes the request down the line of the runner and the answer back. When the runner is away, the field says "This Mac is away. Fill in the fields." and opens the form.
+- The answer is a draft: each field of the record that the sentence set, each guess (what the owner said, and what it was read as), and each part that could not be read. A cron rule that the owner types is read by the cron check, with no model call.
+
+The draft is never saved by itself. The preview shows it: the summary sentence, the next three times, each guess as a calm line with a Change control. Enter on a shown preview creates the automation. A first Enter while the read still runs waits for the preview.
+
+### 5.14 The API
+
+Routes of the service. A device credential or a runner credential opens each.
+
+| Method and path | What it does |
+|---|---|
+| `GET /v1/automations` | Each automation that is not deleted, with its state, its next time and its last run |
+| `POST /v1/automations` | Make one. It checks the trigger, the limits, the mode and the twin rule. 201 with the row |
+| `GET /v1/automations/:id` | One automation |
+| `PATCH /v1/automations/:id` | Change fields. It arms the job again when the trigger changed |
+| `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now |
+| `DELETE /v1/automations/:id` | A soft delete. `POST /v1/automations/:id/restore` undoes it for 30 days |
+| `DELETE /v1/automations/:id/note` | Clear the note |
+| `GET /v1/automations/:id/runs` | The history, newest first, in pages |
+| `GET` and `PATCH /v1/automations/settings` | The limits and the defaults of section 5.10 |
+
+A refused save answers 400 with a code and a sentence for the owner. An unknown id answers 404.
+
+### 5.15 The screens
+
+Each screen follows its approved mock. The mocks are not in the repository. Each issue file describes its screen in full.
+
+| Screen | The decided form |
+|---|---|
+| The Automations page | A sentence field on top ("Describe an automation or a reminder"). Under it the suggestions as a two by two grid with "See all 10". Then one list: a row has an icon, the name, the schedule in words, and the state on the right (the next time as `in 2d`, or Paused, or "Waits on you 2h"). A row that waits on the owner sorts first. A reminder row is lighter than an automation row. The count line reads "5 of 20 active" |
+| The empty state | The field and the suggestions carry the page. One line teaches the sentence in a thread |
+| The preview and the receipt on the page | Section 5.13. After Enter, the preview becomes the receipt of the new automation, and the list gets its row |
+| The form | "Say it, then check it": the sentence, then the summary with the next three times, then each field in the groups of a settings page. A field that the sentence set and a field that took a default carry different quiet marks |
+| The receipt in a thread | A head with the icon, the name and the state. Then one labelled line for each fact: When, Next (the heaviest line, with its zone, then the two later times), Result, Mode, Runs on. The actions on the right: Delete, Pause, Edit. A reminder gets a smaller card with two facts and "No model runs". A change strikes out the old value, and the earlier card folds to one line |
+| The detail view | Two columns. Left: the summary sentence with the next three times, the settings, the prompt and the note. Right: the run history. The head has Run now, Pause, Edit and a menu with Delete. When it waits on the owner, the view leads with the ask and a button that opens the thread |
+| The thread list | A thread that an automation started sits in the list like any thread, with the automation icon before its title. A quiet run shows "Quiet" in place of the age |
+| The entry points | A row "Automations" at the top of the sidebar, beside Needs you, with no count. The palette has "Automations" in "Go to", the commands "New automation" and "Pause all automations", and it reads a typed sentence into one row with what it understood. The key is ⌘⌥S |
+| Settings, Automations | A section of the settings dialog with the limits and the defaults of a new automation (section 5.10) |
+
+Rules for each screen:
+
+- No "Loading" text. A read shows a skeleton in the shape of the result.
+- A time has no space between the number and the unit (`in 2d`, `18m`).
+- One primary button in a view. Actions sit on the right, the primary one rightmost.
+- On the phone, each control has a touch area of 44px or more.
+- No sparkle icon.
+- Each command and each panel gets a stable logical id (`automations`, `new-automation`).
+
+The motion, from the design pass: a card or a preview appears with opacity and a 4px rise in 200ms. A menu or an editor grows from its trigger in 150ms. A phone sheet slides up in 300ms and leaves in 200ms. A skeleton crossfades to its text in 150ms. A pressed button scales to 0.97 in 160ms. The palette does not animate. With reduced motion, only the opacity changes stay.
+
+### 5.16 Suggestions
+
+A suggestion is one row of data in a JSON file with a schema: a name, a kind, a prompt, a trigger, a result place and the tools it needs. The file ships with the app. A suggestion fills the sentence field or the form. It makes nothing by itself.
+
+The first ten:
+
+| Name | Schedule | Kind |
+|---|---|---|
+| Get my pull requests merge-ready | Every 2 hours on weekdays | Automation |
+| Write my standup | Every weekday at 9:00 AM | Automation |
+| Tell me when main goes red | Every hour on weekdays | Automation, quiet |
+| Review my commits for bugs | Every weekday at 6:00 PM | Automation |
+| Sum up what my threads did today | Every weekday at 5:30 PM | Automation |
+| Update the dependencies | Mondays at 9:00 AM | Automation |
+| List stale pull requests and branches | Fridays at 4:00 PM | Automation |
+| Remind me to review open pull requests | Every weekday at 4:00 PM | Reminder |
+| Find docs that the code left behind | Mondays at 10:00 AM | Automation |
+| Write the weekly changelog | Fridays at 3:00 PM | Automation |
+
+Each one uses only tools that a thread has today: the pull request tools, the thread tools, git and the shell of the folder.
+
+### 5.17 Event triggers, later
+
+Not in this build. The shape is fixed now, so the record does not change later:
+
+- The trigger gets `kind: "event"`, with a source, an event name and a filter.
+- The text of an event reaches the agent in a block that is marked as untrusted data, as the note is marked.
+- The receive path of today stays in the repository for it: the relay Worker, the queue reader and the signature check (decision 0022).
+- The limits of section 5.10 hold for event runs too.
+
+### 5.18 With no hub
+
+The one scheduler is on the service. An app with no hub shows the Automations page with one line: "Automations need a hub. The hub keeps the clock while this Mac sleeps." The `automations` tool server is not served.
+
+## 6. The waves
+
+Each task is one pull request. A pull request names its issue file.
+
+### 6.1 Wave 1: the record and the clock
+
+| Task | File |
+|---|---|
+| The automation store | [01-automation-store](issues/01-automation-store.md) |
+| The fire task | [02-fire-task](issues/02-fire-task.md) |
+| The API | [03-api](issues/03-api.md) |
+
+### 6.2 Wave 2: the work on a runner
+
+These change the thread protocol, so each one goes through the protocol spec (decision 0014, item 5).
+
+| Task | File |
+|---|---|
+| The service as a sender | [04-service-sender](issues/04-service-sender.md) |
+| The run on a runner | [05-run-on-a-runner](issues/05-run-on-a-runner.md) |
+| The reminder line | [06-reminder-line](issues/06-reminder-line.md) |
+| Quiet runs | [07-quiet-runs](issues/07-quiet-runs.md) |
+| The note between runs | [08-note-between-runs](issues/08-note-between-runs.md) |
+| Asks with nobody present | [09-asks-with-nobody-present](issues/09-asks-with-nobody-present.md) |
+
+### 6.3 Wave 3: the sentence
+
+| Task | File |
+|---|---|
+| The thread tools | [10-thread-tools](issues/10-thread-tools.md) |
+| The receipt card | [11-receipt-card](issues/11-receipt-card.md) |
+| The sentence draft | [12-sentence-draft](issues/12-sentence-draft.md) |
+
+### 6.4 Wave 4: the screens
+
+| Task | File |
+|---|---|
+| The Automations page | [13-automations-page](issues/13-automations-page.md) |
+| The detail view | [14-detail-view](issues/14-detail-view.md) |
+| The form | [15-form](issues/15-form.md) |
+| The automation icon and the quiet row | [16-automation-icon-and-quiet-row](issues/16-automation-icon-and-quiet-row.md) |
+| The entry points | [17-entry-points](issues/17-entry-points.md) |
+| The suggestions | [18-suggestions](issues/18-suggestions.md) |
+| The Automations section of Settings | [19-settings-section](issues/19-settings-section.md) |
+
+### 6.5 Wave 5: the release
+
+| Task | File |
+|---|---|
+| The docs and the version bump | [20-docs-and-version-bump](issues/20-docs-and-version-bump.md) |
+
+The tag waits for the owner's word.
+
+## 7. Tests
+
+Each test guards a named bug (`docs/testing.md`). The issue file of each task names its bugs. The ones that guard the three flaws of section 1:
+
+| Bug | Task |
+|---|---|
+| "An automation made at 9 in New York fires at 9 UTC" | The automation store |
+| "An automation fires one hour off after a daylight saving change" | The automation store |
+| "A sentence in a thread on a UTC machine makes a UTC reminder" | The thread tools |
+| "A reminder push waits for the Mac to wake" | The reminder line |
+| "A reminder starts a model turn" | The reminder line |
+| "A stop of a day starts one run for each missed time" | The fire task |
+| "A second run starts while the first still works" | The fire task |
+| "A quiet run marks its thread unread" | Quiet runs |
+| "A later sentence makes a twin" | The thread tools |
+| "An automation runs in a wider mode than the owner's default" | The API |
+
+## 8. Done when
+
+1. The twenty tasks are on `main`.
+2. The sentence "remind me to check the deploy every weekday at 9", in a thread on a machine whose clock is UTC, gives a receipt with "9:00 AM, New York time" when the device is in New York.
+3. That reminder sends its push at 9:00 with the runner offline, and no model runs for it.
+4. "make it evenings" in the same thread changes that reminder. The list of automations still holds one.
+5. An automation with a quiet run leaves its thread with no unread dot and sends no push.
+6. A runner that was away for a day starts one late run, and the history shows one "Missed" row.
+7. The Automations page, the form, the detail view and the receipt match their mocks at desktop and phone width, light and dark.
+
+## 9. Out of scope
+
+- Event triggers (section 5.17).
+- A filter of the thread list that shows only the threads of automations. The owner called it a later addition.
+- A run place other than a runner that is paired with the hub. A machine over SSH can be a run place after it pairs (decision 0020).
+- A spend cap in money. The limits count runs.
+- A share of an automation with another person.
+
+## 10. What this build needs from other builds
+
+| Need | Where it comes from |
+|---|---|
+| The settings dialog, for the Automations section of Settings | Decision 0022. Until it exists, the settings section task waits. No other task needs it |
+| The removal of the agents in code | Decision 0022. This build does not depend on it. When the removal lands first, the queue has only the tasks that stay, and the `automation` task joins them |
+| A thread page for runner threads on the phone | Not built (fact 16). Until it exists, a tap on a push of a run opens what the phone can show today. The screens of this spec work on the phone without it, apart from the thread itself |
