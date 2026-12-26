@@ -1,6 +1,6 @@
 # The thread view reads the hub
 
-Status: built in PR <N>. Added after the plan of issue 06 found that no issue opens a thread of the hub.
+Status: built in PR 982. Added after the plan of issue 06 found that no issue opens a thread of the hub.
 
 Wave 3, with issue 06 and before issue 08. Spec: [the hub copy and the mailbox](../spec.md), section 5.12. It needs issue 05 (the copy routes) and issue 06 (the hub source).
 
