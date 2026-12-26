@@ -293,7 +293,12 @@ function NoteField({
         autoFocus
         value={value}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) => {
+          onChange(event.target.value)
+          // The caret scrolls into view, but the end of the field can stay
+          // under the buttons: the whole field comes into view.
+          event.target.scrollIntoView({ block: "nearest" })
+        }}
         placeholder="Write a note"
         className="min-h-14"
       />
@@ -325,6 +330,20 @@ export function ApprovalCardView({
   const effect = card.effect.trim()
   const actionsRef = React.useRef<HTMLDivElement>(null)
   const errorRef = React.useRef<HTMLParagraphElement>(null)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  // The buttons cover the end of the scroll, so what scrolls into view (the
+  // note) stops above them and their 1rem fade: the scroll padding takes
+  // their height, which grows when a long label wraps.
+  React.useLayoutEffect(() => {
+    const row = actionsRef.current
+    const root = scrollRef.current
+    if (row === null || root === null) return
+    const observer = new ResizeObserver(() => {
+      root.style.setProperty("--actions-height", `${row.offsetHeight}px`)
+    })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [])
   // The reason sits under the buttons, so on a short screen it can start
   // below the end of the card: it scrolls into the card when it comes. A
   // reason taller than the card shows its start, under the buttons.
@@ -352,7 +371,8 @@ export function ApprovalCardView({
           needs 4px on each side, so the scroll reaches 4px into the card
           padding. The gutter keeps the bar off the buttons. */}
       <ScrollArea
-        className="group/approval -m-1 h-auto w-auto"
+        ref={scrollRef}
+        className="group/approval -m-1 h-auto w-auto [&>[data-slot=scroll-area-viewport]]:scroll-pb-[calc(var(--actions-height)+1rem)]"
         data-slot="approval-scroll"
         scrollbarGutter
       >
