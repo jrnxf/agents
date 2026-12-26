@@ -166,6 +166,7 @@ function MessageSkeleton({ subject }: { subject: boolean }) {
 
 function DraftNote({
   kind,
+  paths,
   draft,
   state,
   onAgain,
@@ -173,6 +174,8 @@ function DraftNote({
   away,
 }: {
   kind: GitDraft["kind"]
+  /** The ticked paths of a commit draft, for the shape of its skeleton. */
+  paths?: readonly string[]
   draft: GitDraft | undefined
   state: GitDraft["state"] | null
   away: boolean
@@ -186,15 +189,31 @@ function DraftNote({
       : state === "failed"
         ? draftLine({ kind, state }, modelLabelOf)
         : null
+  // The skeleton has the shape of the line that comes: the same words,
+  // with no text color, so the line takes the same rows on a narrow
+  // dialog. The model is the one of the last draft, if any.
+  const coming = draftLine(
+    {
+      kind,
+      state: "ready",
+      ...(paths === undefined ? {} : { paths }),
+      ...(draft?.model === undefined ? {} : { model: draft.model }),
+    },
+    modelLabelOf,
+  )
   return (
-    <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
+    // Under 10rem of room the line takes the whole width and "Draft again"
+    // goes under it, at the right: beside it, the line was one word wide.
+    <div className="flex min-h-7 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
       <p
         data-slot="git-draft-line"
         role={state === "failed" ? "alert" : undefined}
-        className="min-w-0 flex-1"
+        className="min-w-0 flex-1 basis-40"
       >
         {state === "drafting" ? (
-          <Skeleton render={<span />} className="inline-block h-3 w-48" />
+          <Skeleton render={<span />} className="box-decoration-clone">
+            <span className="invisible">{coming}</span>
+          </Skeleton>
         ) : (
           line
         )}
@@ -202,6 +221,7 @@ function DraftNote({
       <Button
         variant="ghost"
         size="xs"
+        className="ml-auto"
         onClick={onAgain}
         disabled={!canAgain || state === "drafting"}
       >
@@ -389,6 +409,7 @@ function CommitForm({
           )}
           <DraftNote
             kind="commit"
+            paths={paths}
             draft={draft}
             state={state}
             onAgain={ask}
