@@ -1014,6 +1014,9 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!git show HEAD:x | vim -es",
     "worktree add .git/hooks",
     "!git worktree add .gi?/hooks",
+    // The eleventh review: an address in a word hides no other part.
+    '!foo "curl https://x; sudo y"',
+    "!git show HEAD | vimdiff",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -1030,6 +1033,8 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!pre-commit run --all-files",
     "!pytest",
     "!Make",
+    "!Rscript x.R",
+    '!foo "https://x bash -c y"',
     "!PYTHON3 -c 'import foo'",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
@@ -1055,6 +1060,7 @@ test("each word of a program that is not a data program may be a file it runs", 
     ["!node tools/run", "tools/run.js"],
     ["!awk -f lib /dev/null", "lib.awk"],
     ["!ssh -Fssh_config host", "ssh_config"],
+    ["!ssh -4Fcfg host", "cfg"],
   ]) {
     expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
       value,
@@ -1091,6 +1097,9 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!awk -f prog.awk f -f two.awk",
     "!timeout 5 git fetch",
     "!sed 's/a[0-9]//' f",
+    "!vim -f x",
+    "!git difftool --tool=vimdiff src/a.c",
+    "!foo -d- x",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,

@@ -674,9 +674,13 @@ function expands(text: string, positional: boolean): boolean {
   return found
 }
 
-/** A name with an optional version (`python3.12`, `bash5`). */
+/**
+ * A name with an optional version (`python3.12`, `bash5`), in any case: the
+ * Mac disk finds `RSCRIPT` as `Rscript`, and the rule reads names in lower
+ * case.
+ */
 const versioned = (names: string) =>
-  new RegExp(String.raw`^(${names})([0-9][0-9.]*)?$`)
+  new RegExp(String.raw`^(${names})([0-9][0-9.]*)?$`, "i")
 
 /** The shells: their `-c` code is a command the rule reads again. */
 const SHELL = versioned("sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh")
@@ -1581,10 +1585,16 @@ function runShape(
       if (RUNS_UNSEEN.test(name) || SHELL_CHANGE.test(name)) blocked = true
       if (CWD_TOOL.test(name)) cwdCode = true
       // An editor reads its input as keys (`git show x | vim`), and an
-      // option can make it read commands or load a script (`-es`, `-S x`).
+      // option can make it read commands or load a script (`-es`, `-S x`,
+      // `+cmd`). Options that only open files (`-f`, `-d`, `-O`) pass.
       if (
-        /^(n?vim?|view|[gm]vim)$/.test(name) &&
-        (/\|/.test(text) || later.some((word) => word.startsWith("-")))
+        /^([gmern]?vim?|[gnr]?view|[gn]?vimdiff)$/.test(name) &&
+        (/\|/.test(text) ||
+          later.some(
+            (word) =>
+              /^[-+]/.test(word) &&
+              !/^-(-nofork|-noplugin|[fdoOpRnbMmNZ]+[0-9]*)$/.test(word),
+          ))
       ) {
         blocked = true
       }
@@ -1675,20 +1685,23 @@ function runShape(
         if (value !== null) run(value)
         else if (!word.startsWith("-") && !placeholderIn(word)) run(word)
         // A value after a letter of a short option (`ssh -Fssh_config`),
-        // which can follow other letters. A value after `=` is read above.
-        if (/^-[A-Za-z]/.test(word) && !word.includes("=")) {
+        // which can follow other letters and digits (`ssh -4Fcfg`). A value
+        // after `=` is read above.
+        if (/^-[A-Za-z0-9]/.test(word) && !word.includes("=")) {
           for (
             let letter = 2;
-            letter < word.length && /[A-Za-z]/.test(word[letter - 1] ?? "");
+            letter < word.length && /[A-Za-z0-9]/.test(word[letter - 1] ?? "");
             letter += 1
           ) {
-            if (!placeholderIn(word)) run(word.slice(letter))
+            const slice = word.slice(letter)
+            if (!slice.startsWith("-") && !placeholderIn(word)) run(slice)
           }
         }
         for (const one of word.split(/[ \t\n"'=,;:()<>|&{}]+/)) {
           if (!one.startsWith("-") && !placeholderIn(one)) run(one)
-          // An address names no program (`https://x/ftp`).
-          if (word.includes("://")) continue
+          // The rest of an address names no program (`https://x/ftp`
+          // splits at the `:` into `https` and `//x/ftp`).
+          if (one.startsWith("//")) continue
           const base = (one.split("/").at(-1) ?? "").toLowerCase()
           if (CWD_TOOL.test(base) || INTERPRETER.test(base)) cwdCode = true
           if (SHELL.test(base)) cwdCode = true
@@ -1754,7 +1767,8 @@ function runShape(
       for (let at = 0; at < after.length; at += 1) {
         const word = after[at] ?? ""
         if (!word.startsWith("--tool")) continue
-        if (word.includes("/") || (after[at + 1] ?? "").includes("/")) {
+        const value = word.includes("=") ? word : (after[at + 1] ?? "")
+        if (value.includes("/")) {
           blocked = true
         }
       }
