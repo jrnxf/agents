@@ -33,6 +33,30 @@ export const SidebarHiddenContext = React.createContext<{
   show: () => void
 } | null>(null)
 
+/** What a screen header holds, as PageHeader takes it. */
+export type PaneHeaderProps = {
+  title: React.ReactNode
+  sub?: React.ReactNode
+  /** Controls right after the title, as wide as the rest of the header. */
+  toolbar?: React.ReactNode
+  children?: React.ReactNode
+}
+
+/**
+ * A frame that draws the header and the column of a screen in its place:
+ * the settings dialog shows a screen in its pane (settings dialog spec 5.3),
+ * so the screen keeps one body for the page and the pane. Null on a page.
+ */
+export type PaneFrame = {
+  Header: (props: PaneHeaderProps) => React.ReactNode
+  Column: (props: {
+    className?: string
+    children: React.ReactNode
+  }) => React.ReactNode
+}
+
+export const PaneFrameContext = React.createContext<PaneFrame | null>(null)
+
 /**
  * Back on the phone: the screen before, as a push stack does (thread
  * screens issue 09). A screen that the owner opened first (a link, a
@@ -147,18 +171,15 @@ export function Mono({
 export const rowFocus =
   "outline-none hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
 
-export function PageHeader({
-  title,
-  sub,
-  toolbar,
-  children,
-}: {
-  title: React.ReactNode
-  sub?: React.ReactNode
-  /** Controls right after the title, as wide as the rest of the header. */
-  toolbar?: React.ReactNode
-  children?: React.ReactNode
-}) {
+export function PageHeader({ title, sub, toolbar, children }: PaneHeaderProps) {
+  const frame = React.useContext(PaneFrameContext)
+  if (frame !== null) {
+    return (
+      <frame.Header title={title} sub={sub} toolbar={toolbar}>
+        {children}
+      </frame.Header>
+    )
+  }
   return (
     // 52px, as the top row of the sidebar, so the rules line up and the
     // traffic lights sit on the center line with the sidebar hidden.

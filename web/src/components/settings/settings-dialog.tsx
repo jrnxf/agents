@@ -4,18 +4,30 @@
 // the list beside the pane. A phone shows the list, then pushes a section
 // over it.
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
-import { useNavigate } from "@tanstack/react-router"
 import { ChevronRightIcon } from "lucide-react"
 import * as React from "react"
 
 import { loadAcpAgents } from "@/api/acp-agents"
+import { startPlanLimits } from "@/api/limits"
 import { queryClient } from "@/api/queries"
 import {
   SETTINGS_DIALOG_ID,
   settingsSections,
   type SettingsSectionId,
 } from "@/components/nav"
-import { parentOf, type SettingsPlace } from "@/components/settings/location"
+import {
+  PageHeader,
+  PaneFrameContext,
+  ScreenError,
+  type PaneFrame,
+  type PaneHeaderProps,
+} from "@/components/page"
+import { MachineDetail, RepositoryDetail } from "@/components/settings/details"
+import {
+  parentOf,
+  valueOf,
+  type SettingsPlace,
+} from "@/components/settings/location"
 import {
   useSettings,
   useSettingsPlace,
@@ -30,7 +42,14 @@ import {
   DialogPanelPhoneBar,
   DialogPanelPhoneGroup,
 } from "@/components/ui/dialog-panel"
+import { WorkspaceColumn } from "@/components/workspace/parts"
 import { useIsPhone } from "@/hooks/use-media-query"
+import {
+  MachinesScreen,
+  MachinesSkeleton,
+  OpenMachineContext,
+} from "@/routes/machines"
+import { RepositoriesScreen, RepositoriesSkeleton } from "@/routes/repositories"
 import {
   ApprovalsSection,
   DevicesSection,
@@ -40,24 +59,37 @@ import {
   sectionShows,
   ShortcutSection,
 } from "@/routes/settings"
+import { UsageRoute, UsageSkeleton } from "@/routes/usage"
 
 const CLOSE = "Close settings"
 
-type SectionPane = {
-  /** The body of the pane: the groups of the section. */
-  Body: () => React.ReactNode
-  /** The actions at the right of the pane header. */
-  Actions?: () => React.ReactNode
+/**
+ * A pane of the dialog. Each draws its header and its column through the
+ * frame of the pane (`PaneFrameContext`), as a screen does on a page, so a
+ * screen moves into the dialog as it is.
+ */
+type Pane = {
+  Screen: (props: { detail: string | null }) => React.ReactNode
+  /** The pane while its screen waits for its data, at its size. */
+  Skeleton?: () => React.ReactNode
 }
 
-/**
- * The sections that still open their Workspace screen, until settings
- * dialog issue 02 moves them into the pane.
- */
-const screenOf: Partial<Record<SettingsSectionId, string>> = {
-  machines: "/machines",
-  repositories: "/repositories",
-  usage: "/usage",
+/** A section of setting groups, under its title. */
+function GroupsScreen({
+  id,
+  Body,
+}: {
+  id: SettingsSectionId
+  Body: () => React.ReactNode
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader title={labelOf(id)} />
+      <WorkspaceColumn className="flex flex-col gap-5">
+        <Body />
+      </WorkspaceColumn>
+    </div>
+  )
 }
 
 /** The place for automations issue 19: the row, the id and an empty pane. */
@@ -72,18 +104,47 @@ function AutomationsSection() {
   )
 }
 
-const panes: Partial<Record<SettingsSectionId, SectionPane>> = {
-  general: { Body: GeneralSection },
-  notifications: { Body: NotificationsSection },
-  approvals: { Body: ApprovalsSection },
-  shortcut: { Body: ShortcutSection },
-  providers: { Body: ProvidersSection },
-  automations: { Body: AutomationsSection },
-  devices: { Body: DevicesSection },
+function groups(id: SettingsSectionId, Body: () => React.ReactNode): Pane {
+  return { Screen: () => <GroupsScreen id={id} Body={Body} /> }
 }
 
-function paneOf(section: SettingsSectionId): SectionPane {
-  return panes[section] ?? { Body: GeneralSection }
+/** Machines: the cards, and a card opens its detail. */
+function MachinesPane({ detail }: { detail: string | null }) {
+  const settings = useSettings()
+  if (detail !== null) return <MachineDetail id={detail} />
+  return (
+    <OpenMachineContext.Provider
+      value={(id) =>
+        settings.go({ kind: "section", section: "machines", detail: id })
+      }
+    >
+      <MachinesScreen />
+    </OpenMachineContext.Provider>
+  )
+}
+
+function RepositoriesPane({ detail }: { detail: string | null }) {
+  if (detail !== null) return <RepositoryDetail repository={detail} />
+  return <RepositoriesScreen />
+}
+
+/** Usage: the limits of this Mac start with the pane, as with the page. */
+function UsagePane() {
+  React.useEffect(() => startPlanLimits(queryClient), [])
+  return <UsageRoute />
+}
+
+const panes: Record<SettingsSectionId, Pane> = {
+  general: groups("general", GeneralSection),
+  notifications: groups("notifications", NotificationsSection),
+  approvals: groups("approvals", ApprovalsSection),
+  shortcut: groups("shortcut", ShortcutSection),
+  machines: { Screen: MachinesPane, Skeleton: MachinesSkeleton },
+  repositories: { Screen: RepositoriesPane, Skeleton: RepositoriesSkeleton },
+  providers: groups("providers", ProvidersSection),
+  automations: groups("automations", AutomationsSection),
+  usage: { Screen: UsagePane, Skeleton: UsageSkeleton },
+  devices: groups("devices", DevicesSection),
 }
 
 /** The sections that have content in this build, in their order. */
@@ -96,7 +157,7 @@ function shownSections() {
   })
 }
 
-const groups = ["App", "Where work runs", "Account"] as const
+const sectionGroups = ["App", "Where work runs", "Account"] as const
 
 /** The section a wide window shows for a place: General for the list. */
 function wideSection(place: SettingsPlace): SettingsSectionId {
@@ -107,21 +168,11 @@ function labelOf(id: SettingsSectionId): string {
   return settingsSections.find((section) => section.id === id)?.label ?? id
 }
 
-/**
- * Picks a section from the list: a section in the pane moves there, and a
- * section that still has its screen opens it, which closes the dialog.
- */
+/** Picks a section from the list. */
 function usePickSection() {
   const settings = useSettings()
-  const navigate = useNavigate()
-  return (id: SettingsSectionId) => {
-    const to = screenOf[id]
-    if (to !== undefined) {
-      void navigate({ to })
-      return
-    }
+  return (id: SettingsSectionId) =>
     settings.go({ kind: "section", section: id, detail: null })
-  }
 }
 
 function WideList({ active }: { active: SettingsSectionId }) {
@@ -133,7 +184,7 @@ function WideList({ active }: { active: SettingsSectionId }) {
       aria-label="Settings sections"
       data-slot="settings-sections"
     >
-      {groups.map((group) => {
+      {sectionGroups.map((group) => {
         const rows = shown.filter((section) => section.group === group)
         if (rows.length === 0) return null
         return (
@@ -169,7 +220,7 @@ function PhoneList() {
       data-slot="settings-sections"
       className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-3 pb-10"
     >
-      {groups.map((group) => {
+      {sectionGroups.map((group) => {
         const rows = shown.filter((section) => section.group === group)
         if (rows.length === 0) return null
         return (
@@ -197,70 +248,170 @@ function PhoneList() {
   )
 }
 
-function WidePane({ section }: { section: SettingsSectionId }) {
-  const settings = useSettings()
-  const { Body, Actions } = paneOf(section)
+/** The back control of a place: its parent, by name, or none. */
+function backOf(
+  place: SettingsPlace,
+  phone: boolean,
+  back: (parent: SettingsPlace) => void,
+): { label: string; onBack: () => void } | undefined {
+  const parent = parentOf(place)
+  if (parent === null) return undefined
+  if (parent.kind === "list") {
+    return phone ? { label: "Settings", onBack: () => back(parent) } : undefined
+  }
+  return { label: labelOf(parent.section), onBack: () => back(parent) }
+}
+
+/**
+ * The frame of a pane: the header of the dialog, with the crumb of a
+ * detail, and its column. A phone shows the bar, and the actions of the
+ * screen in a row under it.
+ */
+function useFrame(
+  section: SettingsSectionId,
+  detail: string | null,
+  phone: boolean,
+): PaneFrame {
+  const { back, close } = useSettings()
+  // One frame for each place, so the screen under it keeps its state.
+  return React.useMemo<PaneFrame>(() => {
+    const backTo = backOf({ kind: "section", section, detail }, phone, back)
+    function Header({ title, sub, toolbar, children }: PaneHeaderProps) {
+      const actions =
+        toolbar === undefined && children === undefined ? undefined : (
+          <>
+            {toolbar}
+            {children}
+          </>
+        )
+      if (phone) {
+        return (
+          <>
+            <DialogPanelPhoneBar
+              title={title}
+              closeLabel={CLOSE}
+              onClose={close}
+              {...(backTo === undefined ? {} : { back: backTo })}
+            />
+            {actions !== undefined && (
+              <div
+                data-slot="settings-pane-actions"
+                className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2"
+              >
+                {actions}
+              </div>
+            )}
+          </>
+        )
+      }
+      return (
+        <DialogPanelHeader
+          title={title}
+          sub={sub}
+          closeLabel={CLOSE}
+          onClose={close}
+          {...(backTo === undefined ? {} : { back: backTo })}
+        >
+          {actions}
+        </DialogPanelHeader>
+      )
+    }
+    function Column({
+      className,
+      children,
+    }: {
+      className?: string
+      children: React.ReactNode
+    }) {
+      return <DialogPanelBody className={className}>{children}</DialogPanelBody>
+    }
+    return { Header, Column }
+  }, [section, detail, phone, back, close])
+}
+
+/**
+ * A pane whose screen failed shows the error under its header, as the
+ * error screen of a route does, and the rest of the app goes on. The pane
+ * has a key for each place, so a move to another place starts again.
+ */
+class PaneErrorBoundary extends React.Component<
+  { title: string; children: React.ReactNode },
+  { error: unknown }
+> {
+  override state: { error: unknown } = { error: null }
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error }
+  }
+
+  override render() {
+    if (this.state.error === null) return this.props.children
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageHeader title={this.props.title} />
+        <ScreenError
+          error={this.state.error}
+          what={`the ${this.props.title.toLowerCase()}`}
+          missing={`No ${this.props.title.toLowerCase()} found.`}
+        />
+      </div>
+    )
+  }
+}
+
+/** One section or detail, in the frame of the pane. */
+function Pane({
+  place,
+  phone,
+}: {
+  place: Extract<SettingsPlace, { kind: "section" }>
+  phone: boolean
+}) {
+  const frame = useFrame(place.section, place.detail, phone)
+  const { Screen, Skeleton } = panes[place.section]
   return (
     <div
-      data-settings-pane={section}
+      data-settings-pane={place.section}
+      data-settings-detail={place.detail ?? undefined}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <DialogPanelHeader
-        title={labelOf(section)}
-        closeLabel={CLOSE}
-        onClose={settings.close}
-      >
-        {Actions !== undefined && <Actions />}
-      </DialogPanelHeader>
-      <DialogPanelBody>
-        <Body />
-      </DialogPanelBody>
+      <PaneFrameContext.Provider value={frame}>
+        <PaneErrorBoundary title={labelOf(place.section)}>
+          <React.Suspense
+            fallback={Skeleton === undefined ? null : <Skeleton />}
+          >
+            <Screen detail={place.detail} />
+          </React.Suspense>
+        </PaneErrorBoundary>
+      </PaneFrameContext.Provider>
     </div>
   )
+}
+
+/** The place a wide window shows: General for the list. */
+function widePlace(
+  place: SettingsPlace,
+): Extract<SettingsPlace, { kind: "section" }> {
+  return place.kind === "list"
+    ? { kind: "section", section: wideSection(place), detail: null }
+    : place
 }
 
 /** The phone: the list, or a section pushed over it. */
 function PhoneSettings({ place }: { place: SettingsPlace }) {
   const settings = useSettings()
-  const parent = parentOf(place)
+  if (place.kind === "section") {
+    return <Pane key={valueOf(place)} place={place} phone />
+  }
   return (
     <>
       <DialogPanelPhoneBar
-        title={place.kind === "list" ? "Settings" : labelOf(place.section)}
+        title="Settings"
         closeLabel={CLOSE}
         onClose={settings.close}
-        {...(parent === null
-          ? {}
-          : {
-              back: {
-                label: "Settings",
-                onBack: () => settings.back(parent),
-              },
-            })}
       />
-      {place.kind === "list" ? (
-        <PhoneList />
-      ) : (
-        <PhonePane section={place.section} />
-      )}
+      <PhoneList />
     </>
-  )
-}
-
-function PhonePane({ section }: { section: SettingsSectionId }) {
-  const { Body, Actions } = paneOf(section)
-  return (
-    <div
-      data-settings-pane={section}
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-3 pb-10"
-    >
-      {Actions !== undefined && (
-        <div className="flex flex-wrap gap-2">
-          <Actions />
-        </div>
-      )}
-      <Body />
-    </div>
   )
 }
 
@@ -302,7 +453,11 @@ export function SettingsDialog() {
           ) : (
             <>
               <WideList active={wideSection(shown)} />
-              <WidePane section={wideSection(shown)} />
+              <Pane
+                key={valueOf(widePlace(shown))}
+                place={widePlace(shown)}
+                phone={false}
+              />
             </>
           ))}
       </DialogPanelContent>

@@ -20,10 +20,7 @@ import { readsMacRunner } from "@/api/runner-settings"
 import { DevicesGroup } from "@/components/access/devices-group"
 import { AcpAgentsSetting } from "@/components/acp-agents-setting"
 import { AppIconSetting } from "@/components/app-icon-setting"
-import { HubSettings } from "@/components/hub-settings"
-import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
-import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
 import {
   ChoiceControl,
   ChoiceSkeleton,
@@ -343,15 +340,6 @@ export function GeneralSection() {
         <RunsOnSetting />
         {readsHost && <ThreadDefaultsSetting />}
       </SettingsGroup>
-      {/* These three move to Machines and Repositories with their
-          sections (settings dialog issue 02). */}
-      <MacSettings />
-      <HubSettings />
-      {readsHost && (
-        <SettingsGroup label="Repositories" data-slot="repositories">
-          <RepositoryMarksSetting />
-        </SettingsGroup>
-      )}
     </>
   )
 }

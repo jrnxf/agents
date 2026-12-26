@@ -100,6 +100,10 @@ import type { ApiLiveRun, MachineResponse } from "@platform/http/api-types"
 
 import type { RemoteMachine } from "../../../desktop/contract"
 
+/** The ids of the details of This Mac and the host in the dialog. */
+export const MAC_DETAIL = "this-mac"
+export const HOST_DETAIL = "host"
+
 /** The parts of a machine card. The skeleton uses them too. */
 export const machineBox = {
   card: "overflow-hidden rounded-xl border bg-card",
@@ -141,12 +145,22 @@ function StatePill({ on, label }: { on: boolean; label: string }) {
   )
 }
 
+/**
+ * Opens the detail of a machine in the settings dialog (settings dialog
+ * spec 4). The Machines section gives it. A detail gives none, so its own
+ * card has no way into itself.
+ */
+export const OpenMachineContext = React.createContext<
+  ((detail: string) => void) | null
+>(null)
+
 function CardHead({
   icon: Icon,
   name,
   sub,
   state,
   menu,
+  detail,
 }: {
   icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>
   name: string
@@ -155,18 +169,45 @@ function CardHead({
   state: React.ReactNode
   /** The menu of the card, after the pill. */
   menu?: React.ReactNode
+  /** The detail of the machine, by its id in the dialog. */
+  detail?: string
 }) {
+  const open = React.useContext(OpenMachineContext)
   return (
     <div className={machineBox.head}>
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <div className="flex min-w-0 flex-col">
-        <h4 className="truncate text-ui leading-5 font-medium">{name}</h4>
+        <h4 className="truncate text-ui leading-5 font-medium">
+          {open !== null && detail !== undefined ? (
+            <button
+              type="button"
+              data-slot="machine-open"
+              onClick={() => open(detail)}
+              className="max-w-full truncate rounded-sm outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              {name}
+            </button>
+          ) : (
+            name
+          )}
+        </h4>
         <span className="truncate text-xs leading-4 text-muted-foreground">
           {sub}
         </span>
       </div>
       {state}
       {menu}
+      {open !== null && detail !== undefined && (
+        <button
+          type="button"
+          aria-label={`Open ${name}`}
+          data-slot="machine-detail"
+          onClick={() => open(detail)}
+          className={cardMenuTrigger}
+        >
+          <ChevronRightIcon />
+        </button>
+      )}
     </div>
   )
 }
@@ -299,7 +340,7 @@ function macThreads(threads: readonly ListThread[]): ListThread[] {
   )
 }
 
-function ThisMacCard() {
+export function ThisMacCard() {
   const runner = useRunnerView()
   const { data: info } = useQuery(protocolInfoQuery)
   const snapshot = useThreadListSnapshot()
@@ -310,6 +351,7 @@ function ThisMacCard() {
       <CardHead
         icon={LaptopIcon}
         name="This Mac"
+        detail={MAC_DETAIL}
         sub={
           info?.name === undefined
             ? "Runner · git worktrees"
@@ -484,7 +526,7 @@ function showError(title: string) {
  * the numbers and the threads wait for the tunnel (spec 5.24). No store path
  * shows: the threads of the host stay on the host.
  */
-function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
+export function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
   const [confirm, setConfirm] = React.useState<"mac" | "runner" | null>(null)
   const reconnect = useReconnectMachine()
   const reinstall = useReinstallMachine()
@@ -507,6 +549,7 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
       <CardHead
         icon={machine.os === "Darwin" ? LaptopIcon : ServerIcon}
         name={name}
+        detail={machine.host}
         sub={remoteSub(machine)}
         state={<RemotePill label={state.label} tone={state.tone} busy={busy} />}
         menu={
@@ -774,23 +817,28 @@ function HostState({ updatedAt }: { updatedAt: number }) {
   return <StatePill on label="Online" />
 }
 
-function HostCard() {
+/**
+ * The Host card. Its detail shows the last 24h open (settings dialog spec
+ * 4).
+ */
+export function HostCard({ open = false }: { open?: boolean }) {
   // The card lists the live runs, so it waits for them: a waiting run in
   // place of "No live runs." pushed the rows under it down after the paint.
   const ready = useLiveReady()
   if (!ready) return <HostCardSkeleton />
-  return <HostCardLoaded />
+  return <HostCardLoaded open={open} />
 }
 
-function HostCardLoaded() {
+function HostCardLoaded({ open }: { open: boolean }) {
   const { data, dataUpdatedAt } = useSuspenseMachine()
   const live = useLive()
-  const [details, setDetails] = React.useState(false)
+  const [details, setDetails] = React.useState(open)
   return (
     <section data-machine="host" className={machineBox.card}>
       <CardHead
         icon={ServerIcon}
         name="Host"
+        detail={HOST_DETAIL}
         sub={
           data.version === null
             ? "Hub and runner · Podman sandboxes"

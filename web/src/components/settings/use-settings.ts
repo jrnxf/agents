@@ -55,6 +55,11 @@ export function useSettings(): SettingsControl {
     const depthNow = (): number => {
       return router.history.location.state.settingsDepth ?? 0
     }
+    // Whether the entry under this one shows the dialog too. A dialog that
+    // a link opened has depth 0, and its first detail still has a place of
+    // the dialog under it.
+    const belowNow = (): boolean =>
+      router.history.location.state.settingsBelow === true
     const move = (to: SettingsPlace | null, replace: boolean) => {
       if (to?.kind === "section") lastSection = to.section
       const location = router.buildLocation({
@@ -67,10 +72,11 @@ export function useSettings(): SettingsControl {
         // oxlint-disable-next-line typescript/no-explicit-any -- the search of the page under the dialog belongs to its own route, so no route type fits
       } as any)
       const depth = to === null ? 0 : replace ? depthNow() : depthNow() + 1
+      const below = to !== null && (replace ? belowNow() : placeNow() !== null)
       void router.navigate({
         href: location.href,
         replace,
-        state: { settingsDepth: depth },
+        state: { settingsDepth: depth, settingsBelow: below },
       })
     }
     return {
@@ -86,13 +92,22 @@ export function useSettings(): SettingsControl {
       back: (parent) => {
         // An entry that the dialog pushed over another of its own goes
         // back to it. The first entry of the dialog moves in place.
-        if (depthNow() > 1) router.history.back()
+        if (belowNow()) router.history.back()
         else move(parent, true)
       },
       close: () => {
         const depth = depthNow()
-        if (depth > 0) router.history.go(-depth)
-        else move(null, true)
+        if (depth === 0) {
+          move(null, true)
+          return
+        }
+        // Back past each entry the dialog pushed. A dialog that a link
+        // opened is still on the entry there, so it closes in place.
+        const stop = router.history.subscribe(() => {
+          stop()
+          if (placeNow() !== null) move(null, true)
+        })
+        router.history.go(-depth)
       },
     }
   }, [router])

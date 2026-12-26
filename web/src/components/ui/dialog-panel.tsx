@@ -75,6 +75,7 @@ function DialogPanelNavLabel({ children }: { children: React.ReactNode }) {
  */
 function DialogPanelHeader({
   title,
+  sub,
   back,
   lead,
   closeLabel,
@@ -82,6 +83,8 @@ function DialogPanelHeader({
   children,
 }: {
   title: React.ReactNode
+  /** A short line after the title, in the muted color. */
+  sub?: React.ReactNode
   back?: { label: string; onBack: () => void }
   lead?: React.ReactNode
   closeLabel: string
@@ -113,6 +116,11 @@ function DialogPanelHeader({
       <h2 className="min-w-0 truncate text-[0.9375rem] font-medium tracking-[-0.005em]">
         {title}
       </h2>
+      {sub !== undefined && sub !== null && (
+        <span className="shrink-[1000] truncate text-[0.8125rem] text-muted-foreground num">
+          {sub}
+        </span>
+      )}
       {children !== undefined && (
         <div className="ml-auto flex items-center gap-2">{children}</div>
       )}
@@ -133,7 +141,10 @@ function DialogPanelHeader({
   )
 }
 
-/** The body of the pane: a column at most 760px wide. */
+/**
+ * The body of the pane: a column at most 760px wide, that scrolls. On a
+ * phone it spans the screen, with 16px a side.
+ */
 function DialogPanelBody({
   className,
   children,
@@ -143,7 +154,7 @@ function DialogPanelBody({
     <div className="min-h-0 flex-1 overflow-y-auto" {...props}>
       <div
         className={cn(
-          "mx-auto flex w-full max-w-190 flex-col gap-5 px-6 pt-5 pb-10",
+          "mx-auto w-full max-w-190 px-4 pt-3 pb-10 md:px-6 md:pt-5",
           className,
         )}
       >

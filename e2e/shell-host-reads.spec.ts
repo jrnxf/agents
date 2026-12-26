@@ -21,6 +21,7 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
       version: "0.0.0",
       getUpdate: { state: "none" },
       getRunnerUpdate: { state: "none" },
+      remoteMachines: [],
     }
     const shell = new Proxy(
       {},
@@ -59,9 +60,9 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
 
   const paths = [
     "/agents",
-    "/machines",
-    "/usage",
-    "/repositories",
+    "/?settings=machines",
+    "/?settings=usage",
+    "/?settings=repositories",
     "/?settings=general",
     "/runs",
     "/tickets",

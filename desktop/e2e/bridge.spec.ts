@@ -46,9 +46,9 @@ test.afterAll(async () => {
 })
 
 test.beforeEach(async () => {
-  await page.goto("app://app/?settings=general")
+  await page.goto("app://app/?settings=machines/this-mac")
   await page.waitForLoadState("load")
-  // The Settings page reads the settings path of the runner once the runner
+  // The This Mac detail reads the settings path of the runner once the runner
   // answers. Its switch shows when that read ends, so it is not one of the
   // check's own.
   await page.locator('[data-slot="auto-fix"] [role="switch"]').waitFor()
@@ -222,7 +222,7 @@ test("an HTML answer of the runner opens as a page of the app", async () => {
   // that the shell ends before it starts.
   await page.evaluate(() => document.getElementById("runner-link")?.click())
   await logged("[links] refused a navigation of the window to a runner path")
-  expect(page.url()).toBe("app://app/?settings=general")
+  expect(page.url()).toBe("app://app/?settings=machines/this-mac")
 
   await page.evaluate((href) => {
     location.href = href
@@ -235,7 +235,7 @@ test("an HTML answer of the runner opens as a page of the app", async () => {
         ).length,
     )
     .toBe(2)
-  expect(page.url()).toBe("app://app/?settings=general")
+  expect(page.url()).toBe("app://app/?settings=machines/this-mac")
 
   // A frame that loads a runner path by URL. The CSP of the page
   // (`frame-src 'none'`) refuses it in the renderer, before the navigation

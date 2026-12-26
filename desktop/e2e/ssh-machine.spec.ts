@@ -88,7 +88,7 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   let { page } = hidden
   // The owner cancels the dialog once, then trusts the key.
   await stubTrustDialog(hidden.app, [0, 1])
-  await page.goto("app://app/machines")
+  await page.goto("app://app/?settings=machines")
   await page.locator('[data-slot="add-ssh-machine"]').click()
   const sheet = page.locator('[data-slot="ssh-machine-sheet"]')
   await sheet.getByRole("textbox", { name: "Host" }).fill("dev@build-box")
@@ -147,7 +147,7 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   await hidden.close()
   hidden = await start()
   ;({ page } = hidden)
-  await page.goto("app://app/machines")
+  await page.goto("app://app/?settings=machines")
   await expect(
     page
       .locator('[data-machine="remote"][data-host="dev@build-box"]')
