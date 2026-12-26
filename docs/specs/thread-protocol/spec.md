@@ -165,7 +165,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `uncounted` | `true` for a new text file that the runner did not count: over 8MB, or past the budget of 32MB that one read counts. A later read may count it |
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
 | `unreadable` | `true` for a name that is not valid UTF-8, starts with `"` or holds a control byte (below 0x20, or 0x7f). `path` is then the name as git quotes it with `core.quotePath=true` (`"n\376"`) |
-| `unsearchable` | `true`, with `uncounted`, for a file in a folder that the runner cannot search (mode 000 or 644) that the index holds: the runner cannot compare the file or open it. A file that the index lacks (a staged removal) is a known deletion, with no `unsearchable`. In `uncommitted`, it is no known change, so the `branch` row of the same path gets no `uncommitted` mark |
+| `unsearchable` | `true`, with `uncounted`, for a file in a folder that the runner cannot search (mode 000 or 644) that the index holds: the runner cannot compare the file or open it. A file that the index lacks (a staged removal) is a known change: its row has `uncounted`, no `unsearchable` and no `deleted` mark, as in an open folder. In `uncommitted`, it is no known change, so the `branch` row of the same path gets no `uncommitted` mark |
 
 A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: git compares the work tree file with the old blob of each view. Appending one line counts as one addition and no removals. Identical contents count as zero additions and zero removals.
 

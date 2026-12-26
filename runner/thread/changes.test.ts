@@ -267,8 +267,9 @@ describe("readChanges", () => {
   // Bug: a file in a closed folder that `git rm --cached` staged for
   // removal lost the not committed dot. The index has no entry, so the next
   // commit removes the file from the branch, and the owner did not see it.
+  // Its uncommitted row showed `deleted`, while an open folder shows none.
   test.skipIf(process.getuid?.() === 0)(
-    "a staged removal in a closed folder keeps the not committed mark",
+    "a staged removal in a closed folder keeps the not committed mark and gets no deleted mark",
     async () => {
       const folder = repository()
       git(folder, "switch", "-q", "-c", "feature")
@@ -282,7 +283,7 @@ describe("readChanges", () => {
         const changes = await readChanges(folder)
 
         expect(changes?.uncommitted.files).toEqual([
-          { path: "sub/x.sh", added: 0, removed: 1, deleted: true },
+          { path: "sub/x.sh", added: 0, removed: 0, uncounted: true },
         ])
         expect(changes?.branch?.files).toEqual([
           {

@@ -1074,14 +1074,17 @@ const DIFF_ARGS = [
  * its time keeps its row, while under the cap it drops.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
- * 644) stays, with no counts, no `deleted` mark and the `unsearchable`
- * mark: git lists it as deleted, but cannot tell. A commit can change the
- * file, so the row never drops.
+ * 644) stays, with no counts and no `deleted` mark: git lists it as
+ * deleted, but cannot tell. A commit can change the file, so the row never
+ * drops. When the index holds the file, the row also gets the
+ * `unsearchable` mark. When the index lacks it (a staged removal), the
+ * row is a known change, as in an open folder.
  *
  * With `head`, a second diff of the commits `rev` and `head`, which reads
  * no work tree, adds each committed path that the work tree diff lacks,
- * with no counts, and with the `unsearchable` mark in a closed folder. Git lists no row for a file that is new in a commit in a
- * folder that it cannot search, yet a push sends the file.
+ * with no counts. Git lists no row for a file that is new in a commit in a
+ * folder that it cannot search, yet a push sends the file. Such a row gets
+ * the `unsearchable` mark when the index holds the file.
  */
 async function readDiff(
   top: string,
@@ -1201,7 +1204,7 @@ async function readDiff(
         added: 0,
         removed: 0,
         uncounted: true,
-        ...(closed.has(path) ? { unsearchable: true as const } : {}),
+        ...(closed.get(path) === true ? { unsearchable: true as const } : {}),
       })
     }
   }
@@ -1274,11 +1277,12 @@ function searchCheck(top: string) {
 }
 
 /**
- * The paths of `paths` (one char for each byte) whose state git cannot
- * know: each is in a folder of the work tree `top` that the runner cannot
- * search, and the index holds it. A path that the index lacks is a known
- * change: the next commit removes it (`git rm --cached`). One `git
- * ls-files` for all of them, which reads only the index.
+ * The paths of `paths` (one char for each byte) in a folder of the work
+ * tree `top` that the runner cannot search, each with whether the index
+ * holds it. Git cannot know the state of a path that the index holds. A
+ * path that the index lacks is a known change: the next commit removes it
+ * (`git rm --cached`). One `git ls-files` for all of them, which reads only
+ * the index.
  */
 async function unsearchable(
   top: string,
@@ -1286,12 +1290,12 @@ async function unsearchable(
   closedFolder: (folder: string) => Promise<boolean>,
   signal: AbortSignal,
   config: Record<string, string>,
-): Promise<Set<string>> {
+): Promise<Map<string, boolean>> {
   const closed = await Promise.all(
     paths.map((path) => closedFolder(dirname(path))),
   )
   const hidden = paths.filter((_, i) => closed[i] === true)
-  if (hidden.length === 0) return new Set()
+  if (hidden.length === 0) return new Map()
   // A pathspec of each closed folder, or all of the index when Bun cannot
   // pass a folder name (it is not UTF-8).
   const folders = [...new Set(hidden.map((path) => utf8Of(dirname(path))))]
@@ -1305,31 +1309,34 @@ async function unsearchable(
     "ls-files",
   )
   const indexed = new Set(listed.split("\0"))
-  return new Set(hidden.filter((path) => indexed.has(path)))
+  return new Map(hidden.map((path) => [path, indexed.has(path)]))
 }
 
 /**
- * Marks each deleted row whose state git cannot know (`unsearchable`) as
- * `uncounted` and `unsearchable`, with no `deleted` mark: git cannot tell
- * whether the file is there, or what it holds. The row stays, as a commit
- * can change the file (a hidden row would hide that change from the owner
- * before a push). A folder that is gone, and a file that the index lacks,
- * stay a deletion.
+ * Marks each deleted row in a folder that the runner cannot search as
+ * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
+ * there, or what it holds. The row stays, as a commit can change the file
+ * (a hidden row would hide that change from the owner before a push). A
+ * row whose file the index holds also gets `unsearchable`. A row whose
+ * file the index lacks (a staged removal) gets the same marks as in an
+ * open folder, where the runner reads the file. A folder that is gone
+ * stays a deletion.
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
-  unknown: (paths: readonly string[]) => Promise<Set<string>>,
+  unknown: (paths: readonly string[]) => Promise<Map<string, boolean>>,
 ) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
   const hidden = await unknown(deleted.map((file) => file.path))
   for (const file of deleted) {
-    if (!hidden.has(file.path)) continue
+    const indexed = hidden.get(file.path)
+    if (indexed === undefined) continue
     files.set(file.path, {
       path: file.path,
       added: 0,
       removed: 0,
       uncounted: true,
-      unsearchable: true,
+      ...(indexed ? { unsearchable: true as const } : {}),
     })
   }
 }
