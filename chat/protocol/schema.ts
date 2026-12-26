@@ -946,6 +946,7 @@ export const automationFromSchema = z.looseObject({
   automation: z.uuid(),
   name: z.string(),
   run: z.uuid(),
+  quiet: z.boolean().optional(),
 })
 
 const KNOWN_FROM_KINDS: ReadonlySet<string> = new Set([

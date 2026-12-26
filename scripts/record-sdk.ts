@@ -831,6 +831,7 @@ async function recordThreadList(): Promise<void> {
             modes: claudeModes,
             parent: null,
             asked: null,
+            automation: null,
           }
         : null,
   })
