@@ -97,4 +97,30 @@ describe("repositoryRows", () => {
       ["acme/api", "acme/api", 0],
     ])
   })
+
+  // Bug: a folder that "Add a repository" trusted shows no row, or a folder
+  // of a thread shows a second row from the runner's list.
+  test("the runner's folders that no thread names follow the groups", () => {
+    const web = group({ repository: "acme/web", folder: "/home/user/web" }, 1)
+    web.threads = [
+      {
+        summary: { place: { folder: "/home/user/web-2" } },
+      } as unknown as ThreadGroup["threads"][number],
+    ]
+    const rows = repositoryRows(
+      [web],
+      ["acme/api"],
+      [
+        { folder: "/home/user/web-2", repository: null },
+        { folder: "/home/user/web", repository: "acme/web" },
+        { folder: "/home/user/new-repo", repository: null },
+        { folder: "/home/user/api", repository: "acme/api" },
+      ],
+    )
+    expect(rows.map((row) => [row.label, row.repository, row.open])).toEqual([
+      ["acme/web", "acme/web", 1],
+      ["acme/api", "acme/api", 0],
+      ["new-repo", null, 0],
+    ])
+  })
 })

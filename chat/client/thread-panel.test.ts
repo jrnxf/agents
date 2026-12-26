@@ -4,13 +4,16 @@
 import { describe, expect, test } from "bun:test"
 
 import {
+  gitMailbox,
   changesPanel,
   childStopTurn,
   contextUse,
   fixBox,
+  keptStops,
   pullRequestPanel,
   runningTurnStart,
   stepsText,
+  taskRows,
   threadSpent,
 } from "./thread-panel"
 
@@ -265,4 +268,70 @@ test("a count of no step shows no text", () => {
   expect(stepsText(0)).toBeNull()
   expect(stepsText(1)).toBe("1 step")
   expect(stepsText(9)).toBe("9 steps")
+})
+
+describe("the owner's git commands in the mailbox", () => {
+  const head = "a".repeat(40)
+  const commit = {
+    id: "0d6f1c2e-8b4a-4e57-9c31-5a2b7e9f4d10",
+    thread: "7d2e4a61-9b3c-4f58-8a17-2c6e0f9b4d35",
+    type: "git.commit",
+    paths: ["src/zone.ts"],
+    message: "Show the zone",
+    head,
+  }
+
+  test("a commit that the Mac refused after it waited says why", () => {
+    const state = {
+      mailbox: [
+        {
+          command: commit,
+          runner: "r1",
+          at: 1,
+          state: "refused",
+          reason: {
+            code: "head_moved",
+            message: "The branch moved since you looked.",
+          },
+        },
+      ],
+    }
+    expect(gitMailbox(state)).toEqual({
+      held: null,
+      refused: {
+        command: "0d6f1c2e-8b4a-4e57-9c31-5a2b7e9f4d10",
+        line: "The Mac refused the commit. The branch moved since you looked.",
+      },
+    })
+  })
+})
+
+// The background tasks of the agent (thread screens issue 13).
+describe("the task list", () => {
+  test("a stopped task shows as stopping until the summary drops it, and then leaves", () => {
+    const dev = {
+      id: "t1",
+      kind: "shell",
+      description: "bun run dev",
+      startedAt: 0,
+    }
+    const review = {
+      id: "t2",
+      kind: "agent",
+      description: "Review the column",
+      startedAt: 0,
+    }
+    const clicked = new Set(["t1"])
+    // The receipt came, but the summary still lists the task.
+    const waiting = keptStops(clicked, [dev, review])
+    expect(
+      taskRows([dev, review], waiting, 60_000).map((row) => row.stopping),
+    ).toEqual([true, false])
+    // The summary dropped it: no row, and no stop waits for it.
+    const done = keptStops(waiting, [review])
+    expect(done.size).toBe(0)
+    expect(taskRows([review], done, 60_000).map((row) => row.id)).toEqual([
+      "t2",
+    ])
+  })
 })

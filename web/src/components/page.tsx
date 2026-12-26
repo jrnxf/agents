@@ -165,11 +165,14 @@ export function PageHeader({
     <header className="flex min-h-13 shrink-0 items-center gap-3 border-b px-6">
       <SidebarButton />
       <div className="flex min-w-0 items-baseline gap-3">
-        <h3 className="shrink-0 text-[0.9375rem] font-medium tracking-[-0.005em]">
+        {/* The title cuts with an ellipsis when the header is too narrow,
+            so a control of the header never covers it. The sub line has a
+            far larger shrink factor, so it gives up its room first. */}
+        <h3 className="min-w-0 truncate text-[0.9375rem] font-medium tracking-[-0.005em]">
           {title}
         </h3>
         {sub && (
-          <span className="truncate text-[0.8125rem] text-muted-foreground num">
+          <span className="shrink-[1000] truncate text-[0.8125rem] text-muted-foreground num">
             {sub}
           </span>
         )}

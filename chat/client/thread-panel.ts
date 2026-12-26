@@ -3,8 +3,10 @@
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
 import { commitShaSchema } from "../protocol"
+import { mailboxOf } from "./delivery"
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
 import { runningTurnOf } from "./thread-turns"
+import { shortAge } from "./threads/band"
 import { byStart } from "./threads/tree"
 
 import type {
@@ -13,6 +15,7 @@ import type {
   PlaceFile,
   StepStartEvent,
   StepUsageEvent,
+  ThreadTask,
 } from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
 
@@ -457,6 +460,213 @@ export function splitPath(path: string): { name: string; folder: string } {
     : { name: path.slice(cut + 1), folder: path.slice(0, cut) }
 }
 
+// --- The owner's git step -----------------------------------------------------
+
+/**
+ * The stable ids of the owner's git steps (owner git spec 5.1), in the form
+ * of the ids of `web/src/lib/keys.ts`. They bind no key, so that table has
+ * no row for them.
+ */
+export type GitStepId = "git-commit" | "git-push" | "pr-create"
+
+const STEP_LABEL: Readonly<Record<GitStepId, string>> = {
+  "git-commit": "Commit",
+  "git-push": "Push",
+  "pr-create": "Create PR",
+}
+
+const STEP_WAITS: Readonly<Record<GitStepId, string>> = {
+  "git-commit": "The agent is working. You can commit when the turn ends.",
+  "git-push": "The agent is working. You can push when the turn ends.",
+  "pr-create":
+    "The agent is working. You can create the pull request when the turn ends.",
+}
+
+/**
+ * The line in place of the step while its command waits in the mailbox of
+ * the hub for the Mac (owner git spec 5.6). A command that reaches the Mac
+ * after `HEAD` moved is refused there.
+ */
+export const STEP_HELD: Readonly<Record<GitStepId, string>> = {
+  "git-commit": "The commit waits for the Mac. It runs when the Mac connects.",
+  "git-push": "The push waits for the Mac. It runs when the Mac connects.",
+  "pr-create":
+    "The pull request waits for the Mac. It runs when the Mac connects.",
+}
+
+/** The line in place of the step when a changed path has a git filter. */
+export const FILTERED_LINE =
+  "A changed file uses a git filter, so commit it from a terminal."
+
+/**
+ * The git step of the Changes head (owner git spec 5.1 and 5.5).
+ * - none: no step. The place has no owner git, is on its base branch or on
+ *   a detached `HEAD` (the runner leaves out `head`), has an open pull
+ *   request (the "Open PR" link shows), or has nothing to do.
+ * - filtered: a changed path has a git filter. The line shows in place of
+ *   the step (decision 6.2.2).
+ * - step: the next step, with the `head` that its command sends back.
+ *   `waits` is the line under the step while a turn runs: the step then
+ *   shows at half opacity and does not act.
+ */
+export type GitStep =
+  | { kind: "none" }
+  | { kind: "filtered"; line: string }
+  | {
+      kind: "step"
+      id: GitStepId
+      label: string
+      head: string
+      waits: string | null
+    }
+
+const NO_STEP: GitStep = { kind: "none" }
+
+/**
+ * The next git step of a place. `busy`: the session state is `running` or
+ * `waiting`. `openPullRequest`: the thread has an open pull request.
+ * `mergedHeads`: the head commits of its merged pull requests. After a
+ * squash merge the branch view still lists files, so a head that a merged
+ * pull request holds gets no "Create PR".
+ */
+export function gitStep(
+  changes: PlaceChanges | "reading" | undefined | null,
+  {
+    busy,
+    openPullRequest,
+    mergedHeads = [],
+  }: {
+    busy: boolean
+    openPullRequest: boolean
+    mergedHeads?: readonly string[]
+  },
+): GitStep {
+  if (changes === null || changes === undefined || changes === "reading")
+    return NO_STEP
+  const { head, ahead = 0 } = changes
+  if (head === undefined || openPullRequest) return NO_STEP
+  const { uncommitted, branch } = changes
+  let id: GitStepId
+  if (uncommitted.files.length > 0 || uncommitted.more > 0) {
+    if ((changes.filtered?.length ?? 0) > 0)
+      return { kind: "filtered", line: FILTERED_LINE }
+    id = "git-commit"
+  } else if (ahead > 0) id = "git-push"
+  // With nothing to commit or push, the branch view lists the commits
+  // ahead of the base branch.
+  else if (
+    branch !== undefined &&
+    branch.files.length + branch.more > 0 &&
+    !mergedHeads.includes(head)
+  )
+    id = "pr-create"
+  else return NO_STEP
+  return {
+    kind: "step",
+    id,
+    label: STEP_LABEL[id],
+    head,
+    waits: busy ? STEP_WAITS[id] : null,
+  }
+}
+
+/**
+ * The title of the commit dialog (owner git spec 5.2): "Commit 4 files",
+ * and "Commit 4 of 5 files" once the owner unticks one.
+ */
+export function commitTitle(ticked: number, total: number): string {
+  if (ticked === total)
+    return `Commit ${total} ${total === 1 ? "file" : "files"}`
+  return `Commit ${ticked} of ${total} ${total === 1 ? "file" : "files"}`
+}
+
+/**
+ * The line of a draft whose ask waited in the mailbox of the hub: the Mac is
+ * not on the line, so the dialog takes the ask back and nothing drafts
+ * (owner git spec 5.6).
+ */
+export const DRAFT_AWAY: Readonly<Record<"commit" | "pr", string>> = {
+  commit:
+    "The Mac is not connected, so nothing drafts. Write the message yourself.",
+  pr: "The Mac is not connected, so nothing drafts. Write the title and the body yourself.",
+}
+
+/** The step of each owner git command that the mailbox can hold. */
+const STEP_OF: Readonly<Record<string, GitStepId>> = {
+  "git.commit": "git-commit",
+  "git.push": "git-push",
+  "pr.create": "pr-create",
+}
+
+const REFUSED_NOUN: Readonly<Record<GitStepId, string>> = {
+  "git-commit": "commit",
+  "git-push": "push",
+  "pr-create": "pull request",
+}
+
+/**
+ * The owner git commands in the mailbox of a hub, from the `mailbox` of the
+ * session state (hub copy spec 5.8). `held`: the step of the first one that
+ * waits or was sent, so the step stays off on each device and after a
+ * reload. `refused`: the newest one that the Mac refused, with the line
+ * that says why, until its sender removes it.
+ */
+export function gitMailbox(state: unknown): {
+  held: GitStepId | null
+  refused: { command: string; line: string } | null
+} {
+  let held: GitStepId | null = null
+  let refused: { command: string; line: string } | null = null
+  for (const item of mailboxOf(state)) {
+    const id = STEP_OF[item.command.type]
+    if (id === undefined) continue
+    if (item.state === "refused") {
+      refused = {
+        command: item.command.id,
+        line: `The Mac refused the ${REFUSED_NOUN[id]}. ${item.reason.message}`,
+      }
+    } else held ??= id
+  }
+  return { held, refused }
+}
+
+/**
+ * The line under a draft (owner git spec 5.4): what the model read, and the
+ * files whose text it did not read in full. Null while the draft runs.
+ */
+export function draftLine(
+  draft: {
+    kind: "commit" | "pr"
+    state: "drafting" | "ready" | "failed"
+    paths?: readonly string[]
+    cut?: readonly string[]
+    model?: string
+  },
+  modelName: (id: string) => string,
+): string | null {
+  if (draft.state === "drafting") return null
+  if (draft.state === "failed")
+    return draft.kind === "commit"
+      ? "The draft failed. Write the message yourself."
+      : "The draft failed. Write the title and the body yourself."
+  const model = draft.model === undefined ? "a model" : modelName(draft.model)
+  const count = draft.paths?.length ?? 0
+  const from =
+    draft.kind === "pr"
+      ? "the commits of the branch"
+      : count === 1
+        ? "the ticked file"
+        : `the ${count} ticked files`
+  const cut = draft.cut ?? []
+  const cutText =
+    cut.length === 0
+      ? ""
+      : cut.length === 1
+        ? ` It read only part of ${cut[0]}.`
+        : ` It read only part of ${cut[0]} and ${cut.length - 1} more ${cut.length === 2 ? "file" : "files"}.`
+  return `Drafted by ${model} from ${from}.${cutText}`
+}
+
 // --- Child threads ------------------------------------------------------------
 
 /**
@@ -483,6 +693,63 @@ export function childStopTurn(
 ): string | null {
   if (child.state !== "running" && child.state !== "waiting") return null
   return child.turn === undefined || child.turn === "" ? null : child.turn
+}
+
+// --- Background tasks ---------------------------------------------------------
+
+/** One row of "Background tasks" (thread screens issue 13). */
+export type TaskRow = {
+  id: string
+  /** `shell` or `agent`, or null for a kind that the app does not know. */
+  kind: "shell" | "agent" | null
+  description: string
+  /** The age from the start of the task: "12s", "4m". */
+  age: string
+  /** The owner sent `task.stop`, and the summary still lists the task. */
+  stopping: boolean
+}
+
+/**
+ * The rows of the live tasks of a thread, in the order of the summary.
+ * `stopping` holds the ids whose stop went: such a row shows as pending
+ * until the summary drops the task. `now` is on the clock of the runner.
+ */
+export function taskRows(
+  tasks: readonly ThreadTask[] | undefined,
+  stopping: ReadonlySet<string>,
+  now: number,
+): TaskRow[] {
+  return (tasks ?? []).map((task) => ({
+    id: task.id,
+    kind: task.kind === "shell" || task.kind === "agent" ? task.kind : null,
+    description: task.description,
+    age: shortAge(now - task.startedAt),
+    stopping: stopping.has(task.id),
+  }))
+}
+
+/**
+ * The stops that still wait for the summary to drop their task. A task that
+ * the list of the summary no longer holds leaves the set, so the set never
+ * grows. A summary with no list has no live task: the runner leaves `tasks`
+ * out then. The panel drops a stop that waits past its deadline.
+ */
+export function keptStops(
+  stopping: ReadonlySet<string>,
+  tasks: readonly ThreadTask[] | undefined,
+): ReadonlySet<string> {
+  const live = new Set((tasks ?? []).map((task) => task.id))
+  const kept = [...stopping].filter((id) => live.has(id))
+  return kept.length === stopping.size ? stopping : new Set(kept)
+}
+
+/** "1 task", "2 tasks": the mark of a thread with live tasks, or null. */
+export function taskMark(
+  tasks: readonly ThreadTask[] | undefined,
+): string | null {
+  const count = tasks?.length ?? 0
+  if (count === 0) return null
+  return count === 1 ? "1 task" : `${count} tasks`
 }
 
 // --- Spent --------------------------------------------------------------------
