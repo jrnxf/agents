@@ -347,6 +347,11 @@ export function useLiveRuns(
   credentials: ApiCredentialPause[]
   dispatchCredentials: React.Dispatch<CredentialAction>
   connection: Connection
+  /**
+   * The first snapshot came, the first try failed, or no stream opens. Until
+   * then an empty `runs` means "not known yet", not "no live run".
+   */
+  ready: boolean
 } {
   const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
   const [credentials, dispatchCredentials] = React.useReducer(
@@ -354,6 +359,7 @@ export function useLiveRuns(
     noPauses,
   )
   const [connection, setConnection] = React.useState<Connection>("connecting")
+  const [ready, setReady] = React.useState(!enabled)
   const client = useQueryClient()
   const callback = React.useRef(onRunChange)
   const resyncCallback = React.useRef(onResync)
@@ -374,6 +380,7 @@ export function useLiveRuns(
         const frame = parseLiveFrame(name, event.data)
         if (frame === null) return "continue"
         dispatch(frame)
+        if (frame.type === "snapshot") setReady(true)
         if (frame.type === "credentials") dispatchCredentials(frame)
         if (frame.type === "run") callback.current?.(frame.run)
         // The end kept the workspace after the `run` frame of the end, so
@@ -405,11 +412,16 @@ export function useLiveRuns(
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },
-      onConnection: setConnection,
+      onConnection: (next) => {
+        setConnection(next)
+        // "connecting" comes only after a failed try: the page shows what it
+        // has, not a skeleton for as long as the stream is down.
+        if (next === "connecting") setReady(true)
+      },
     })
   }, [client, enabled])
 
-  return { runs, credentials, dispatchCredentials, connection }
+  return { runs, credentials, dispatchCredentials, connection, ready }
 }
 
 /**
