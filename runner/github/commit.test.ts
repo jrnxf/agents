@@ -374,6 +374,34 @@ describe("the owner commit", () => {
     expect(head(folder)).toBe(before)
   })
 
+  // Owner git issue 09: the path rule took five forms that the changes list
+  // never sends. An unquoted lone surrogate named the file `a\uFFFDb`.
+  test("a quoted path that the runner never sends commits a file", async () => {
+    const folder = repository()
+    for (const name of ["a\tb", "a\x7fb", "a\uFFFDb", "\u00e9", "a\\b"]) {
+      writeFileSync(join(folder, name), "new\n")
+    }
+    const before = head(folder)
+
+    for (const path of [
+      "a\tb",
+      "a\x7fb",
+      "a\ud800b",
+      String.raw`"\303\251"`,
+      String.raw`"a\\b"`,
+    ]) {
+      expect(await commit(folder, [path])).toMatchObject({
+        code: "git_failed",
+        message: expect.stringMatching(/^A ticked path is not a name: /),
+      })
+    }
+    expect(head(folder)).toBe(before)
+    // Each form that the changes list sends still commits.
+    expect(
+      await commit(folder, [String.raw`"a\tb"`, "\u00e9", "a\\b"]),
+    ).toBeNull()
+  })
+
   test("a message shows each hidden character of a name as an escape", async () => {
     const folder = repository()
     git(folder, "config", "filter.x.clean", "cat")
