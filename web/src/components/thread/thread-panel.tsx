@@ -59,6 +59,7 @@ import {
   GitMergeIcon,
   GitPullRequestIcon,
   TerminalIcon,
+  TriangleAlertIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -75,10 +76,12 @@ import {
 } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
+import { useClockValue } from "@/lib/clock"
 import { OpenPathContext } from "@/lib/editor"
 import { cn } from "@/lib/utils"
 
 import type {
+  ChangesError,
   Command,
   PlaceChanges,
   SourceInfo,
@@ -693,12 +696,44 @@ function ViewSwitch({
   )
 }
 
+/** The warning mark of a read that failed. */
+function FailedMark() {
+  return (
+    <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-attn" />
+  )
+}
+
 /**
- * Reserve the switch and three rows until the first read succeeds. Only
- * a "reading" frame starts the retry clock. The notice fits in the switch
- * slot so the rows and the sections below stay in place.
+ * "Tries again in 5s", by the clock of the runner (`retryAt` is on it). The
+ * runner reads again at most `safetyMaxMs` (60s) later, so a far time from a
+ * clock that jumped shows as 60s.
  */
-function PendingChanges({ reading }: { reading: boolean }) {
+function RetryIn({ at, offsetMs }: { at: number; offsetMs: number }) {
+  const seconds = useClockValue((now) =>
+    Math.min(60, Math.ceil((at - (now + offsetMs)) / 1000)),
+  )
+  return (
+    <p className="meta-size num">
+      {seconds > 0 ? `Tries again in ${seconds}s` : "Tries again now"}
+    </p>
+  )
+}
+
+/**
+ * Reserve the switch and three rows until the first read succeeds. A read
+ * that failed says what git refused in the same room, so nothing moves
+ * (spec 5.7). A runner from before `changesError` sends no cause: after
+ * 15s, a notice fills the switch slot, and the rows stay in place.
+ */
+function PendingChanges({
+  reading,
+  error,
+  offsetMs,
+}: {
+  reading: boolean
+  error: ChangesError | null
+  offsetMs: number
+}) {
   // Allow two 2s reads and the first 10s retry wait.
   const [delayed, setDelayed] = React.useState(false)
   React.useEffect(() => {
@@ -706,6 +741,29 @@ function PendingChanges({ reading }: { reading: boolean }) {
     const timer = setTimeout(() => setDelayed(true), 15_000)
     return () => clearTimeout(timer)
   }, [reading])
+  if (reading && error !== null) {
+    return (
+      // At least the height of the skeleton (28 + 6 + 3 × 28px), so the
+      // sections below stay in place when the cause comes.
+      <div
+        data-slot="thread-panel-changes-skeleton"
+        className="flex min-h-[118px] flex-col"
+      >
+        <p
+          role="status"
+          data-slot="thread-panel-changes-failed"
+          className="mb-1.5 flex min-h-7 items-center gap-1.5 leading-tight text-foreground"
+        >
+          <FailedMark />
+          Couldn’t read changes.
+        </p>
+        <div className="flex flex-col gap-1 text-muted-foreground">
+          <p className="text-pretty break-words">{error.reason}</p>
+          <RetryIn at={error.retryAt} offsetMs={offsetMs} />
+        </div>
+      </div>
+    )
+  }
   return (
     <div data-slot="thread-panel-changes-skeleton">
       {delayed ? (
@@ -713,7 +771,7 @@ function PendingChanges({ reading }: { reading: boolean }) {
           role="status"
           className="mb-1.5 flex h-7 items-center text-muted-foreground"
         >
-          Couldn’t read changes yet. Retrying…
+          Couldn’t read changes yet.
         </p>
       ) : (
         <Skeleton className="mb-1.5 h-7 w-[172px]" />
@@ -731,9 +789,15 @@ function PendingChanges({ reading }: { reading: boolean }) {
 
 function Changes({
   changes,
+  error,
+  offsetMs,
   reviewUrl,
 }: {
   changes: PlaceChanges | "reading" | undefined | null
+  /** Why the last read failed, or null when it succeeded. */
+  error: ChangesError | null
+  /** The clock of the runner less the clock of the page, in ms. */
+  offsetMs: number
   reviewUrl: string | null
 }) {
   const [picked, setPicked] = React.useState<ChangesView | null>(null)
@@ -776,6 +840,8 @@ function Changes({
         <PendingChanges
           key={changes === null ? "waiting" : "reading"}
           reading={changes === "reading"}
+          error={error}
+          offsetMs={offsetMs}
         />
       ) : (
         <>
@@ -785,6 +851,20 @@ function Changes({
               base={panel.base}
               onPick={setPicked}
             />
+          )}
+          {/* The rows move down once, when the error comes (spec 5.7). */}
+          {error !== null && (
+            <p
+              role="status"
+              data-slot="thread-panel-changes-old"
+              title={error.reason}
+              // 11px with tight lines: one line in a 300px panel, two in
+              // the phone sheet at 195px, and 28px in both.
+              className="flex min-h-7 items-center gap-1.5 meta-size leading-tight text-muted-foreground"
+            >
+              <FailedMark />
+              Could not read the changes. The list may be old.
+            </p>
           )}
           {panel.list.files.length === 0 ? (
             <p className="py-0.5 text-muted-foreground">{panel.empty}</p>
@@ -1579,6 +1659,8 @@ export function ThreadPanel({
         key={threadId}
         // null until the first session frame, undefined for a non-git folder.
         changes={log.state === null ? null : log.state.changes}
+        error={log.state?.changesError ?? null}
+        offsetMs={log.clockOffsetMs}
         reviewUrl={reviewUrl}
       />
       <ChildThreads
