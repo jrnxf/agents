@@ -1,6 +1,6 @@
 import { repositoryLabel } from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
-import { MessageCircleIcon } from "lucide-react"
+import { SquareDashedIcon } from "lucide-react"
 import * as React from "react"
 
 import { markHue, markLetters } from "@/api/mark-view"
@@ -117,8 +117,8 @@ export function RepoMark({
 }
 
 /**
- * The mark of a place: the mark of its repository or folder, or a chat mark
- * for a thread with no folder and no repository (no-folder threads spec
+ * The mark of a place: the mark of its repository or folder, or a dashed
+ * square for a thread with no folder and no repository (no-folder threads spec
  * 4.2). It keeps the 16px box of the repository mark.
  */
 export function PlaceMark({
@@ -131,9 +131,9 @@ export function PlaceMark({
   const label = repositoryLabel(place)
   if (label === null) {
     return (
-      <MessageCircleIcon
+      <SquareDashedIcon
         aria-hidden
-        data-slot="chat-mark"
+        data-slot="no-project-mark"
         className={cn("size-4 shrink-0 text-muted-foreground", className)}
       />
     )

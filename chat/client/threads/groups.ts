@@ -18,11 +18,11 @@ export type ThreadGroup = {
 
 /**
  * The name of a place, as the sidebar and the palette show it: its
- * repository label, else "Chats" for a thread with no folder and no
- * repository (no-folder threads spec 4.2). Codex uses the same word.
+ * repository label, else "No project" for a thread with no folder and no
+ * repository (no-folder threads spec 4.2).
  */
 export function placeLabel(place: ThreadPlace): string {
-  return repositoryLabel(place) ?? "Chats"
+  return repositoryLabel(place) ?? "No project"
 }
 
 /** The key of the group of a place. */
