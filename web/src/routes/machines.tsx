@@ -916,7 +916,11 @@ function WaitingCommands({ runner }: { runner: HubRunner }) {
             <RunLine
               key={each.thread}
               to={{ kind: "thread", id: each.thread }}
-              title={each.title ?? "New thread"}
+              title={
+                each.gone === true
+                  ? "Deleted thread"
+                  : (each.title ?? "New thread")
+              }
               mark={null}
               status="Waiting"
               tone="attn"
@@ -938,6 +942,7 @@ function PairedRunnerCard({
   hub,
   hubVersion,
   pending,
+  failed,
   now,
 }: {
   row: RunnerAccessRow
@@ -947,6 +952,8 @@ function PairedRunnerCard({
   hubVersion: number | undefined
   /** `GET /v1/runners` has not answered yet. */
   pending: boolean
+  /** `GET /v1/runners` failed, with no answer before. */
+  failed: boolean
   now: number
 }) {
   const [removing, setRemoving] = React.useState(false)
@@ -999,8 +1006,14 @@ function PairedRunnerCard({
       />
       {pending ? (
         <StatsSkeleton />
+      ) : failed ? (
+        <NoticeRow tone="plain">
+          <span data-slot="runner-numbers-failed">
+            The numbers did not load.
+          </span>
+        </NoticeRow>
       ) : (
-        <Stats cells={hubMachineCells(hub?.machine ?? null)} />
+        <Stats cells={hubMachineCells(hub?.machine ?? null, open)} />
       )}
       {hub !== undefined && needsUpdate(hub, hubVersion) && (
         <NoticeRow tone="attn">
@@ -1091,6 +1104,7 @@ function PairedRunnerCards() {
           hub={hub.data?.runners.find((each) => each.id === row.runner)}
           hubVersion={hub.data?.version}
           pending={hub.isPending}
+          failed={hub.data === undefined && hub.isError}
           now={now}
         />
       ))}

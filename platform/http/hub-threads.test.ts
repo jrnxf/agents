@@ -1224,11 +1224,11 @@ test("a line that closes sends each copy of its runner again with the line close
     const { summary } = frame.data as { summary: ThreadSummary }
     return summary.id === id && summary.owner?.open === open
   }
-  // The frame of the last write of the line, so no write of the line comes
-  // after the close.
-  const last = String(await readLastChange(db))
+  // A frame at or past the last write of the copy, so no write of the line
+  // that the close raced sends the line closed in place of the fix.
+  const last = await readLastChange(db)
   const awake = await list.next("thread", {
-    fits: (frame) => ownerOpen(true)(frame) && frame.id === last,
+    fits: (frame) => ownerOpen(true)(frame) && Number(frame.id) >= last,
   })
   line.close()
   await line.closed

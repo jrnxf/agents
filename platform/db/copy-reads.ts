@@ -22,6 +22,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   max,
   ne,
   or,
@@ -132,6 +133,36 @@ export async function readCopyChanges(
     gt(threadCopies.change, after),
     [asc(threadCopies.change)],
     limit,
+  )
+}
+
+/**
+ * A page of the live copies of these runners whose `change` is at most
+ * `upTo`, in thread order, after the thread `after`. A list stream sends
+ * them again when the line of their runner opens or closes (issue 13).
+ */
+export async function readRunnerCopies(
+  db: Db,
+  options: {
+    runners: readonly string[]
+    upTo: number
+    after: string | null
+    limit: number
+  },
+): Promise<CopyListRow[]> {
+  if (options.runners.length === 0) return []
+  return readRows(
+    db.orm,
+    and(
+      isNull(threadCopies.goneAt),
+      inArray(threadCopies.runnerId, [...options.runners]),
+      lte(threadCopies.change, options.upTo),
+      options.after === null
+        ? undefined
+        : gt(threadCopies.threadId, options.after),
+    ),
+    [asc(threadCopies.threadId)],
+    options.limit,
   )
 }
 

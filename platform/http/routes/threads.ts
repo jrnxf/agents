@@ -30,6 +30,7 @@ import {
   type CopyListRow,
   type ListKey,
   readCopyChanges,
+  readRunnerCopies,
   readCopyPage,
   readCopyRow,
   readEntryPage,
@@ -1004,8 +1005,11 @@ function copyRoutes(
    * The frames of `GET /v1/threads/events`. With no cursor: each copy that
    * is not gone and matches `archived`, then `live`. After a cursor: each
    * change after it, gone copies as `thread.gone`, then `live`. Then each
-   * change as a write wakes the stream. It ends at a quiet tick past its
-   * age.
+   * change as a write wakes the stream. When the line of a runner opens or
+   * closes, each copy of that runner that the stream sent already goes
+   * again with the new `owner.open`, with no id: the line takes no
+   * `change`, so the cursor stays (issue 13). It ends at a quiet tick past
+   * its age.
    */
   async function* listFrames(
     signal: AbortSignal,
@@ -1013,8 +1017,15 @@ function copyRoutes(
   ): AsyncGenerator<string, void> {
     const endsAt = Date.now() + maxAgeMs()
     const wake = createWake()
+    // The runners whose line opened or closed since the last send of their
+    // rows.
+    const lineRunners = new Set<string>()
     // Before the first read, so no write falls between the read and the wait.
     const off = bus.onList(() => wake.wake())
+    const offLine = bus.onLine((runner) => {
+      lineRunners.add(runner)
+      wake.wake()
+    })
     try {
       let fresh = start.cursor === null
       let position = start.cursor ?? 0
@@ -1062,6 +1073,26 @@ function copyRoutes(
           live = true
           fresh = false
         }
+        // A row after `position` goes with the next read of the changes.
+        const runners = [...lineRunners]
+        lineRunners.clear()
+        let after: string | null = null
+        for (;;) {
+          if (signal.aborted) return
+          const page = await readRunnerCopies(db, {
+            runners,
+            upTo: position,
+            after,
+            limit: COPY_CHANGE_PAGE,
+          })
+          const sent = await summariesOf(page)
+          for (const summary of sent) {
+            yield sseText("thread", { type: "thread", summary })
+          }
+          after = page.at(-1)?.copy.threadId ?? after
+          if (page.length < COPY_CHANGE_PAGE) break
+        }
+        if (lineRunners.size > 0) continue
         while (!(await wake.wait(keepaliveMs, signal))) {
           if (signal.aborted) return
           if (Date.now() >= endsAt) return
@@ -1070,6 +1101,7 @@ function copyRoutes(
       }
     } finally {
       off()
+      offLine()
     }
   }
 

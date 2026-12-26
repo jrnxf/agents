@@ -330,14 +330,21 @@ const NOT_SENT = "This Mac has sent no numbers yet."
 
 /**
  * The numbers of a Mac on the hub, from the last `machine` frame of its
- * runner (hub copy spec 5.12). With no frame, each cell is a dash.
+ * runner (hub copy spec 5.12). They are live numbers, so a closed line
+ * shows a dash in each cell, as a runner list shows a last-seen age and no
+ * old numbers: the card head gives "Last heard 2m ago". With no frame, each
+ * cell is a dash too.
  */
-export function hubMachineCells(machine: LineMachine | null): MachineCell[] {
-  if (machine === null) {
+export function hubMachineCells(
+  machine: LineMachine | null,
+  open: boolean,
+): MachineCell[] {
+  if (machine === null || !open) {
+    const title = open ? NOT_SENT : "This Mac is offline."
     return ["Live turns", "CPU", "Memory", "Disk"].map((label) => ({
       label,
       value: "—",
-      title: NOT_SENT,
+      title,
     }))
   }
   const { used, total } = machine.memory

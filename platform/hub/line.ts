@@ -40,7 +40,6 @@ import {
   copyGone,
   copyIndex,
   copyState,
-  closeRunnerLine,
   openRunner,
   readUnchangedIndex,
   takeRunnerSeen,
@@ -398,19 +397,16 @@ export function createLineServer(options: LineServerOptions): LineServer {
       { id: frame.runner, name, version },
       at,
     )
-    // Each copy has a new `change`: the list streams read it again, after
-    // the map holds the line, with `owner.open: true` (issue 13). A line
-    // that cleared the removal mark changes the owner of each copy too. A
-    // line that closed during the write wakes them too: they read it closed.
-    const wake = () => {
-      for (const thread of changed) bus.publish(thread)
-    }
-    if (line.closed) return wake()
+    // A line that cleared the removal mark changes the owner of each copy.
+    for (const thread of changed) bus.publish(thread)
+    if (line.closed) return
     const old = lines.get(frame.runner)
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
     lines.set(frame.runner, line)
     line.runner = frame.runner
-    wake()
+    // The list streams send each copy of the runner again with
+    // `owner.open: true`, after the map holds the line (issue 13).
+    bus.publishLine(frame.runner)
     line.heardAt = at.getTime()
     send(line, { type: "welcome", version, hub })
     // The waiting commands go before the hub reads the next frame of the
@@ -441,18 +437,6 @@ export function createLineServer(options: LineServerOptions): LineServer {
     }
     for (let at = 0; at < ids.length && !line.closed; at += MAX_FILES_IDS) {
       send(line, { type: "files", ids: ids.slice(at, at + MAX_FILES_IDS) })
-    }
-  }
-
-  async function lineClosed(runner: string): Promise<void> {
-    try {
-      for (const thread of await closeRunnerLine(db, runner)) {
-        bus.publish(thread)
-      }
-    } catch (error) {
-      log(
-        `The close of the line of ${runner} did not reach the list: ${String(error)}`,
-      )
     }
   }
 
@@ -751,8 +735,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
         // newer line dropped its sends already.
         mailbox.closed(line.runner)
         // The list streams send each copy again with `owner.open: false`
-        // (issue 13). A stop of the hub closes each stream anyway.
-        if (!stopping) void lineClosed(line.runner)
+        // (issue 13).
+        bus.publishLine(line.runner)
       }
       if (sockets.size === 0) closedAll?.()
     },

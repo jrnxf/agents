@@ -7,7 +7,7 @@ import {
   REFUSAL,
   type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
-import { and, asc, count, eq, inArray, isNull, min, sql } from "drizzle-orm"
+import { asc, count, eq, inArray, isNull, min, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import {
@@ -174,7 +174,7 @@ export type HubRunnerRow = {
   /** Its commands that wait in the mailbox. */
   waiting: number
   /** Each thread of its waiting commands, oldest command first. */
-  waitingThreads: { thread: string; title: string | null }[]
+  waitingThreads: { thread: string; title: string | null; gone: boolean }[]
 }
 
 /** Each runner that ever opened a line, with its counts, by name. */
@@ -212,15 +212,16 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
       .select({
         runner: mailboxCommands.runnerId,
         thread: mailboxCommands.threadId,
-        title: sql<string | null>`max(${threadCopies.summary}->>'title')`,
+        // An empty title is none, as a summary with no title.
+        title: sql<
+          string | null
+        >`nullif(max(${threadCopies.summary}->>'title'), '')`,
+        gone: sql<boolean>`coalesce(bool_or(${threadCopies.goneAt} is not null), false)`,
       })
       .from(mailboxCommands)
       .leftJoin(
         threadCopies,
-        and(
-          eq(threadCopies.threadId, mailboxCommands.threadId),
-          isNull(threadCopies.goneAt),
-        ),
+        eq(threadCopies.threadId, mailboxCommands.threadId),
       )
       .where(eq(mailboxCommands.state, "waiting"))
       .groupBy(mailboxCommands.runnerId, mailboxCommands.threadId)
@@ -231,7 +232,7 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
   const threadsOf = new Map<string, HubRunnerRow["waitingThreads"]>()
   for (const row of waitingThreads) {
     const list = threadsOf.get(row.runner) ?? []
-    list.push({ thread: row.thread, title: row.title })
+    list.push({ thread: row.thread, title: row.title, gone: row.gone })
     threadsOf.set(row.runner, list)
   }
   return runners.map((row) => ({

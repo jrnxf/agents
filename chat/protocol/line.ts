@@ -192,11 +192,17 @@ export const hubRunnerSchema = z.looseObject({
   waiting: z.number().int().nonnegative(),
   /**
    * Each thread of its waiting commands, oldest command first, with the
-   * title of its copy, or null for a thread with no copy or no title. A hub
-   * before this field gives none.
+   * title of its copy, or null for a thread with no copy or no title.
+   * `gone`: the Mac deleted the thread. A hub before this field gives none.
    */
   waitingThreads: z
-    .array(z.looseObject({ thread: z.string(), title: z.string().nullable() }))
+    .array(
+      z.looseObject({
+        thread: z.string(),
+        title: z.string().nullable(),
+        gone: z.boolean().optional(),
+      }),
+    )
     .optional(),
   /** Its last `machine` frame, or null for none. */
   machine: lineMachineSchema.nullable(),

@@ -37,11 +37,12 @@ The sign-in issue 08 adds "Pair a machine" and "Remove from the hub" to the same
 ## Known gaps
 
 - Items 1 and 2 came before this issue: issue 09 built `GET /v1/runners`, and the hub copy store already kept the last `machine` frame in `hub_runners.machine`. This issue adds `waitingThreads` to each runner and the highest version of the hub (`version`) to the list. No migration.
-- A link to a waiting thread with no copy (a `thread.create` that waits) says "New thread": the hub reads the title from the copy only.
+- A link to a waiting thread with no copy (a `thread.create` that waits), or with no title, says "New thread": the hub reads the title from the copy only. A thread that the Mac deleted says "Deleted thread".
+- A closed line shows a dash in each number, with "Last heard 2m ago" in the card head: the numbers are live, and the hub does not show old ones.
 - "Update this Mac" is text with no button. The hub cannot update a Mac.
 - The Disk cell has no low state: the `machine` frame gives the free space only, with no total.
 - Machines reads `GET /v1/runners` again each 15s, as the Host card does. No stream carries the runners.
-- Each open and each close of a line gives each live copy of the runner a new `change`, so a list stream sends each row of that Mac again at each sleep and wake. The cost grows with the count of threads of the Mac.
+- An open or a close of a line takes no `change`: the bus tells each list stream, and the stream sends the rows of that runner again with no id, so its cursor stays. The cost is one read of the copies of that runner for each open list stream, at each sleep and wake. A stream that was closed during the change reads `owner.open` again when it connects.
 
 ## Dependencies
 
