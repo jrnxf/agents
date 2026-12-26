@@ -475,7 +475,7 @@ describe("the owner commit", () => {
   // The bug: a reset that throws after `update-ref`, here on a config that
   // an agent broke in between, gave the text of the throw. The commit had
   // landed, and the text did not say so.
-  test("a reset that throws after an owner commit hides that the commit landed", async () => {
+  test("a reset that throws after an owner commit says that the commit landed", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
     const before = head(folder)
@@ -497,11 +497,40 @@ describe("the owner commit", () => {
       expect(await commit(folder, ["b.txt"], before)).toEqual({
         code: "git_failed",
         message:
-          "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
+          "The commit landed, but git could not update the index afterward. git cannot read the config of this folder. Run git status in a terminal.",
       })
     } finally {
       mock.module("./git", () => real)
       writeFileSync(join(folder, ".git", "config"), config)
+    }
+    expect(git(folder, "rev-parse", "HEAD~1")).toBe(before)
+  })
+
+  // The bug: a time limit that stops `update-ref` after it wrote the ref gave
+  // the text of the throw, and the owner could commit the same change again.
+  test("an update-ref that throws after it moved the branch says that the commit landed", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const before = head(folder)
+    const real = { ...gitModule }
+    mock.module("./git", () => ({
+      ...real,
+      git: async (...args: Parameters<typeof real.git>) => {
+        const done = await real.git(...args)
+        if (args[1][0] === "update-ref") {
+          throw new real.GitError("git took more than 10s and stopped.")
+        }
+        return done
+      },
+    }))
+    try {
+      expect(await commit(folder, ["b.txt"], before)).toEqual({
+        code: "git_failed",
+        message:
+          "The commit landed, but git stopped before it finished. git took more than 10s and stopped. Run git status in a terminal.",
+      })
+    } finally {
+      mock.module("./git", () => real)
     }
     expect(git(folder, "rev-parse", "HEAD~1")).toBe(before)
   })

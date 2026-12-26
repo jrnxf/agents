@@ -367,7 +367,21 @@ async function commit(
         command.head,
       ],
       { env },
-    )
+    ).catch(async (error: unknown) => {
+      if (!(error instanceof GitError)) throw error
+      // A time limit can stop `update-ref` after it wrote the ref: then the
+      // commit landed, and the owner must not commit it again.
+      const now = await git(top, ["rev-parse", "--verify", "-q", current], {
+        env,
+      }).catch(() => null)
+      if (now?.out.trim() === made.out.trim()) return error
+      throw error
+    })
+    if (moved instanceof GitError) {
+      return failed(
+        `The commit landed, but git stopped before it finished. ${moved.message} Run git status in a terminal.`,
+      )
+    }
     if (moved.code !== 0) {
       // The new commit stays with no ref. `git gc` prunes it once it is
       // older than `gc.pruneExpire`, two weeks by default.
@@ -397,10 +411,14 @@ async function commit(
           "latin1",
         ),
       },
-    ).catch(() => null)
-    if (reset === null || reset.code !== 0) {
+    ).catch((error: unknown) => {
+      if (error instanceof GitError) return error
+      throw error
+    })
+    if (reset instanceof GitError || reset.code !== 0) {
+      const why = reset instanceof GitError ? ` ${reset.message}` : ""
       return failed(
-        "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
+        `The commit landed, but git could not update the index afterward.${why} Run git status in a terminal.`,
       )
     }
     return null
