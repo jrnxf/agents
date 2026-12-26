@@ -344,6 +344,79 @@ test("a service with an empty agents folder starts and lists no agent", async ()
   }
 }, 30_000)
 
+// Bug: the owner lowers the limit of the runs a day, and a fire of the
+// service still uses the old one.
+test("a fire ignores the limit that the owner lowered", async () => {
+  const agentsDir = join(root, "limits", "agents")
+  mkdirSync(agentsDir, { recursive: true })
+  const port = await freePort()
+  const databaseUrl = await postgres.createDatabase()
+  const service = await startService({
+    env: {
+      DATABASE_URL: databaseUrl,
+      DATA_DIR: join(root, "limits", "data"),
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+      LISTEN_HOST: "127.0.0.1",
+      LISTEN_PORT: String(port),
+    },
+    agentsDir,
+    log: () => undefined,
+  })
+  const ownDb = createDb(databaseUrl)
+  try {
+    const device = await signIn(ownDb)
+    const send = async (method: string, path: string, body?: unknown) => {
+      const response = await fetch(`${service.url}/v1/automations${path}`, {
+        method,
+        headers: {
+          authorization: device.authorization,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      expect(response.ok).toBe(true)
+      return response.json()
+    }
+    // A cap counts the runs of one local day, so it is midday in this zone.
+    const ahead = 12 - new Date().getUTCHours()
+    const timeZone = `Etc/GMT${ahead < 0 ? "+" : "-"}${Math.abs(ahead)}`
+    const { id } = (await send("POST", "", {
+      kind: "run",
+      name: "Check the deploy",
+      prompt: "Check the deploy.",
+      trigger: {
+        kind: "time",
+        // It never comes during the test.
+        rule: { type: "once", at: "2036-01-01T09:00", timeZone },
+      },
+      madeBy: { kind: "page" },
+      runner: "mac-a",
+      provider: "claude",
+      model: "",
+    })) as { id: string }
+    await ownDb.query(
+      `INSERT INTO automation_runs (automation_id, due_at, started_at, outcome, by, command)
+       VALUES ($1, now(), now(), 'ran', 'owner', gen_random_uuid())`,
+      [id],
+    )
+    await send("PATCH", "/settings", { limits: { runsPerDay: 1 } })
+    await send("POST", `/${id}/run`)
+    const history = async () =>
+      ((await send("GET", `/${id}/runs`)) as { runs: unknown[] }).runs
+    const newest = await until("fire", async () => {
+      const runs = await history()
+      return runs.length === 2 ? runs[0] : null
+    })
+    expect(newest).toMatchObject({
+      outcome: "skipped",
+      reason: "daily_cap",
+    })
+  } finally {
+    await service.stop()
+    await ownDb.close()
+  }
+}, 30_000)
+
 // Bug: a typo in the path of the agents folder starts a service with no
 // agents, and nothing says why.
 test("a service with no agents folder does not start, and names the folder", async () => {

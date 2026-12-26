@@ -23,6 +23,7 @@ import {
   syncJob,
   toRecord,
   type AutomationRecord,
+  type AutomationWriteOptions,
 } from "./automations"
 import { moveMailboxIn } from "./mailbox"
 import { run, type Db, type Orm } from "./pool"
@@ -111,13 +112,14 @@ const runNowKey = (runId: string) => `automation-now:${runId}`
 export async function runAutomationNow(
   db: Db,
   id: string,
-  options: { now?: Date } = {},
+  options: Pick<AutomationWriteOptions, "now" | "reach"> = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date() } = options
+  const { now = new Date(), reach } = options
   return inTransaction(db, async (client) => {
     const tx = ormOf(client)
     const automation = await lockAutomationIn(tx, id)
     if (automation === null || automation.deletedAt !== null) return null
+    reach?.(automation)
     const runId = randomUUID()
     const job: RunNowJob = { id, by: "owner", run: runId, at: now.getTime() }
     await addJob(tx, AUTOMATION_TASK, job, now, runNowKey(runId))

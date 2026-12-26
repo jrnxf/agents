@@ -416,7 +416,15 @@ export function useLiveRuns(
           void refresh(client, keys.allProfiles)
           void refresh(client, keys.repositoryMarks)
         }
-        if (isResync(frame)) resyncCallback.current?.()
+        // A save, a pause or a run of an automation, in any app.
+        if (frame.type === "automations") {
+          void refresh(client, keys.automations)
+        }
+        if (isResync(frame)) {
+          resyncCallback.current?.()
+          // A change while the stream was down sent no frame here.
+          void refresh(client, keys.automations)
+        }
         return "continue"
       },
       onConnection: (next) => {

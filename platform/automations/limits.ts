@@ -39,6 +39,10 @@ export type AutomationErrorCode =
   | "ended"
   /** The same thread made one with this kind and name. */
   | "name_taken"
+  /** The permission mode is wider than the default of the owner. */
+  | "mode_too_wide"
+  /** A field is not valid, or does not fit the kind. */
+  | "invalid"
 
 /** A write that the rules refuse. The message says what to change. */
 export class AutomationError extends Error {

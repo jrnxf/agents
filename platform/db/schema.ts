@@ -1024,6 +1024,17 @@ export const automations = pgTable("automations", {
   deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "date" }),
 })
 
+/** What the owner changed of the settings of automations. One row. */
+export const automationSettings = pgTable("automation_settings", {
+  id: boolean("id").default(true).primaryKey(),
+  minGapMs: integer("min_gap_ms"),
+  runsPerDay: integer("runs_per_day"),
+  active: integer("active"),
+  result: text("result"),
+  quiet: boolean("quiet"),
+  modes: json("modes").default({}).notNull(),
+})
+
 /** The history of an automation, by due time (automations spec 5.11). */
 export const automationRuns = pgTable("automation_runs", {
   id: uuid("id").defaultRandom().primaryKey(),

@@ -138,10 +138,12 @@ test("a route with no public mark answers a request with no credential", async (
   const answered: string[] = []
   const publicRoutes: string[] = []
   const runnerRoutes: string[] = []
+  const sharedRoutes: string[] = []
   for (const { route, name, path } of routeTable()) {
     const response = await send(route.method, path)
     const code = await codeOf(response)
     if (route.runnerPath === true) runnerRoutes.push(name)
+    if (route.acceptsRunner === true) sharedRoutes.push(name)
     if (route.public === true) {
       publicRoutes.push(name)
       // The webhook route answers 401 itself, to a delivery with no
@@ -168,6 +170,11 @@ test("a route with no public mark answers a request with no credential", async (
     "GET /v1/test/line",
     "PUT /v1/runner/files/:sha256",
   ])
+  // The paths that take a runner beside a device: the automations alone.
+  expect(sharedRoutes.length).toBeGreaterThan(0)
+  expect(
+    sharedRoutes.filter((name) => !name.includes(" /v1/automations")),
+  ).toEqual([])
   // The file paths of a device (hub copy issue 11) are in the walk above, so
   // each answered 401 with no credential.
   const names = routeTable().map((row) => row.name)

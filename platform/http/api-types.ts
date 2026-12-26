@@ -11,6 +11,7 @@ import type {
   RunState,
 } from "@jrnxf/tiller/chat/protocol"
 
+import type { AutomationErrorCode } from "../automations/limits"
 import type { Effort } from "../define/run-model"
 import type { DiagramModel } from "../diagram/types"
 import type { ProfileImageState } from "../profile/image"
@@ -80,6 +81,9 @@ export type ApiErrorCode =
   // The refusals of sign-in (sign-in spec 5.12): signin_required,
   // credential_kind and the pairing codes.
   | (typeof ACCESS_REFUSAL)[keyof typeof ACCESS_REFUSAL]
+  // The refusals of a save of an automation (automations spec 5.14). Each is
+  // a 400.
+  | AutomationErrorCode
 
 export type ApiError = { error: { code: ApiErrorCode; message: string } }
 
@@ -1416,6 +1420,9 @@ export type ApiLiveMarks = { type: "marks" }
 // A run profile started or stopped waiting for the owner. The app reads the
 // sidebar again.
 export type ApiLiveProfiles = { type: "profiles" }
+// An automation, a run of one or their settings changed. The app reads the
+// automations again.
+export type ApiLiveAutomations = { type: "automations" }
 export type ApiLiveWorkspace = {
   type: "workspace"
   runId: string
@@ -1435,6 +1442,7 @@ export type ApiLiveFrame =
   | ApiLiveCredentials
   | ApiLiveMarks
   | ApiLiveProfiles
+  | ApiLiveAutomations
 
 // GET /api/machine (spec 7). Sizes are in bytes, times are ISO 8601 in UTC.
 // A reading that the host cannot give is null.

@@ -58,6 +58,9 @@ export const keys = {
   usage: ["usage"] as const,
   schedule: ["schedule"] as const,
   reminders: ["reminders"] as const,
+  // The prefix of each read of `/v1/automations`. An `automations` frame of
+  // the live stream reads them again.
+  automations: ["automations"] as const,
   // The open handoff offers for "Waiting for you" on Home (findings 5.9).
   handoffs: ["handoffs"] as const,
   // The findings of the Known issues screen (findings spec 5.8). All lists
