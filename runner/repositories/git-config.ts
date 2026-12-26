@@ -270,12 +270,23 @@ const TOOLS: readonly Tool[] = [
  * newline and each of ``;&|()<>` ``, with the quotes and the backslashes
  * removed.
  */
-function wordsOf(command: string, comments = false): string[] {
+function wordsOf(
+  command: string,
+  comments = false,
+  globs?: Set<number>,
+): string[] {
   const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
   let quoted = false
+  // The word holds `*`, `?` or `[` outside quotes, so the shell can expand it.
+  let loose = false
+  const push = () => {
+    if (word === "") return
+    if (loose) globs?.add(words.length)
+    words.push(word)
+  }
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
     if (quote !== null) {
@@ -301,14 +312,16 @@ function wordsOf(command: string, comments = false): string[] {
       at += 1
       word += text[at] ?? ""
     } else if (/[ \t\n;&|()<>`]/.test(char)) {
-      if (word !== "") words.push(word)
+      push()
       word = ""
       quoted = false
+      loose = false
     } else {
+      if (/[*?[]/.test(char)) loose = true
       word += char
     }
   }
-  if (word !== "") words.push(word)
+  push()
   return words
 }
 
@@ -528,6 +541,7 @@ const BEFORE_PROGRAM = new Set([
   "while",
   "until",
   "do",
+  "coproc",
 ])
 
 /**
@@ -1058,6 +1072,21 @@ const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
 }
 
 /**
+ * The options of one subcommand of `git` whose value names a program that
+ * git finds by its name: a merge strategy (`git-merge-<name>`) or a tool
+ * of `difftool`. A value with a `/` names a file of the work tree.
+ */
+const GIT_SUBCOMMAND_PROGRAM: Record<string, Options> = {
+  rebase: { short: "s", long: ["strategy"] },
+  pull: { short: "s", long: ["strategy"] },
+  merge: { short: "s", long: ["strategy"] },
+  "cherry-pick": { long: ["strategy"] },
+  revert: { long: ["strategy"] },
+  difftool: { short: "t", long: ["tool"] },
+  mergetool: { short: "t", long: ["tool"] },
+}
+
+/**
  * The builtins of a shell that change how a later command runs, in a way
  * the rule does not follow: an alias, a path for a name (`hash -p`), a
  * builtin from a file (`enable -f`), a command at a signal (`trap`), a
@@ -1086,7 +1115,9 @@ const WRAPPER = new Map<
   string,
   { values?: Options; flags?: Options; skip?: number }
 >([
-  ["exec", { values: { short: "a" }, flags: { short: "cl" } }],
+  // `exec -c` and `env -i` clear `PATH`, and a shell with no `PATH` looks
+  // in the folder where it runs. `env -P` and `env -u` set or clear it too.
+  ["exec", { values: { short: "a" }, flags: { short: "l" } }],
   ["command", { flags: { short: "pvV" } }],
   ["builtin", {}],
   ["nohup", {}],
@@ -1116,14 +1147,12 @@ const WRAPPER = new Map<
   [
     "env",
     {
-      values: {
-        short: "uPCa",
-        long: ["unset", "chdir", "argv0"],
-      },
-      flags: { short: "i0v", long: ["ignore-environment", "null", "debug"] },
+      values: { short: "Ca", long: ["chdir", "argv0"] },
+      flags: { short: "0v", long: ["null", "debug"] },
     },
   ],
   ["nice", { values: { short: "n", long: ["adjustment"] } }],
+  ["arch", { values: { long: ["arch"] } }],
   ["caffeinate", { values: { short: "wt" }, flags: { short: "disum" } }],
   ["stdbuf", { values: { short: "ioe", long: ["input", "output", "error"] } }],
   [
@@ -1151,11 +1180,16 @@ const WRAPPER = new Map<
 /**
  * The programs that run a command the text does not hold: from their input
  * (`xargs`, `parallel`), as another user (`sudo`, `doas`, `su`), from a
- * string (`watch`, `flock -c`), or in a profile (`sandbox-exec`), and the
- * wrappers whose options the rule does not read (`arch -d`, `chrt`).
+ * string (`watch`, `flock -c`), or in a profile (`sandbox-exec`), the
+ * wrappers whose options the rule does not read (`chrt`), and the programs
+ * that write files whose names the text does not hold (`tar -x`, `patch`)
+ * or that a later path follows to another place (`ln`).
  */
 const RUNS_UNSEEN =
-  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|arch|chrt|taskset)$/
+  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|chrt|taskset|g?tar|bsdtar|cpio|pax|unzip|unar|ditto|7zz?a?|g?patch|ln|rsync)$/
+
+/** A path into a git folder, where a file can be a hook (`.git/hooks/x`). */
+const GIT_FOLDER = /(^|\/)\.git(\/|$)/i
 
 /**
  * The options of an interpreter or a shell that load more code from a
@@ -1169,7 +1203,7 @@ const LOAD_OPTION =
  * of the text would count from a folder that the check does not know.
  */
 const MOVE_WORD =
-  /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--directory(=.*)?|--chdir(=.*)?|-exec|-execdir|-ok|-okdir)$/
+  /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--bare|--directory(=.*)?|--ch(d|di|dir)?(=.*)?|-exec|-execdir|-ok|-okdir)$/
 
 /** An environment word: a name, then `=` or `+=`. */
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s
@@ -1203,6 +1237,7 @@ const APPENDS_FILE = /^(diff\..+\.(textconv|command)|diff\.external)$/s
  */
 function redirects(part: string): {
   words: string[]
+  globs: Set<number>
   inputs: string[]
   outputs: string[]
 } {
@@ -1255,7 +1290,8 @@ function redirects(part: string): {
     spaced = false
   })
   if (state === "file") end()
-  return { words: wordsOf(text), inputs, outputs }
+  const globs = new Set<number>()
+  return { words: wordsOf(text, false, globs), globs, inputs, outputs }
 }
 
 /** A file that a write may go to: a device of the terminal. */
@@ -1338,13 +1374,18 @@ function runShape(
   // The text reads the words after an alias (`$1`, `"$@"`).
   const positional = /\$\{?[1-9@*]/.test(command)
   // The functions that the text defines (`f() { ... }`, `function f`).
+  // Bash takes almost any word as the name of one (`a.b`), so a name that
+  // is not plain blocks.
   const functions = new Set(
     [
       ...command.matchAll(
-        /(?:function[ \t]+)?([A-Za-z_][\w-]*)[ \t]*\([ \t]*\)|function[ \t]+([A-Za-z_][\w-]*)/g,
+        /(?:^!?|[\s;&|(){}'"`])(?:function[ \t]+)?([^\s;&|()<>'"`]+)[ \t]*\([ \t]*\)|function[ \t]+([^\s;&|()<>'"`]+)/g,
       ),
     ].map((match) => match[1] ?? match[2] ?? ""),
   )
+  if ([...functions].some((name) => !/^[A-Za-z_][\w-]*$/.test(name))) {
+    blocked = true
+  }
   const run = (word: string) => {
     if (word === "") return
     if (STDIN.test(word)) blocked = true
@@ -1373,18 +1414,27 @@ function runShape(
     // wherever they read a word as a number (`shift 'a[$(x)]'`, `test x
     // -eq 'a[$(x)]'`, `declare`, `((`), also in single quotes.
     if (/\[[\s\S]*(\$\(|`)/.test(text)) blocked = true
+    // Bash reads a name as a number in `((`, and in the index of an array
+    // that a word sets (`b[_]=1`): `_` holds the last word of the command
+    // before, which a glob can fill with a file name `x[$(cmd)]`.
+    if (/\(\(/.test(text)) blocked = true
     for (const part of simpleCommands(text)) {
-      const { words, inputs, outputs } = redirects(part)
+      const { words, globs, inputs, outputs } = redirects(part)
       if (words.some((word) => MOVE_WORD.test(word))) blocked = true
-      // A glob that can make a word that starts with `-` makes an option
-      // of a file name (`rg x *` with a file `--pre=sh`), but after `--`.
-      const end = words.indexOf("--")
+      if (words.some((word) => /^[A-Za-z_]\w*\[[\s\S]*\]\+?=/.test(word))) {
+        blocked = true
+      }
+      // A git folder holds the hooks, so a command that names a path in one
+      // can write a file that git runs later.
       if (
-        words.some(
-          (word, at) =>
-            GLOB.test(word) && /^[-*?[]/.test(word) && (end < 0 || at < end),
-        )
+        [...words, ...inputs, ...outputs].some((word) => GIT_FOLDER.test(word))
       ) {
+        blocked = true
+      }
+      // A glob outside quotes that can make a word that starts with `-`
+      // makes an option of a file name (`rg x *` with a file `--pre=sh`),
+      // also after a `--`, which can be the value of an option (`-e --`).
+      if ([...globs].some((at) => /^[-*?[]/.test(words[at] ?? ""))) {
         blocked = true
       }
       // A file that the command writes can be one that runs later (a hook
@@ -1417,8 +1467,18 @@ function runShape(
         for (; next < words.length; next += 1) {
           const word = words[next] ?? ""
           if (options && word === "--") options = false
+          // `nice -10` is `nice -n 10`, and `arch -arm64` picks a CPU.
+          else if (options && name === "nice" && /^--?[0-9]+$/.test(word)) {
+            continue
+          } else if (
+            options &&
+            name === "arch" &&
+            /^-(arm64e?|x86_64h?|i386|32|64)$/.test(word)
+          ) {
+            continue
+          } else if (options && word === "-arch" && name === "arch") next += 1
           // `env -` is `env -i`.
-          else if (options && word === "-" && name === "env") continue
+          else if (options && word === "-") blocked = true
           else if (options && /^-./s.test(word)) {
             const option = optionOf(
               words,
@@ -1452,10 +1512,28 @@ function runShape(
       // A function of the text gets the words of its call as `$1` and `$@`,
       // which count only when git gives them, from the words after the alias.
       if (functions.has(name) && later.length > 0 && positional) blocked = true
+      // A builtin that sets a variable: a name in lower case is one no
+      // program reads, `export` and `readonly` keep the value of a name, and
+      // any other takes a plain value (`declare -i` would read it as a
+      // number, `local PATH` clears the `PATH`).
       if (SHELL_SET.test(name)) {
+        const flags =
+          name === "export" ? "np" : name === "readonly" ? "p" : "xrgp"
         for (const word of later) {
-          if (word.startsWith("-")) continue
-          if (!ASSIGNMENT.test(word) || !plainEnv(word)) blocked = true
+          if (/^-./s.test(word)) {
+            if (
+              !word
+                .slice(1)
+                .split("")
+                .every((one) => flags.includes(one))
+            ) {
+              blocked = true
+            }
+          } else if (/^[a-z_][a-z0-9_]*(\+?=[\s\S]*)?$/.test(word)) {
+            // A variable of the text.
+          } else if (/^(export|readonly)$/.test(name) && /^\w+$/.test(word)) {
+            // The variable keeps its value.
+          } else if (!ASSIGNMENT.test(word) || !plainEnv(word)) blocked = true
         }
         continue
       }
@@ -1537,7 +1615,31 @@ function runShape(
     if (sub !== "" && !GIT_DATA.has(sub)) blocked = true
     // A push to a repository on the disk runs its hooks, with its config.
     if (sub === "push") {
-      for (const word of after) run(valueOf(word) ?? word)
+      const target = (word: string) => {
+        const file = word.replace(/^file:\/\/(localhost)?(?=\/)/, "")
+        if (file.startsWith("file:")) blocked = true
+        run(file)
+      }
+      for (let at = 0; at < after.length; at += 1) {
+        const option = optionOf(after, at, [
+          ["repo", { long: ["repo"] }],
+          ["value", { short: "o", long: ["push-option"] }],
+        ])
+        if (option.kind === "repo") target(option.value)
+        if (option.kind === "operand") target(after[at] ?? "")
+        else at += option.skip
+      }
+    }
+    // A strategy or a tool with a `/` is a file of the work tree.
+    const program = GIT_SUBCOMMAND_PROGRAM[sub]
+    if (program !== undefined) {
+      for (let at = 0; at < after.length; at += 1) {
+        const option = optionOf(after, at, [["program", program]])
+        if (option.kind === "program" && option.value.includes("/")) {
+          blocked = true
+        }
+        at += option.kind === "program" ? option.skip : 0
+      }
     }
     const runs = GIT_SUBCOMMAND_RUNS[sub]
     if (runs instanceof RegExp) {
@@ -1637,8 +1739,16 @@ function runShape(
       // The code is in the text: the rule reads it again. Each later word
       // can be a file that the code runs (`sh -c '. "$0"' x`).
       if (placeholder) blocked = true
-      read(operands[0] ?? "", depth + 1)
-      for (const word of operands.slice(1)) run(word)
+      const code = operands[0] ?? ""
+      // The rule reads `$1` and `"$@"` as the words git gives after an
+      // alias, but here the text fills them, and `$0` too.
+      if (operands.length > 2 && /\$\{?[1-9@*]/.test(code)) blocked = true
+      if (operands.length > 1 && /\$\{?0/.test(code)) blocked = true
+      // zsh and fish read the code in their own way (`x(e:'cmd':)`).
+      if (/^(zsh|fish|csh|tcsh)/.test(name)) blocked = true
+      read(code, depth + 1)
+      // `$0` is only a name when the code does not read it (`sh -c '...' -`).
+      for (const word of operands.slice(2)) run(word)
       return
     }
     // A script that starts with `-` runs after `--`, and the placeholder
