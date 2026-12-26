@@ -67,6 +67,7 @@ import type {
   ThreadSummary,
 } from "@jrnxf/tiller/chat/protocol"
 
+import type { AutomationApi } from "../hub/automations"
 import type {
   ApprovalAsk,
   ApprovalReply,
@@ -75,6 +76,7 @@ import type {
   DriverModes,
 } from "../queue/types"
 import type {
+  AutomationAccess,
   Caller,
   PullRequestAccess,
   ShowAccess,
@@ -138,6 +140,8 @@ export type RunnerOptions = {
    * `pullRequests`.
    */
   github?: GithubClient
+  /** The automations of the hub (automations spec 5.12). */
+  automations?: AutomationApi
   /**
    * The model call of the owner's drafts (owner git spec 5.4). With none,
    * `git.draft` is refused with `command_unknown`.
@@ -285,6 +289,8 @@ export type Runner = {
   readonly pulls: PullRequestAccess | null
   /** The files that a thread shows with `chat.show` (runner spec 5.10). */
   readonly shows: ShowAccess
+  /** The automations for their tools, or null with no hub client. */
+  readonly automations: AutomationAccess | null
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
   /** The ACP agents of the owner, and their commands (spec 5.10). */
@@ -1238,6 +1244,26 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   }
 
+  // The tools of the automations write the receipt of each change in the
+  // log of the thread (automations spec 5.12).
+  const automations: AutomationAccess | null =
+    options.automations === undefined
+      ? null
+      : {
+          api: options.automations,
+          async record(thread, turn, event) {
+            const host = hosts.get(thread)
+            if (host === undefined || host.closed || host.deleting) return false
+            return host.automation(turn, event).catch((error: unknown) => {
+              console.error(
+                "The receipt of an automation was not written:",
+                error,
+              )
+              return false
+            })
+          },
+        }
+
   // chat.show (runner spec 5.10). A thread shows a file from the folder of
   // its place and from the folder of its copies. When the place names none,
   // a Codex or ACP driver starts in the home folder (runner/main.ts), and
@@ -1276,6 +1302,7 @@ export function startRunner(options: RunnerOptions): Runner {
     pulls,
     repositories,
     shows,
+    automations,
     attachments,
     acpAgents,
     command,
@@ -1388,6 +1415,7 @@ export function startRunner(options: RunnerOptions): Runner {
         mode,
         modes: ranks,
         parent: host.facts().parent ?? null,
+        asked: host.asked(),
       }
     },
     driver(thread) {
