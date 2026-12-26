@@ -18,6 +18,7 @@ import {
   readSearchQuery,
   readTail,
   refuseUnknownCommand,
+  gitCommandApproveSchema,
   repositoryAddSchema,
   repositoryPatchSchema,
   runnerHubPairSchema,
@@ -49,6 +50,8 @@ import { SOCKET_FILE } from "../launchd/paths"
 import { readLimits } from "../limits/read"
 import { providers } from "../providers"
 import {
+  CommandBlocked,
+  CommandChanged,
   FolderMissing,
   FolderTooWide,
   SetupChanged,
@@ -331,6 +334,7 @@ const INFO_WAIT_MS = 3_000
 
 const THREAD_PATH = /^\/v1\/threads\/([^/]+)\/(events|commands|history|files)$/
 const REPOSITORY_PATH = /^\/v1\/repositories\/([^/]+)$/
+const COMMAND_PATH = /^\/v1\/repository-commands\/([^/]+)$/
 
 function repositoryMissing(): Response {
   return problem(404, "repository_unknown", "The list holds no such folder.")
@@ -718,6 +722,73 @@ export function startServer(options: ServerOptions): RunnerServer {
     return null
   }
 
+  // The approvals of the git shell settings (runner spec 5.11), on the
+  // socket only, as the marks are: no command and no hub frame approves one
+  // (rule 9). The answer holds the command texts, so only the app reads them.
+  async function commandPaths(
+    request: Request,
+    url: URL,
+  ): Promise<Response | null> {
+    const method = request.method
+    if (url.pathname === "/v1/repository-commands") {
+      if (method === "GET") {
+        const folder = url.searchParams.get("folder")
+        if (folder === null) {
+          const approvals = core.repositories
+            .approvals()
+            .map(({ id, file, key, value, approvedAt }) => ({
+              id,
+              file,
+              key,
+              value,
+              approvedAt,
+            }))
+          return Response.json({ approvals })
+        }
+        if (folder === "") {
+          return problem(400, "query_invalid", "folder must not be empty.")
+        }
+        return Response.json(core.repositories.commands(folder))
+      }
+      if (method !== "POST") return null
+      const parsed = gitCommandApproveSchema.safeParse(await jsonOf(request))
+      if (!parsed.success) {
+        return problem(
+          400,
+          "body_invalid",
+          "The body needs `folder` and `commands`, each with `key`, `file` and `value`.",
+        )
+      }
+      try {
+        return Response.json(
+          core.repositories.approveCommands(
+            parsed.data.folder,
+            parsed.data.commands,
+          ),
+        )
+      } catch (error) {
+        if (error instanceof CommandChanged) {
+          return problem(409, "command_changed", error.message)
+        }
+        if (error instanceof CommandBlocked) {
+          return problem(400, "command_blocked", error.message)
+        }
+        throw error
+      }
+    }
+    const match = COMMAND_PATH.exec(url.pathname)
+    if (match === null || method !== "DELETE") return null
+    let id: string
+    try {
+      id = decodeURIComponent(match[1] ?? "")
+    } catch {
+      return problem(404, "path_unknown", "No such path.")
+    }
+    return core.repositories.removeApproval(id)
+      ? new Response(null, { status: 204 })
+      : problem(404, "approval_missing", "No approval has this id.")
+  }
+
   /** `PUT /v1/threads/:thread/seen`: raises the seen mark (protocol 5.16). */
   async function seen(request: Request, thread: string) {
     let body: unknown
@@ -829,6 +900,8 @@ export function startServer(options: ServerOptions): RunnerServer {
     }
     const repositories = await repositoryPaths(request, url)
     if (repositories !== null) return repositories
+    const commands = await commandPaths(request, url)
+    if (commands !== null) return commands
     const attachment = attachmentPath(core, request, url)
     if (attachment !== null) return attachment
     const paired = await hubPath(hub, request, url)

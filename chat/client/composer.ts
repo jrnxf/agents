@@ -578,6 +578,11 @@ export type Outgoing = {
   state: "sending" | "accepted" | "held" | "refused"
   /** The reason of a refusal, for the line under the message. */
   reason: string | null
+  /**
+   * The code of a refusal of the source. `git_command_unapproved` gives the
+   * line "Review" on the Mac (runner spec 5.11).
+   */
+  code?: string | null
 }
 
 /**
@@ -592,6 +597,7 @@ export function retryOutgoing(
     command: { ...outgoing.command, id: makeId() },
     state: "sending",
     reason: null,
+    code: null,
   }
 }
 

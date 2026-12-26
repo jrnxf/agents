@@ -13,6 +13,7 @@ import {
   type SetupStep,
 } from "@jrnxf/tiller/chat/protocol"
 
+import { GIT_COMMANDS_FOLDER } from "./git-commands"
 import { problem, type FakeModule } from "./http"
 
 import type { FakeStore } from "./store"
@@ -27,6 +28,8 @@ function listOf(store: FakeStore): Repository[] {
       const folder = summary.place.folder?.trim()
       if (folder) folders.add(folder)
     }
+    // The fixture repository of the git command approvals.
+    folders.add(GIT_COMMANDS_FOLDER)
     list = [...folders].map((folder) => row(folder, null, true))
     lists.set(store, list)
   }

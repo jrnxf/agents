@@ -1,6 +1,7 @@
 // The repository list of a runner and its trust marks (runner spec 5.11).
 // The paths are on the socket only: `GET` and `POST /v1/repositories`,
-// `PATCH` and `DELETE /v1/repositories/:id`. No command and no hub frame sets
+// `PATCH` and `DELETE /v1/repositories/:id`, and the approvals of git shell
+// settings below. No command and no hub frame sets
 // a mark (runner rule 9). Only the schemas live here. Each later field is
 // optional (rule 7), so an older app reads the answer of a newer runner.
 import { z } from "zod"
@@ -75,3 +76,111 @@ export const repositoryPatchSchema = z
   })
   .refine((body) => body.trust !== undefined || body.setup !== undefined)
 export type RepositoryPatch = z.infer<typeof repositoryPatchSchema>
+
+// The approvals of the git shell settings of a repository (runner spec
+// 5.11): `GET` and `POST /v1/repository-commands`, `DELETE
+// /v1/repository-commands/:id`. The paths are on the socket only, as the
+// marks are: no command and no hub frame approves (runner rule 9).
+
+/**
+ * One path that a shell setting names, as the runner reads it from the
+ * folder of the thread or from the root of the work tree. `kind` is what
+ * the path is now. `watched` is true when a thread can write it: the
+ * approval then pins its content, and each check compares it again.
+ * `changed` is true when it differs from each version that the owner
+ * approved.
+ */
+export const gitCommandFileSchema = z.looseObject({
+  /** The word of the command that names it. */
+  word: z.string(),
+  /** The absolute path that the runner read. */
+  path: z.string(),
+  kind: z.enum(["absent", "file", "folder", "other"]),
+  /** The SHA-256 of a watched file, or null. */
+  hash: z.string().nullable(),
+  watched: z.boolean(),
+  changed: z.boolean(),
+})
+export type GitCommandFile = z.infer<typeof gitCommandFileSchema>
+
+/**
+ * One shell setting of the repository of a folder: a command of its git
+ * config that is not one of the known tool shapes. `state` is `new` with no
+ * approval of this text, `changed` when a file that it names changed after
+ * the approval, `approved`, or `blocked` when no approval can take it (git
+ * puts a file of the work tree in the place of its program, or it names a
+ * path that the runner cannot read). `before` gives each approved text of
+ * the same file and key that the config no longer holds.
+ */
+export const gitCommandSchema = z.looseObject({
+  /** The key as git spells it (`alias.co`). */
+  key: z.string(),
+  /** The real absolute path of the config file that sets it. */
+  file: z.string(),
+  /** The command as the config file holds it. */
+  value: z.string(),
+  state: z.enum(["new", "changed", "approved", "blocked"]),
+  /** When the owner approved this text, in ms, or null. */
+  approvedAt: z.number().nullable(),
+  files: z.array(gitCommandFileSchema),
+  /** Each placeholder that git fills with a file of the work tree. */
+  placeholders: z.array(z.string()),
+  /** True when the runner cannot read the paths of the command. */
+  unread: z.boolean(),
+  before: z.array(z.string()),
+})
+export type GitCommand = z.infer<typeof gitCommandSchema>
+
+/** The answer of `GET` and `POST /v1/repository-commands` with a folder. */
+export const gitCommandListSchema = z.looseObject({
+  /** The real path of the folder. */
+  folder: z.string(),
+  commands: z.array(gitCommandSchema),
+})
+export type GitCommandList = z.infer<typeof gitCommandListSchema>
+
+/**
+ * The body of `POST /v1/repository-commands`: the texts that the screen
+ * showed, each with its files as the screen read them. The runner approves
+ * each one only when the config holds it now and each watched file has
+ * the same kind and hash, so a thread cannot swap a file between the read
+ * of the screen and the approval.
+ */
+export const gitCommandApproveSchema = z.looseObject({
+  folder: z.string().min(1),
+  commands: z
+    .array(
+      z.looseObject({
+        key: z.string().min(1),
+        file: z.string().min(1),
+        value: z.string(),
+        files: z.array(
+          z.looseObject({
+            path: z.string(),
+            kind: z.enum(["absent", "file", "folder", "other"]),
+            hash: z.string().nullable(),
+          }),
+        ),
+      }),
+    )
+    .min(1),
+})
+export type GitCommandApprove = z.infer<typeof gitCommandApproveSchema>
+
+/** One approval of the store, as `GET /v1/repository-commands` gives it. */
+export const gitCommandApprovalSchema = z.looseObject({
+  id: z.string(),
+  file: z.string(),
+  key: z.string(),
+  value: z.string(),
+  approvedAt: z.number(),
+})
+export type GitCommandApproval = z.infer<typeof gitCommandApprovalSchema>
+
+/** The answer of `GET /v1/repository-commands` with no folder. */
+export const gitCommandApprovalListSchema = z.looseObject({
+  approvals: z.array(gitCommandApprovalSchema),
+})
+export type GitCommandApprovalList = z.infer<
+  typeof gitCommandApprovalListSchema
+>

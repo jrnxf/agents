@@ -178,7 +178,12 @@ export function ProtocolThreadPage({
   // A hit of the log search opens the thread at its entry.
   const openAt = useRouterState({ select: (s) => s.location.state.openAt })
   return (
-    <ThreadActionsProvider client={client} threadId={threadId}>
+    <ThreadActionsProvider
+      client={client}
+      threadId={threadId}
+      folder={summary?.place.folder}
+      title={summary?.title}
+    >
       <ThreadView
         source={source}
         history={history}

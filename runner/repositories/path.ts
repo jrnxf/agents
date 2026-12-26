@@ -1,6 +1,7 @@
 // The path rule of the trust mark (runner spec 5.11). The store's first-start
 // step and the repository list share it.
 import { quotedName } from "@jrnxf/tiller/chat/protocol"
+import { createHash } from "node:crypto"
 import {
   closeSync,
   constants,
@@ -33,8 +34,11 @@ import {
   readConfig,
   submodulePaths,
   type Setting,
+  type ShellSetting,
 } from "./git-config"
 import { aclWrite, ownedAlone, stickyKeeps, type Seen } from "./owner"
+
+import type { CommandPin } from "../store/approved-commands"
 
 /**
  * True when a mark on `mark` covers `path`: the same folder, or a folder
@@ -189,8 +193,9 @@ function alone(
  * from which the refusal names that file, or null. `main` is the work tree
  * that `core.worktree` of the common git folder of a linked worktree names
  * (`configWorkTree`), or null. `asks` gives each shell setting of each
- * config that the check read (`ConfigPaths`). `failed` keeps the first
- * cause of a refusal (`fail`).
+ * config that the check read (`ConfigPaths`), with its state (`Ask`), and
+ * `approved` gives the pins of an approval of the owner (`Approvals`).
+ * `failed` keeps the first cause of a refusal (`fail`).
  */
 type Check = {
   seen: Seen[]
@@ -204,8 +209,50 @@ type Check = {
   file: string | null
   root: string | null
   main: string | null
-  asks: (Setting & { value: string })[]
+  asks: Ask[]
+  approved: Approvals
   failed: Failure | null
+}
+
+/**
+ * The pins of the approval of one text of one key in one config file, at
+ * its real path, or null when the owner did not approve it.
+ */
+export type Approvals = (
+  file: string,
+  key: string,
+  value: string,
+) => readonly CommandPin[] | null
+
+const noApprovals: Approvals = () => null
+
+/**
+ * One path that a shell setting names, from one folder where it runs:
+ * `kind` is what it is now, with the SHA-256 of a file as `hash`, which is
+ * null for a path that no thread can write (`watched` false). `changed` is
+ * true when a watched file or folder matches no pin of the approval.
+ */
+export type AskFile = {
+  word: string
+  path: string
+  kind: "absent" | "file" | "folder" | "other"
+  hash: string | null
+  watched: boolean
+  changed: boolean
+}
+
+/**
+ * A shell setting with what the check found: `real`, the real path of its
+ * config file, or null when it is not absolute or not there, `files`, and
+ * `state`: `new` with no approval of the text, `changed` when a watched
+ * path changed after it, `approved`, or `blocked` when no approval can
+ * take it (`ShellSetting.blocked`, a path that is not a file, a folder or
+ * absent, or no real path).
+ */
+export type Ask = ShellSetting & {
+  real: string | null
+  files: AskFile[]
+  state: "new" | "changed" | "approved" | "blocked"
 }
 
 /**
@@ -219,7 +266,10 @@ const noWriter: WriterOf = () => null
 /** The device and the inode of a folder, which name it in each spelling. */
 type Id = { dev: bigint; ino: bigint }
 
-function newCheck(writerOf: WriterOf = noWriter): Check {
+function newCheck(
+  writerOf: WriterOf = noWriter,
+  approved: Approvals = noApprovals,
+): Check {
   return {
     seen: [],
     left: LOADED_LIMIT,
@@ -234,6 +284,7 @@ function newCheck(writerOf: WriterOf = noWriter): Check {
     main: null,
     asks: [],
     failed: null,
+    approved,
   }
 }
 
@@ -1009,12 +1060,172 @@ function inRepository(way: string, common: string): boolean {
   return found === null || covers(spelled(found.common), spelled(common))
 }
 
+/** The largest file that a pin reads. A larger one cannot be approved. */
+export const PIN_LIMIT = 64 * 1024 * 1024
+
+/**
+ * The SHA-256 of each file that `fingerprint` read, by its device and inode,
+ * with its size, modify time and change time then. A thread can grow a
+ * watched file to near `PIN_LIMIT`, and each check reads it again.
+ */
+const HASHES = new Map<string, { seen: string; hash: string }>()
+const HASHES_KEPT = 4096
+
+/**
+ * What the path `path` is now, with the SHA-256 of a file, through each
+ * link. It opens with `O_NONBLOCK` and reads only a regular file, so a FIFO
+ * that a thread puts there does not hold the check. A path that is not
+ * there is absent. A FIFO, a device, a socket, a file that the runner
+ * cannot read and a file over `PIN_LIMIT` are `other`.
+ */
+function fingerprint(path: string): Pick<AskFile, "kind" | "hash"> {
+  let fd: number
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === "ENOENT" || code === "ENOTDIR"
+      ? { kind: "absent", hash: null }
+      : { kind: "other", hash: null }
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true })
+    if (stat.isDirectory()) return { kind: "folder", hash: null }
+    if (!stat.isFile() || stat.size > BigInt(PIN_LIMIT)) {
+      return { kind: "other", hash: null }
+    }
+    // No process of the user can set the change time of a file, so a file
+    // with the same one holds the same bytes.
+    const id = `${stat.dev}:${stat.ino}`
+    const seen = `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+    const known = HASHES.get(id)
+    if (known?.seen === seen) return { kind: "file", hash: known.hash }
+    const hash = createHash("sha256")
+    const chunk = Buffer.alloc(1024 * 1024)
+    let read = 0
+    for (;;) {
+      const got = readSync(fd, chunk, 0, chunk.length, null)
+      if (got === 0) break
+      read += got
+      // The file grew after the stat.
+      if (read > PIN_LIMIT) return { kind: "other", hash: null }
+      hash.update(chunk.subarray(0, got))
+    }
+    const digest = hash.digest("hex")
+    if (HASHES.size >= HASHES_KEPT) HASHES.clear()
+    HASHES.set(id, { seen, hash: digest })
+    return { kind: "file", hash: digest }
+  } catch {
+    return { kind: "other", hash: null }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** The kind of a path that no thread can write, with no hash. */
+function kindOf(path: string): AskFile["kind"] {
+  try {
+    const stat = statSync(path)
+    if (stat.isDirectory()) return "folder"
+    return stat.isFile() ? "file" : "other"
+  } catch {
+    return "absent"
+  }
+}
+
+/** The real path of an absolute config file, or null. */
+function realFile(file: string): string | null {
+  if (!isAbsolute(file)) return null
+  try {
+    return realpathSync(file)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The shell setting `one` with what the check finds (`Ask`), on each use
+ * (runner spec 5.11). Each path of its words counts from each folder in
+ * `from`. A path that no thread can write keeps the rule of a program
+ * (`ownProgram`): the owner's alone, or nothing. A path that a thread can
+ * write is watched: an approval pins it, and it must match a pin of the
+ * approval of this text now. A word that names nothing passes, as it runs
+ * no file, so a word that is not a path (`feature/x`) asks nothing more.
+ * Null when a path fails the rule of a program, which no approval lifts.
+ */
+function askOf(
+  one: ShellSetting,
+  from: ReadonlySet<string>,
+  check: Check,
+): Ask | null {
+  const files: AskFile[] = []
+  for (const word of one.paths) {
+    for (const folder of from) {
+      // No `resolve`, as in `exposed`: `..` counts from the target of a link.
+      const path = isAbsolute(word) ? word : `${folder}${sep}${word}`
+      if (files.some((file) => file.path === path)) continue
+      const watched = follow(path).ways.some(
+        (way) => check.writerOf(way) !== null,
+      )
+      if (!watched) {
+        if (!ownProgram(folder, word, check)) return null
+        files.push({
+          word,
+          path,
+          kind: kindOf(path),
+          hash: null,
+          watched,
+          changed: false,
+        })
+        continue
+      }
+      files.push({ word, path, ...fingerprint(path), watched, changed: false })
+    }
+  }
+  const real = realFile(one.file)
+  // A folder that a thread can write and that the command runs (`python3
+  // ./app` runs `app/__main__.py`) holds files that no pin covers.
+  const blocked =
+    one.blocked ||
+    real === null ||
+    files.some(
+      (file) =>
+        file.kind === "other" ||
+        (file.watched &&
+          file.kind === "folder" &&
+          one.runs.includes(file.word)),
+    )
+  const pins = real === null ? null : check.approved(real, one.key, one.value)
+  if (pins !== null) {
+    for (const file of files) {
+      if (!file.watched || file.kind === "absent") continue
+      file.changed = !pins.some(
+        (pin) =>
+          pin.word === file.word &&
+          pin.kind === file.kind &&
+          (pin.kind === "folder" || pin.hash === file.hash),
+      )
+    }
+  }
+  const state = blocked
+    ? "blocked"
+    : pins === null
+      ? "new"
+      : files.some((file) => file.changed)
+        ? "changed"
+        : "approved"
+  return { ...one, real, files, state }
+}
+
 /**
  * True when each file and folder that the config of the git folder `gitDir`
  * names, read with git in the folder `base`, is the owner's alone: each
  * config file that git reads, each included file, each entry below
- * `core.hooksPath`, and each program that a command of the config names by
- * its path, and no thread can write a local repository that a remote names
+ * `core.hooksPath`, and each program that a command of a known tool names
+ * by its path. Each shell setting goes to `check.asks` with its state
+ * (`askOf`): a path that no thread can write keeps the rule of a program,
+ * and a path that a thread can write must match the approval. No thread
+ * can write a local repository that a remote names
  * (each path that git can take there, `repositoryWays`) or an old remote
  * file of the common git folder `common` (`legacyRemotes`). A link to no
  * path on the way to such a repository, outside the work tree, fails closed.
@@ -1046,14 +1257,18 @@ function ownConfig(
   if (legacy === null) return fail(check, "config", base)
   const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return fail(check, "config", base)
-  const ask = (one: Setting & { value: string }) => {
+  const ask = (one: ShellSetting): boolean => {
     const has = check.asks.some(
       (it) =>
         it.key === one.key && it.file === one.file && it.value === one.value,
     )
-    if (!has) check.asks.push(one)
+    if (has) return true
+    const found = askOf(one, from, check)
+    if (found === null) return false
+    check.asks.push(found)
+    return true
   }
-  for (const one of named.asks) ask(one)
+  for (const one of named.asks) if (!ask(one)) return false
   const folders = [base, gitDir, common, check.root, check.main]
     .filter((one) => one !== null)
     .map(spelled)
@@ -1061,7 +1276,17 @@ function ownConfig(
     const inside = (way: string) =>
       folders.some((folder) => covers(folder, way)) || inRepository(way, common)
     if (follow(program).ways.some(inside)) {
-      for (const one of settings) ask(one)
+      for (const one of settings) {
+        const setting = {
+          ...one,
+          paths: [program],
+          runs: [program],
+          unread: false,
+          placeholders: [],
+          blocked: false,
+        }
+        if (!ask(setting)) return false
+      }
     }
   }
   if (
@@ -1385,17 +1610,19 @@ function ownAbove(real: string, check: Check): boolean {
  * old remote file that names such a path, when no key does.
  */
 export type Owned =
-  | { own: true }
+  /** `asks`: each shell setting of the repository, each one approved. */
+  | { own: true; asks?: Ask[] }
   | {
       own: false
       writer: string | null
       settings: Setting[]
       file?: string
       /**
-       * Each shell setting of the repository, when each check passes but
-       * these: the thread is refused with its keys and files.
+       * Each shell setting of the repository with its state, when each
+       * check passes but one that the owner has not approved: the thread is
+       * refused with their keys and files.
        */
-      asks?: (Setting & { value: string })[]
+      asks?: Ask[]
       /**
        * The cause, when a check of the folders or the git setup failed
        * and no thread writes the git folder (`Failure`).
@@ -1418,10 +1645,11 @@ export function ownPath(
   real: string,
   mark: string,
   writerOf: WriterOf = noWriter,
+  approved: Approvals = noApprovals,
 ): Owned {
   const no: Owned = { own: false, writer: null, settings: [] }
   if (!covers(mark, real)) return no
-  const check = newCheck(writerOf)
+  const check = newCheck(writerOf, approved)
   const refused = (failed: Failure): Owned => ({ ...no, failed })
   let folder = real
   for (;;) {
@@ -1435,7 +1663,11 @@ export function ownPath(
   }
   const failed = refusalOf(real, mark, check)
   if (failed === null) {
-    if (check.asks.length === 0) return { own: true }
+    if (check.asks.every((one) => one.state === "approved")) {
+      return check.asks.length === 0
+        ? { own: true }
+        : { own: true, asks: check.asks }
+    }
     return { own: false, writer: null, settings: [], asks: check.asks }
   }
   if (check.writer === null) return refused(failed)

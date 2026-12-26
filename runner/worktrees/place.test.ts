@@ -460,6 +460,18 @@ test("an archive removes a worktree whose snapshot failed", async () => {
   sh(main, "config", "filter.broken.clean", "false")
   sh(main, "config", "filter.broken.required", "true")
   writeFileSync(join(main, ".git", "info", "attributes"), "* filter=broken\n")
+  // The owner approves the filter: an archive runs no git in a folder that
+  // the trust check refuses.
+  const listed = h.core.repositories.commands(main).commands
+  h.core.repositories.approveCommands(
+    main,
+    listed.map(({ key, file, value, files }) => ({
+      key,
+      file,
+      value,
+      files: files.map(({ path, kind, hash }) => ({ path, kind, hash })),
+    })),
+  )
 
   const refused = await h.core.command(archive(thread))
   expect(refused).toMatchObject({
@@ -478,6 +490,26 @@ test("an archive removes a worktree whose snapshot failed", async () => {
   truncateSync(big, 101 * 1024 * 1024)
   expect((await h.core.command(archive(thread))).state).toBe("accepted")
   expect(existsSync(big)).toBe(true)
+  expect(snapshotOf(main, thread)).toBeNull()
+  expect(summary(h, thread)?.archived).toBe(true)
+  expect(summary(h, thread)?.worktree?.removed).toBe(false)
+})
+
+// The snapshot runs `git add`, which runs each clean filter of the config:
+// an unapproved filter would run as the owner.
+test("an archive runs no git in a repository that the trust check refuses", async () => {
+  const { main } = repository()
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  writeFileSync(join(folder, "README.md"), "changed\n")
+  const ran = join(main, "ran")
+  sh(main, "config", "filter.x.clean", `touch ${ran}; cat`)
+  writeFileSync(join(main, ".git", "info", "attributes"), "* filter=x\n")
+
+  expect((await h.core.command(archive(thread))).state).toBe("accepted")
+  expect(existsSync(ran)).toBe(false)
+  expect(readFileSync(join(folder, "README.md"), "utf8")).toBe("changed\n")
   expect(snapshotOf(main, thread)).toBeNull()
   expect(summary(h, thread)?.archived).toBe(true)
   expect(summary(h, thread)?.worktree?.removed).toBe(false)

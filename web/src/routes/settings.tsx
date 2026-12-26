@@ -19,6 +19,7 @@ import { readsMacRunner } from "@/api/runner-settings"
 import { DevicesGroup } from "@/components/access/devices-group"
 import { AcpAgentsSetting } from "@/components/acp-agents-setting"
 import { AppIconSetting } from "@/components/app-icon-setting"
+import { GitCommandsGroup } from "@/components/git-commands-setting"
 import { HubSettings } from "@/components/hub-settings"
 import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
@@ -382,10 +383,14 @@ function LowerGroups() {
           <SettingsGroup label="Repositories" data-slot="repositories">
             <RepositoryMarksSetting />
           </SettingsGroup>
-          <SettingsGroup label="This device" data-slot="this-device">
-            <SignOutSetting />
-          </SettingsGroup>
         </>
+      )}
+      {/* The approvals live on the runner of this Mac (runner spec 5.11). */}
+      {readsMacRunner && <GitCommandsGroup />}
+      {readsHost && (
+        <SettingsGroup label="This device" data-slot="this-device">
+          <SignOutSetting />
+        </SettingsGroup>
       )}
     </>
   )

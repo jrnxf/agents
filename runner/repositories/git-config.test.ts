@@ -120,7 +120,7 @@ test("each config file, included file, hooks folder and program of a config coun
     "",
   ].join("\0")
   const paths = configPaths(text, "/home/user")
-  expect(paths).toEqual({
+  expect({ ...paths, programs: allPaths(paths).toSorted() }).toEqual({
     files: [
       ".git/config",
       ".git/../../inc/a.cfg",
@@ -170,7 +170,9 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/authors.sh",
       "/srv/w/remote.sh",
       "/srv/w/Rewrite.sh",
-    ],
+      // An alias with no `!` runs git, and the path it names counts too.
+      "src/main.ts",
+    ].toSorted(),
     asks: expect.any(Array),
     tools: new Map(),
     unsafe: false,
@@ -301,8 +303,14 @@ test("a config path that the rule cannot read is unsafe", () => {
 // or the hook of `git gc`, nor the path after an option letter
 // (`env -S/srv/x`), so git ran a script that another user could write.
 test("a hook of the config, a path after an option letter, and a quoted script count", () => {
-  const programs = (key: string, value: string) =>
-    configPaths(["file:.git/config", `${key}\n${value}`, ""].join("\0"), "/h")
+  const programs = (key: string, value: string) => ({
+    programs: allPaths(
+      configPaths(
+        ["file:.git/config", `${key}\n${value}`, ""].join("\0"),
+        "/h",
+      ),
+    ),
+  })
   expect(programs("hook.lint.command", "/srv/w/lint.sh").programs).toEqual([
     "/srv/w/lint.sh",
   ])
@@ -421,7 +429,7 @@ test("each known tool value passes", () => {
     for (const value of ["~/bin/git-crypt clean", `"~/bin/git-crypt" clean`]) {
       const key = "filter.git-crypt.clean"
       expect(read(key, value).asks).toEqual([
-        { key, file: "/r/.git/config", value },
+        expect.objectContaining({ key, file: "/r/.git/config", value }),
       ])
     }
   })
@@ -541,7 +549,7 @@ test("each other command is a shell setting", () => {
       expect({ key, value, asks, unsafe, commands }).toEqual({
         key,
         value,
-        asks: [{ key, file: "/r/.git/config", value }],
+        asks: [expect.objectContaining({ key, file: "/r/.git/config", value })],
         unsafe: false,
         commands: true,
       })
@@ -550,6 +558,11 @@ test("each other command is a shell setting", () => {
   // A submodule update with no `!` runs no command.
   expect(read("submodule.lib.update", "rebase").asks).toEqual([])
 })
+
+/** Each path of a config check: its programs, then the paths of its asks. */
+function allPaths(paths: ReturnType<typeof configPaths>): string[] {
+  return [...paths.programs, ...paths.asks.flatMap((one) => one.paths)]
+}
 
 /** The config of `/r` with the one setting `key` = `value`. */
 function readOne(key: string, value: string) {
@@ -570,7 +583,7 @@ test("the lfs keys count as shell settings", () => {
     const { asks, commands } = readOne(key, value)
     expect({ key, asks, commands }).toEqual({
       key,
-      asks: [{ key, file: "/r/.git/config", value }],
+      asks: [expect.objectContaining({ key, file: "/r/.git/config", value })],
       commands: true,
     })
   }
@@ -582,7 +595,13 @@ test("a large fsmonitor number is a command", () => {
     const { asks, commands } = readOne("core.fsmonitor", value)
     expect({ value, asks, commands }).toEqual({
       value,
-      asks: [{ key: "core.fsmonitor", file: "/r/.git/config", value }],
+      asks: [
+        expect.objectContaining({
+          key: "core.fsmonitor",
+          file: "/r/.git/config",
+          value,
+        }),
+      ],
       commands: true,
     })
   }
@@ -621,7 +640,7 @@ test("a git-crypt program inside a git folder is refused", () => {
     const value = `"${program}" clean`
     const { asks, commands } = readOne(key, value)
     expect({ asks, commands }).toEqual({
-      asks: [{ key, file: "/r/.git/config", value }],
+      asks: [expect.objectContaining({ key, file: "/r/.git/config", value })],
       commands: true,
     })
   } finally {
@@ -637,7 +656,7 @@ test("an assignment word as the program is a shell setting", () => {
     const value = "NAME=/usr/local/bin/git-crypt clean"
     const { asks, commands } = readOne(key, value)
     expect({ asks, commands }).toEqual({
-      asks: [{ key, file: "/r/.git/config", value }],
+      asks: [expect.objectContaining({ key, file: "/r/.git/config", value })],
       commands: true,
     })
   })
@@ -651,7 +670,7 @@ test("each folder of a search path counts", () => {
       ["file:.git/config", `core.editor\n${value}`, ""].join("\0"),
       "/h",
     )
-  expect(paths("PATH=/usr/bin:/srv/w edit").programs).toContain("/srv/w")
+  expect(allPaths(paths("PATH=/usr/bin:/srv/w edit"))).toContain("/srv/w")
   expect(paths("PATH=/usr/bin:bin edit").asks).toHaveLength(1)
 })
 
@@ -665,7 +684,7 @@ test("a value that git runs with no shell counts as git splits it", () => {
   ]
   for (const [key, value, path] of cases) {
     const text = ["file:.git/config", `${key}\n${value}`, ""].join("\0")
-    expect(configPaths(text, "/h").programs).toContain(path ?? "")
+    expect(allPaths(configPaths(text, "/h"))).toContain(path ?? "")
   }
 })
 
@@ -674,7 +693,7 @@ test("a value that git runs with no shell counts as git splits it", () => {
 test("a git in the command drops the mark of its own alias", () => {
   const value = "git -c alias.y=!/srv/w/a y"
   const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
-  expect(configPaths(text, "/h").programs).toContain("/srv/w/a")
+  expect(allPaths(configPaths(text, "/h"))).toContain("/srv/w/a")
 })
 
 // Bug: the rule read each path that starts with a `~` as a path of the home
@@ -682,12 +701,61 @@ test("a git in the command drops the mark of its own alias", () => {
 test("a home path that a shell keeps as it is counts from the work tree", () => {
   const value = "~'/a'"
   const text = ["file:.git/config", `core.editor\n${value}`, ""].join("\0")
-  expect(configPaths(text, "/h").programs).toContain("~/a")
+  expect(allPaths(configPaths(text, "/h"))).toContain("~/a")
 })
 
 // Bug: the rule read a credential helper with no mark as the path it names,
 // but git runs it as a command of its own, from another path.
 test("a credential helper counts as the command that git runs", () => {
   const text = ["file:.git/config", "credential.helper\nlnk/a", ""].join("\0")
-  expect(configPaths(text, "/h").programs).toContain("git-credential-lnk/a")
+  expect(allPaths(configPaths(text, "/h"))).toContain("git-credential-lnk/a")
+})
+
+// Git runs a placeholder in the program place as the file of the work tree
+// that it names, so no approval can take it. A placeholder after the
+// program is the data of the command.
+test("a placeholder as the program blocks a shell setting", () => {
+  const ask = (key: string, value: string) => readOne(key, value).asks[0]
+  expect(ask("filter.x.clean", "%f")).toMatchObject({
+    blocked: true,
+    placeholders: ["%f"],
+  })
+  expect(ask("merge.x.driver", "true; %A")).toMatchObject({ blocked: true })
+  expect(ask("filter.x.clean", "env A=1 %f")).toMatchObject({ blocked: true })
+  expect(ask("filter.x.clean", "sh ./clean.sh %f")).toMatchObject({
+    blocked: false,
+    placeholders: ["%f"],
+    paths: ["./clean.sh"],
+  })
+  // `%%` is a plain `%`, and an alias has no placeholders.
+  expect(ask("filter.x.clean", "%%f")).toMatchObject({ blocked: false })
+  expect(ask("alias.x", "!%f")).toMatchObject({
+    blocked: false,
+    placeholders: [],
+  })
+})
+
+// Each case is a way a thread could make an approved text run new code
+// (the security review of the approval).
+test("a shell setting that moves or feeds a placeholder to a shell is blocked", () => {
+  const ask = (key: string, value: string) => readOne(key, value).asks[0]
+  // The script of an interpreter is a run path, with or without a `/`.
+  expect(ask("alias.x", "!sh run.sh")).toMatchObject({
+    blocked: false,
+    paths: ["run.sh"],
+    runs: ["run.sh"],
+  })
+  expect(ask("alias.x", "!python3 -m tools.lint")).toMatchObject({
+    blocked: false,
+    paths: ["tools/lint.py", "tools/lint"],
+  })
+  // A `cd` or a `-C` makes each later path resolve from another folder.
+  expect(ask("alias.x", "!cd tools && ./run")).toMatchObject({ blocked: true })
+  expect(ask("alias.x", "!git -C tools log")).toMatchObject({ blocked: true })
+  // A placeholder an interpreter reads is code from the work tree.
+  expect(ask("filter.x.clean", "sh %f")).toMatchObject({ blocked: true })
+  expect(ask("filter.x.clean", "sh < %f")).toMatchObject({ blocked: true })
+  // git adds the file to a textconv command.
+  expect(ask("diff.x.textconv", "sh")).toMatchObject({ blocked: true })
+  expect(ask("diff.x.textconv", "cat")).toMatchObject({ blocked: false })
 })

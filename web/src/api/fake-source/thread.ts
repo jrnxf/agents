@@ -30,6 +30,7 @@ import {
 } from "@jrnxf/tiller/chat/protocol"
 
 import { ownerGit } from "./git"
+import { unapprovedCreate } from "./git-commands"
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { fakeModels } from "./providers"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
@@ -652,6 +653,10 @@ async function commands(
     // As `runner/thread/host.ts`: no thread in a folder with no mark.
     const untrusted = untrustedCreate(store, command)
     if (untrusted !== null) return Response.json(untrusted)
+    // As `runner/thread/host.ts`: no thread while a git shell setting of
+    // the repository waits for the owner's yes.
+    const unapproved = unapprovedCreate(store, command)
+    if (unapproved !== null) return Response.json(unapproved)
     const made = create(store, command)
     made.thread.kept.set(command.id, { command, receipt: made.receipt })
     return Response.json(made.receipt)

@@ -17,10 +17,12 @@ import { ownerTool, trustedFile, trustedPath } from "../system/tools"
  * absolute, or relative to the folder where git runs. A relative path keeps
  * its `..` parts, because a `..` after a link goes to the folder above the
  * target of the link. `programs` gives the program of each command of a
- * known tool (`commandPaths`) that names it by its path, each path that
- * the reader finds in each other command (`addCommand`), and each path of
+ * known tool (`commandPaths`) that names it by its path, and each path of
  * an `ext::` address. `asks` gives each shell setting: a command that is
- * not one of the known tool shapes, with its key, its file and its text.
+ * not one of the known tool shapes, with its key, its file, its text and
+ * each path that the reader finds in it (`addCommand`). Those paths are
+ * not in `programs`: the trust rule checks them at each use of an approval
+ * of the owner.
  * `tools` gives the setting of each program of a known tool by its path
  * (`commandPaths`), so that the trust rule can check where it is.
  * `unsafe` is true when the config holds an `includeIf`, whose file git may
@@ -47,7 +49,7 @@ export type ConfigPaths = {
   files: string[]
   hooks: string[]
   programs: string[]
-  asks: CommandSetting[]
+  asks: ShellSetting[]
   tools: Map<string, CommandSetting[]>
   unsafe: boolean
   commands: boolean
@@ -68,6 +70,27 @@ export type Setting = { key: string; file: string }
  * holds it.
  */
 export type CommandSetting = Setting & { value: string }
+
+/**
+ * A shell setting (`ConfigPaths.asks`): its key, file and text, `paths`,
+ * each path that the reader finds in its words (`addCommand`), absolute or
+ * relative to the folder where the command runs, `unread`, true when the
+ * reader cannot know each path (a `$`, a backtick), `placeholders`, each
+ * placeholder that git fills with a file of the work tree (`%f`), and
+ * `blocked`, true when git puts that file in the place of the program,
+ * where no approval can pin it.
+ */
+export type ShellSetting = CommandSetting & {
+  paths: string[]
+  /**
+   * The words of `paths` that the command runs: a program named by its
+   * path, and a script that an interpreter runs (`runShape`).
+   */
+  runs: string[]
+  unread: boolean
+  placeholders: string[]
+  blocked: boolean
+}
 
 /**
  * The keys whose value is a command that git runs (git-config(1)): a
@@ -471,6 +494,172 @@ function commandPaths(
   return true
 }
 
+/**
+ * The keys whose command git gives a file of the work tree through a
+ * placeholder: `%f` of a filter and of a git-lfs extension, and each one of
+ * a merge driver (`%O`, `%A`, `%B`, `%L`, `%P`, `%S`, `%X`, `%Y`).
+ */
+const PLACEHOLDER_KEY =
+  /^(filter\..+\.(clean|smudge)|merge\..+\.driver|lfs\.extension\..+\.(clean|smudge))$/s
+
+/** True when a word holds a placeholder: a `%` and a letter, not `%%`. */
+function placeholderIn(word: string): boolean {
+  return /%[A-Za-z]/.test(word.replaceAll("%%", ""))
+}
+
+/** Each placeholder of the command of a `PLACEHOLDER_KEY` key, once. */
+function placeholdersOf(key: string, command: string): string[] {
+  if (!PLACEHOLDER_KEY.test(key)) return []
+  return [...new Set(command.replaceAll("%%", "").match(/%[A-Za-z]/g) ?? [])]
+}
+
+/** The words that a shell skips before the program of a command. */
+const BEFORE_PROGRAM = new Set([
+  "!",
+  "exec",
+  "command",
+  "env",
+  "nohup",
+  "time",
+  "if",
+  "then",
+  "else",
+  "elif",
+  "while",
+  "until",
+  "do",
+])
+
+/**
+ * The simple commands of a shell command: its text split at each `;`, `&`,
+ * `|`, `(`, `)`, `{`, `}` and line break outside quotes, with a leading `!`
+ * dropped. It splits at more places than a shell does, which only asks the
+ * owner for less.
+ */
+function simpleCommands(command: string): string[] {
+  const parts: string[] = []
+  let part = ""
+  let quote: string | null = null
+  for (let at = 0; at < command.length; at += 1) {
+    const char = command[at] ?? ""
+    if (quote !== null) {
+      if (char === quote) quote = null
+      part += char
+    } else if (char === "'" || char === '"') {
+      quote = char
+      part += char
+    } else if (char === "\\" && at + 1 < command.length) {
+      part += char + (command[at + 1] ?? "")
+      at += 1
+    } else if (/[;&|(){}\n]/.test(char)) {
+      parts.push(part)
+      part = ""
+    } else part += char
+  }
+  parts.push(part)
+  return parts.map((one) => one.trimStart().replace(/^!/, ""))
+}
+
+/**
+ * The programs that run the file or the code they get as their first
+ * word that is not an option, from the folder where they run when it has
+ * no `/` (`sh run.sh`, `python3 app`, `. ./env.sh`).
+ */
+const INTERPRETER =
+  /^(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|python[0-9.]*|pypy[0-9]*|node|nodejs|bun|deno|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|luajit|tclsh|wish|osascript|Rscript|[gmn]?awk|source|\.|eval|xargs)$/
+
+/** The options of an interpreter whose next word is code or a file it runs. */
+const CODE_OPTION = /^(-[a-zA-Z]*[cefrm]|--eval|--command|--file|--module)$/
+
+/**
+ * The options that make a command run in another folder, so a relative path
+ * of the text would count from a folder that the check does not know.
+ */
+const MOVE_WORD =
+  /^(cd|pushd|popd|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--directory(=.*)?|--chdir(=.*)?)$/
+
+/** The keys whose program git gives the file of the work tree as its last word. */
+const APPENDS_FILE = /^(diff\..+\.(textconv|command)|diff\.external)$/s
+
+/**
+ * How the command `command` of the key `key` runs files (runner spec
+ * 5.11). `runs`: each word in the place of a program (`BEFORE_PROGRAM`
+ * and `NAME=value` words skipped), and each word that an interpreter runs:
+ * its first word that is not an option, or the word after an option that
+ * takes code or a file (`sh -c`, `awk -f`). `scripts`: the words that an
+ * interpreter runs, which name a file from the folder where the command
+ * runs even with no `/`, and the files of a Python module. `blocked`: no
+ * approval can take the command, as it runs a file that the check cannot
+ * pin. That is a placeholder that git fills with a file of the work tree
+ * in a place that runs (`%f`, `sh %f`, `sh < %f`, and an interpreter as the
+ * program of a key whose program gets that file as its last word), or a
+ * move to another folder (`cd`, `git -C`), from which each relative path of
+ * the text counts.
+ */
+function runShape(
+  key: string,
+  command: string,
+): { runs: Set<string>; scripts: string[]; blocked: boolean } {
+  const runs = new Set<string>()
+  const scripts: string[] = []
+  let blocked = false
+  const placeholders = PLACEHOLDER_KEY.test(key) || APPENDS_FILE.test(key)
+  const text = APPENDS_FILE.test(key) ? `${command} %f` : command
+  for (const part of simpleCommands(text)) {
+    const words = wordsOf(part)
+    if (words.some((word) => MOVE_WORD.test(word))) blocked = true
+    const at = words.findIndex(
+      (word) =>
+        !BEFORE_PROGRAM.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/s.test(word),
+    )
+    const program = words[at]
+    if (program === undefined) continue
+    runs.add(program)
+    const ran = [program]
+    if (INTERPRETER.test(program.split("/").at(-1) ?? "")) {
+      // A redirect gives the interpreter its code on its input.
+      if (placeholders && /<[^<]*%[A-Za-z]/.test(part.replaceAll("%%", ""))) {
+        blocked = true
+      }
+      for (let next = at + 1; next < words.length; next += 1) {
+        const word = words[next] ?? ""
+        if (CODE_OPTION.test(word)) {
+          const code = words[next + 1]
+          if (code !== undefined) ran.push(code)
+          if (word.endsWith("m") || word === "--module") {
+            const module = (code ?? "").replaceAll(".", "/")
+            scripts.push(`${module}.py`, module)
+            runs.add(`${module}.py`).add(module)
+          } else if (code !== undefined) {
+            scripts.push(code)
+            runs.add(code)
+          }
+          break
+        }
+        if (word.startsWith("-")) continue
+        ran.push(word)
+        scripts.push(word)
+        runs.add(word)
+        break
+      }
+    }
+    if (placeholders && ran.some((word) => placeholderIn(word))) blocked = true
+  }
+  return {
+    runs,
+    // A placeholder, an option and a word with a `$` name no file to pin.
+    scripts: scripts.filter(
+      (word) =>
+        word !== "" &&
+        !word.startsWith("-") &&
+        !/\s/.test(word) &&
+        !/[$`]/.test(word) &&
+        !placeholderIn(word),
+    ),
+    blocked,
+  }
+}
+
 /** A path that git reads from a config value: `~/` is the home folder. */
 function expandHome(value: string, home: string): string {
   return value.startsWith("~/") ? `${home}/${value.slice(2)}` : value
@@ -554,7 +743,7 @@ export function configPaths(
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
-  const asks: CommandSetting[] = []
+  const asks: ShellSetting[] = []
   const tools = new Map<string, CommandSetting[]>()
   const keys = new Map<string, Setting[]>()
   const remotes = new Set<string>()
@@ -671,19 +860,17 @@ export function configPaths(
       // Git reads a switch value of `core.fsmonitor` and runs nothing.
       if (key === "core.fsmonitor" && SWITCH.test(value)) continue
       const mine = new Set<string>()
-      if (!commandPaths(key, value, mine)) {
-        asks.push({ key: named, file, value })
-        // The paths that the reader finds keep their check, for each
-        // command that it read before: an alias with no `!` is not one.
-        if (!ALIAS_KEY.test(key) || value.trimStart().startsWith("!")) {
-          addCommand(value, home, mine)
-        }
-      } else {
+      // The paths of a shell setting go with its ask, not to `programs`:
+      // the trust rule checks them after the owner's approval, and pins
+      // each one that a thread can write (`path.ts`).
+      const shell = !commandPaths(key, value, mine)
+      if (!shell) {
         for (const path of mine) {
           const settings = tools.get(path) ?? []
           tools.set(path, [...settings, { key: named, file, value }])
         }
       }
+      const unread = shell && !addCommand(value, home, mine)
       // Git expands `~/` in some of these keys only, so each path counts
       // with and without it.
       for (const word of plainWordsOf(key, value)) {
@@ -703,8 +890,23 @@ export function configPaths(
       ) {
         unsafe = true
       }
-      for (const path of mine) programs.add(path)
-      keyOf(mine, named, file)
+      if (shell) {
+        const shape = runShape(key, value)
+        for (const word of shape.scripts) mine.add(word)
+        asks.push({
+          key: named,
+          file,
+          value,
+          paths: [...mine],
+          runs: [...mine].filter((word) => shape.runs.has(word)),
+          unread,
+          placeholders: placeholdersOf(key, value),
+          blocked: shape.blocked,
+        })
+      } else {
+        for (const path of mine) programs.add(path)
+        keyOf(mine, named, file)
+      }
       commands = true
     }
   }
