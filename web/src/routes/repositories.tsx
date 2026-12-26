@@ -260,27 +260,31 @@ function useProfileWaits() {
 const ADD_RUNNER_DOWN =
   "The runner did not answer. Add it again when it answers."
 
-/** The toast of each step that can fail, by its fixed id. */
-const ADD_FAILED = {
-  folder: "add-repository-folder-failed",
-  add: "add-repository-failed",
-  list: "add-repository-list-failed",
-} as const
+/** A step of "Add a repository" that can fail, with a toast of its own. */
+type AddStep = "folder" | "add" | "list"
+
+/** The id of the toast that each step shows now, if any. */
+const shownToast: Partial<Record<AddStep, string>> = {}
+
+/** Closes the toast of a step, if one shows. */
+function closeAddToast(step: AddStep) {
+  const id = shownToast[step]
+  if (id === undefined) return
+  delete shownToast[step]
+  toast.close(id)
+}
 
 /**
  * Why an add or the list read after it failed, in a toast: it shows at any
  * scroll of the list, it moves no row, and it has a Close button. It stays
  * until Close, because a failed add puts no row in the list, and a screen
- * reader reads it at once. The fixed id makes a repeat replace the toast,
- * so one Close clears it.
+ * reader reads it at once. A repeat closes the old toast and adds a new one
+ * with a new id, so it shows again and is read out again, and one Close
+ * still clears it.
  */
-function addFailed(
-  id: (typeof ADD_FAILED)[keyof typeof ADD_FAILED],
-  title: string,
-  failure: unknown,
-) {
-  toast.add({
-    id,
+function addFailed(step: AddStep, title: string, failure: unknown) {
+  closeAddToast(step)
+  shownToast[step] = toast.add({
     title,
     description: failure instanceof Error ? failure.message : String(failure),
     timeout: 0,
@@ -299,6 +303,9 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
   const [folder, setFolder] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  // The number of the last "Trust and add": an older add whose list read
+  // ends later must not close the toasts of a newer one.
+  const latest = React.useRef(0)
 
   async function choose() {
     try {
@@ -306,13 +313,16 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
       if (picked === null) return
       setError(null)
       setFolder(picked)
+      // The dialog opened, so an old failure to open it no longer holds.
+      closeAddToast("folder")
     } catch (failure) {
-      addFailed(ADD_FAILED.folder, "The folder dialog did not open.", failure)
+      addFailed("folder", "The folder dialog did not open.", failure)
     }
   }
 
   async function trust(path: string) {
     if (pending) return
+    const run = ++latest.current
     setPending(true)
     setError(null)
     const client = await protocolClient()
@@ -328,7 +338,7 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
     setFolder(null)
     if (outcome.kind === "close") {
       addFailed(
-        ADD_FAILED.add,
+        "add",
         "The repository was not added.",
         outcome.message === TRUST_RUNNER_DOWN
           ? ADD_RUNNER_DOWN
@@ -342,14 +352,19 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
     await queries.invalidateQueries(protocolRepositoriesQuery)
     const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
     if (outcome.kind === "close") return
+    // A newer add started while this read ran: its outcome rules the
+    // toasts.
+    if (run !== latest.current) return
+    // The add worked, so an old "not added" leaves, also when the read
+    // failed. With a read that worked it leaves in the frame of the new row.
+    closeAddToast("add")
     if (read?.status === "error") {
-      addFailed(ADD_FAILED.list, "The list did not load again.", read.error)
+      addFailed("list", "The list did not load again.", read.error)
       return
     }
-    // The add and the read worked: the new row shows, so an old failure
-    // leaves with it.
-    toast.close(ADD_FAILED.add)
-    toast.close(ADD_FAILED.list)
+    // The read worked: the new row shows, so an old read failure leaves
+    // with it.
+    closeAddToast("list")
   }
 
   return (

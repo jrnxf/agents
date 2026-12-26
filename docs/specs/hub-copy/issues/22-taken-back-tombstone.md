@@ -23,7 +23,7 @@ The guess fails in four cases:
 1. When `takeBack` of the mailbox (`platform/hub/mailbox.ts`) deletes a row, keep its command id for a short time, per thread: a tombstone.
 2. Add the ids to the `session` frame of the hub, for example `takenBack: string[]`, beside `mailbox`.
 3. In `deliveryOf`, show "Taken back on another device" only for a command in `takenBack`. Drop the `owner.open` and copy-mark rules: a command that leaves with no tombstone was sent.
-4. Keep the draft text with the sent command (`SentCommand`, `web/src/components/thread/sent-commands.ts`), so a tab that comes back to the thread can show the message and Retry it. Today the text lives only in the `Outgoing` list, which is component state, so it leaves with the thread screen.
+4. Keep the draft text with the sent command, so a tab that comes back to the thread can show the message and Retry it. Add the field to the `SentCommand` type (`chat/client/delivery.ts`) and to the `isSent` guard of the local storage store (`web/src/components/thread/sent-commands.ts`). Today the text lives only in the `Outgoing` list, which is component state, so it leaves with the thread screen. Drop the stored text when the message lands (its `user.message` shows in the thread), or when the owner removes it or takes it back (`forgetSent`), so local storage keeps no text for good.
 
 ## Acceptance check
 
