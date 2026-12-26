@@ -406,7 +406,9 @@ export function createLineServer(options: LineServerOptions): LineServer {
     await mailbox.opened(frame.runner)
     if (line.closed) return
     ready(frame.runner)
-    await sendMissingFiles(line, frame.runner)
+    // The join can take a while: the `index` and `ping` of the line do not
+    // wait for it. It logs its own errors.
+    void sendMissingFiles(line, frame.runner)
   }
 
   /**

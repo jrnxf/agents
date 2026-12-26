@@ -42,5 +42,5 @@ Issue 17.
 ## Known gaps
 
 - The re-pair after `signin_required` has no test of its own. The `files` frame of the next `welcome` lists the same files again, so a regression there costs one more round, not a lost file.
-- The hub lists a file at each connect while `hub_files` lacks it: one that the store of the Mac lost, or one that the hub or a proxy refused. The runner tries each such file once in each run of the runner, then skips it until the next run.
+- The hub lists a file at each connect while `hub_files` lacks it: one that the store of the Mac lost, or one that the hub or a proxy refused. The runner skips a lost file until its next run. It tries a refused file once more at each connect, so a hub or proxy that keeps refusing it costs one put per connect.
 

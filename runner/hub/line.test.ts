@@ -1009,7 +1009,12 @@ test("an image of a thread that the hub copied before the file sender reaches th
     // lists the file that it lacks.
     await files.hear({ type: "files", ids: [image.id] })
     await until(() => puts.length > 0)
+    // Bug (review of issue 18): an ack can name the file too, so its put
+    // can end before the frame comes. The file does not go a second time.
+    await until(() => files.attachments.held(HUB_OWNER).length === 0)
+    await files.hear({ type: "files", ids: [image.id] })
 
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
     expect(puts).toEqual([
       { path: `/v1/runner/files/${image.id}`, body: "the bytes of a photo" },
     ])
