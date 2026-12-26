@@ -52,6 +52,7 @@ import {
   firstLine,
   isDeviceFrom,
   lastTurnFailed,
+  movesThread,
   notesProblem,
   questionItemsSchema,
   raiseSeen,
@@ -572,15 +573,9 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch and a failed restart are the runner's own facts, not
-  // work of the thread, so an idle thread keeps its place in the sidebar
-  // and its age.
-  if (
-    (event.type !== "pr.link" || event.by !== "branch") &&
-    entry.event.type !== "restart.failed"
-  ) {
-    facts.lastAt = entry.at
-  }
+  // The runner's own facts keep an idle thread in its place in the sidebar
+  // and keep its age (`movesThread`).
+  if (movesThread(entry.event)) facts.lastAt = entry.at
   facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
@@ -1021,6 +1016,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /** The ids of the tasks whose stop is out. Not in the store. */
+  const stopping = new Set<string>()
   /** The options that wait for a new agent process. Not in the store. */
   let pending: readonly string[] = []
   /** The last slash commands of the driver. Not in the store. */
@@ -2294,25 +2291,34 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // has no effect (runner spec 5.13).
         // The stop changes no state of the thread, so it runs outside the
         // lane: a slow stop holds no other command.
-        // After the stop returned, one `task.stopped` entry names the task:
-        // Claude Code starts no turn for it, so the log shows the stop of
-        // the owner only by this entry (thread screens issue 13).
+        // When the stop took effect, one `task.stopped` entry names the
+        // task: Claude Code starts no turn for it, so the log shows the stop
+        // of the owner only by this entry (thread screens issue 13). A stop
+        // that is out already takes no second one, so a second `task.stop`
+        // writes no second entry.
         const known = tasks.find((task) => task.id === command.task)
-        if (known !== undefined && driver?.stopTask !== undefined) {
+        if (
+          known !== undefined &&
+          driver?.stopTask !== undefined &&
+          !stopping.has(known.id)
+        ) {
           const stopped: TaskStoppedEvent = {
             type: "task.stopped",
             task: known.id,
             description: known.description,
           }
+          stopping.add(known.id)
           void driver
             .stopTask(command.task)
-            .then(() =>
-              serial(async () => {
+            .then((took) => {
+              if (!took) return
+              return serial(async () => {
                 if (facts.seq === 0) return
                 commit({}, [append(undefined, stopped)])
-              }),
-            )
+              })
+            })
             .catch(() => undefined)
+            .finally(() => stopping.delete(known.id))
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)

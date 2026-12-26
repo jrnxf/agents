@@ -3610,8 +3610,17 @@ describe("the task turn", () => {
     expect((await stop("t2")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual([])
     const seq = runner.threads()[0]?.seq ?? 0
+    // A second stop while the first one is out reaches the agent once
+    // (review of PR 929).
+    const answer = driver(h).holdStops()
+    expect((await stop("t1")).state).toBe("accepted")
     expect((await stop("t1")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual(["t1"])
+    // A stop that did not take effect writes no stop entry: the log must
+    // not say "You stopped" while the task runs on. Once it is answered, a
+    // new stop goes out again, and this one takes effect.
+    answer(false)
+    while (driver(h).stoppedTasks.length < 2) await stop("t1")
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
     expect(runner.threads()[0]?.state).toBe("running")
 

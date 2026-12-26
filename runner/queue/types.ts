@@ -131,9 +131,11 @@ export type Driver = {
   /**
    * Stop one task in the background, by its id in the list of `tasks` of
    * the sink (runner spec 5.13). The process and the other tasks live on.
-   * A driver with no tasks leaves it out.
+   * A driver with no tasks leaves it out. It resolves true when the stop
+   * took effect: the agent took it in time. False when the task was gone,
+   * the agent refused the stop or gave no answer in time.
    */
-  stopTask?(task: string): Promise<void>
+  stopTask?(task: string): Promise<boolean>
   /**
    * The owner changed an option of the thread (`option.set`). A driver
    * whose agent process lives after a turn gives it the new options now, so

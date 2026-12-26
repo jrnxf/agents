@@ -1209,7 +1209,7 @@ export type PrMergeCancelledEvent = z.infer<typeof prMergeCancelledEventSchema>
 
 /**
  * The owner stopped a task in the background with `task.stop` (runner spec
- * 5.13). The thread host writes it after the stop returned, with no turn.
+ * 5.13). The thread host writes it when the stop took effect, with no turn.
  * Claude Code starts no turn for a stopped task, so the log tells a stop of
  * the owner from a task that ended by itself only by this entry.
  */
@@ -1239,6 +1239,8 @@ export type EndedTask = z.infer<typeof endedTaskSchema>
  * - `refused`: Claude Code refused an option change of the live query.
  * - `folder`: a link took the place of the folder of the copies.
  * - `trust`: the owner took the trust mark of the folder back.
+ * - `resume`: a resume of another saved session ended the live query.
+ * - `other`: the live query could not take the next message.
  * A reader shows a reason that it does not know as a new process with no
  * reason.
  */

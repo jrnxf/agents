@@ -81,6 +81,11 @@ export type FakeDriver = Driver & {
   reportPending(list: readonly string[]): void
   /** Reports the list of the slash commands to the sink. */
   reportCommands(list: readonly SlashCommand[]): void
+  /**
+   * Holds the next stops of a task until the answer: whether the stop took
+   * effect. A stop with no hold takes effect at once.
+   */
+  holdStops(): (took: boolean) => void
   /** The ids of the tasks that `stopTask` got, in order. */
   readonly stoppedTasks: readonly string[]
 }
@@ -152,6 +157,10 @@ export function makeFakeDriver(options: {
   const requests: FakeRequest[] = []
   let tasksEnded = 0
   const stoppedTasks: string[] = []
+  let stopHold: {
+    promise: Promise<boolean>
+    resolve: (took: boolean) => void
+  } | null = null
   let live: Playing | null = null
   /** Each turn that has not ended, also a stopped one. */
   const playing = new Map<string, Playing>()
@@ -261,6 +270,15 @@ export function makeFakeDriver(options: {
     },
     async stopTask(task) {
       stoppedTasks.push(task)
+      return stopHold === null ? true : stopHold.promise
+    },
+    holdStops() {
+      const hold = Promise.withResolvers<boolean>()
+      stopHold = hold
+      return (took) => {
+        stopHold = null
+        hold.resolve(took)
+      }
     },
     async task() {
       const id = crypto.randomUUID()

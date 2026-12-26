@@ -1805,7 +1805,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       tellEnded(open, cause)
       end(open)
     } else if (resumed !== null && open !== null && !open.over) {
-      // A resume names a saved session: the live query of another one ends.
+      // A resume names a saved session: the live query of another one ends,
+      // and the owner sees which tasks went with it.
+      tellEnded(open, { reason: "resume" })
       end(open)
     }
     const q: Live = {
@@ -1952,7 +1954,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // one more try there.
     async optionsChanged() {
       const q = current
-      if (q === null || q.query === null || q.over || q.ending) return
+      // With no live query, no option waits: the next message starts a
+      // process with the options of then.
+      if (q === null || q.over || q.ending) {
+        sink.pending([])
+        return
+      }
+      if (q.query === null) return
       await settles(change(q, () => live(q)))
       // What the live query cannot take waits for the next message, and
       // the composer says so (thread screens issue 13).
@@ -1962,15 +1970,22 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     },
     // The process and the other tasks live on. Claude Code gives a notice
     // with the status `stopped`, which starts no turn.
+    // It gives true only when Claude Code took the stop in time: the SDK
+    // then emits a notice with the status `stopped`.
     async stopTask(task) {
       const q = current
       const running = q?.query
-      if (q === null || running == null || q.over) return
-      if (!q.tasks.some((known) => known.id === task)) return
-      await within(
-        running.stopTask(task).catch(() => undefined),
+      if (q === null || running == null || q.over) return false
+      if (!q.tasks.some((known) => known.id === task)) return false
+      const took = running.stopTask(task).then(
+        () => true,
+        () => false,
+      )
+      const answered = await within(
+        took.then(() => undefined),
         graceMs,
       )
+      return answered && (await took)
     },
   }
 }
