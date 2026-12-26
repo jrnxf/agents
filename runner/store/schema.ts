@@ -243,6 +243,11 @@ export const repositories = sqliteTable("repositories", {
    * first read. The read at each start skips a row with a time.
    */
   readAt: integer("read_at"),
+  /**
+   * The SHA-256 of the setup steps of `.tiller/worktree.jsonc` that the
+   * owner approved on the Mac, or null (runner issue 30).
+   */
+  setupHash: text("setup_hash"),
 })
 
 /**
@@ -318,4 +323,25 @@ export const runnerReceipts = sqliteTable("runner_receipts", {
   digest: text("digest").notNull(),
   /** The receipt, as JSON text. */
   receipt: text("receipt").notNull(),
+})
+
+/**
+ * The worktree of a thread that the runner made (runner spec 5.12 and
+ * 5.16). The row keeps the folder, so a later change of the root for new
+ * worktrees moves no worktree that exists. A `thread.delete` removes it in
+ * the same transaction.
+ */
+export const worktrees = sqliteTable("worktrees", {
+  thread: text("thread").primaryKey(),
+  /** The main checkout, at its real path. */
+  main: text("main").notNull(),
+  /** The top folder of the worktree. */
+  folder: text("folder").notNull(),
+  branch: text("branch").notNull(),
+  /** The commit that the branch started from. */
+  base: text("base").notNull(),
+  /** The ref of the snapshot of an archive, or null (issue 14). */
+  snapshot: text("snapshot"),
+  /** When the runner found the folder gone, in ms, or null (issue 14). */
+  removedAt: integer("removed_at"),
 })

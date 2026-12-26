@@ -57,14 +57,17 @@ export function useTerminalOpen(thread: string): boolean {
  * Marks the thread as one with a drawer, while the caller is on the page.
  * `onOpen` runs in the event that shows the drawer, before it renders. A
  * host that mounts on a thread whose drawer shows, such as on a return to
- * the thread, runs `onOpen` at once.
+ * the thread, runs `onOpen` before the first paint.
  */
 export function useTerminalHost(thread: string, onOpen: () => void) {
   const latest = React.useRef(onOpen)
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     latest.current = onOpen
   }, [onOpen])
-  React.useEffect(() => {
+  // A layout effect: on a return to a thread whose drawer shows, the drawer
+  // renders before the first paint, so the composer does not move a frame
+  // later (thread-screens 27).
+  React.useLayoutEffect(() => {
     const opened = () => latest.current()
     const drawers = hosts.get(thread) ?? new Set()
     drawers.add(opened)

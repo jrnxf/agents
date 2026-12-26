@@ -26,6 +26,7 @@ import { makeFakeGh, type FakeGh } from "../github/fake-gh"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
+import { readChanges } from "../thread/changes"
 import { threadTools } from "./index"
 
 import type { Command } from "@jrnxf/tiller/chat/protocol"
@@ -458,6 +459,26 @@ test("pr.open runs a config hook that the agent wrote", async () => {
   expect(git(s.work, "for-each-ref", "refs/remotes/origin/feature")).toBe("")
 })
 
+// Owner git issue 11: a push by URL writes no remote ref, so the changes
+// read counted the commits from the merge base until the next fetch.
+test("a read after a runner push counts the ahead commits from the pushed head", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed again.\n")
+  git(s.work, "commit", "-q", "-am", "Fix again")
+  expect((await readChanges(s.work))?.ahead).toBe(2)
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
+  expect((await readChanges(s.work))?.ahead).toBe(0)
+  // A commit after the push waits for the next one.
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed a third time.\n")
+  git(s.work, "commit", "-q", "-am", "Fix a third time")
+  expect((await readChanges(s.work))?.ahead).toBe(1)
+})
+
 test("pr.open moves a branch of the remote that is not the default one", async () => {
   const s = setup()
   const id = await thread(s)
@@ -757,4 +778,48 @@ test("pr.merge gets past the changing tool guard in plan mode", async () => {
   const id = await thread(s, "plan")
   const result = await call(s, id, "merge", { number: 42, when: "now" })
   expect(result.error).toContain('mode "plan"')
+})
+
+// Owner git spec 5.3. Bug: `pr.create` ran in the lane of the thread host,
+// and the link to the thread waited for that lane, so the command never
+// answered. Rule 3: a push from a stale view publishes a commit that the
+// owner did not see.
+test("an owner pull request never answers, or a stale head pushes", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const turn = s.runner.threads().find((one) => one.id === id)?.turn ?? ""
+  await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "turn.cancel",
+    turn,
+  })
+  await waitFor(() => s.runner.state(id)?.state === "idle", "the turn ends")
+  feature(s)
+  const head = git(s.work, "rev-parse", "HEAD")
+
+  const stale = await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "git.push",
+    head: "0".repeat(40),
+  })
+  expect(stale).toMatchObject({ reason: { code: "head_moved" } })
+  expect(tip(s.remote, "feature")).toBeNull()
+
+  const opened = await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "pr.create",
+    head,
+    title: "Fix the widgets",
+    body: "",
+    draft: false,
+  })
+  expect(opened.state).toBe("accepted")
+  expect(tip(s.remote, "feature")).toBe(head)
+  await waitFor(
+    () => s.runner.pulls?.rows(id).some((row) => row.number === 42) === true,
+    "the pull request links to the thread",
+  )
 })

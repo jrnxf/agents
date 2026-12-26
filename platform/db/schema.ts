@@ -990,3 +990,54 @@ export const hubFiles = pgTable("hub_files", {
     .defaultNow()
     .notNull(),
 })
+
+/** A saved prompt with a trigger (automations spec 5.1). */
+export const automations = pgTable("automations", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  kind: text("kind").notNull(),
+  name: text("name").notNull(),
+  prompt: text("prompt").notNull(),
+  trigger: json("trigger").notNull(),
+  state: text("state").default("active").notNull(),
+  nextAt: timestamp("next_at", { withTimezone: true, mode: "date" }),
+  runner: text("runner"),
+  place: json("place"),
+  result: text("result"),
+  thread: uuid("thread"),
+  provider: text("provider"),
+  model: text("model"),
+  effort: text("effort"),
+  permissionMode: text("permission_mode"),
+  quiet: boolean("quiet"),
+  dailyCap: integer("daily_cap"),
+  note: text("note"),
+  noteAt: timestamp("note_at", { withTimezone: true, mode: "date" }),
+  madeBy: json("made_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+    .defaultNow()
+    .notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "date" }),
+})
+
+/** The history of an automation, by due time (automations spec 5.11). */
+export const automationRuns = pgTable("automation_runs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  automationId: uuid("automation_id").notNull(),
+  slotKey: text("slot_key"),
+  dueAt: timestamp("due_at", { withTimezone: true, mode: "date" }).notNull(),
+  dueTo: timestamp("due_to", { withTimezone: true, mode: "date" }),
+  count: integer("count").default(1).notNull(),
+  outcome: text("outcome"),
+  reason: text("reason"),
+  detail: text("detail"),
+  startedAt: timestamp("started_at", { withTimezone: true, mode: "date" }),
+  endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
+  lateMs: bigint("late_ms", { mode: "number" }),
+  waitedMs: bigint("waited_ms", { mode: "number" }),
+  thread: uuid("thread"),
+  command: uuid("command"),
+  by: text("by").default("trigger").notNull(),
+})

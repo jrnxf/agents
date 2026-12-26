@@ -1,6 +1,6 @@
 # Two files of the web API layer import from components
 
-Status: open. Found in a follow-up list after PR 845. Not built.
+Status: done in PR 980. `effortName`, `modelShown`, `effortShown` and `EffortFace` live in `web/src/lib/picker-faces.ts`. The settings screens raise the toast through `useSavedRunnerSettings` of `mac-settings.tsx`. A `no-restricted-imports` override on `web/src/api/**` refuses `@/components` and `**/components`, and each path under them. Found in a follow-up list after PR 845.
 
 Spec: [app shape](../spec.md). The app-shape spec has no section on the layers of the web app.
 

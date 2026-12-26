@@ -60,3 +60,6 @@ export * from "./terminal"
 
 // Thread screens issue 18: the files of the @ list.
 export * from "./file-list"
+
+// Automations issue 01: the trigger of an automation.
+export * from "./automation"

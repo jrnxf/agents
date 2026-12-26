@@ -12,6 +12,7 @@ import { join } from "node:path"
 
 import { checkCredential } from "../access/credential"
 import { raiseSeen, readCopy } from "../db/copy"
+import { putHubFileRow } from "../db/hub-files"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { startServer, type HttpServer } from "../http/server"
@@ -36,6 +37,7 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { waitForLockWait } from "@/tests/support/lock-wait"
 import { signIn, type SignedIn } from "@/tests/support/sign-in"
 
 let postgres: TestPostgres
@@ -471,6 +473,52 @@ test("a runner that connects again misses the larger seen mark of the hub", asyn
   again.close()
 })
 
+// Bug: the hub listed no file of its copies after `welcome`, so a file that
+// the runner sent before the line dropped, or a thread copied before the
+// file sender, never reached it. A list that named the files the hub holds
+// would send their bytes again at each connect.
+test("a reconnect lists the files of the copies that the hub lacks, and only those", async () => {
+  const runner = "mac-files-missing"
+  const credential = await signIn(db, { runner })
+  const thread = threadOf(runner, 1, 1)
+  const held = "a".repeat(64)
+  const lacked = "b".repeat(64)
+  const last = thread.log.entries.length
+  for (const [at, id] of [held, lacked].entries()) {
+    thread.log.entries.push({
+      seq: last + at + 1,
+      at: 2_000 + at,
+      turn: "turn-1",
+      event: {
+        type: "user.message",
+        text: "Look at this.",
+        attachments: [{ id, name: "photo.png", kind: "image", bytes: 10 }],
+      },
+    })
+  }
+  thread.summary.seq = thread.log.entries.length
+  const options = {
+    authorization: credential.authorization,
+    hello: hello(runner),
+    threads: [thread],
+  }
+  const first = await connectFakeRunner(url, options)
+  await first.next("ack", (ack) => ack.seq === thread.summary.seq)
+  first.close()
+  await first.closed
+  // The runner sent one file before the drop.
+  await putHubFileRow(db, {
+    sha256: held,
+    bytes: 10,
+    mediaType: "image/png",
+    name: "photo.png",
+  })
+
+  const again = await connectFakeRunner(url, options)
+  expect(await again.next("files")).toEqual({ type: "files", ids: [lacked] })
+  again.close()
+})
+
 // Bug: the owner reads a thread on the Mac past the end of the copy of the
 // hub, which lags the log, and the phone shows the thread as new (protocol
 // spec 5.16: the hub does not limit a mark of the runner by its copy).
@@ -725,16 +773,7 @@ test("the runner that lost the race for a new thread gets watch", async () => {
       ],
     })
     // The insert of runner B read no row, and waits on the insert of A.
-    for (;;) {
-      const [row] = await db.query<{ count: number }>(
-        // Only a backend of this database: the test files share one server.
-        `SELECT count(*)::int AS count FROM pg_locks l
-         JOIN pg_stat_activity a ON a.pid = l.pid
-         WHERE NOT l.granted AND a.datname = current_database()`,
-      )
-      if ((row?.count ?? 0) > 0) break
-      await Bun.sleep(10)
-    }
+    await waitForLockWait(db)
     await client.query("COMMIT")
     loser.send({ type: "ping" })
     await loser.next("pong")
