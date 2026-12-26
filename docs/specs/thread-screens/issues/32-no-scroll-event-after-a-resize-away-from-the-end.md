@@ -10,7 +10,7 @@ Measured in the hidden Electron shell (a probe spec, not committed: a 20-turn lo
 | Window width 1280px to 760px, across `md` | 0 | 8px | 0px |
 | Top padding of the content set to 64px, same width | 0 | -40px | -40px |
 
-Fix: one call in the patch of the scroller (`patches/@shadcn%2Freact@0.3.1.patch`). `handleResize` now records the place (`Z()`), as a scroll event does. It covers the run page too.
+Fix: one call in the patch of the scroller (`patches/@shadcn%2Freact@0.3.1.patch`). `handleResize` now records the place with the same call that `syncAfterScroll` makes, in both of its branches: the plain one and the one for a view anchored to a message. It covers the run page too.
 
 Left open: a change of the content that does not resize the view, such as the padding row above. The app changes that padding only with the width, so the fix covers it there. The library records no place for such a change.
 
