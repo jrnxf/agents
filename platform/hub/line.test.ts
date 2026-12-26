@@ -12,6 +12,7 @@ import { join } from "node:path"
 
 import { checkCredential } from "../access/credential"
 import { raiseSeen, readCopy } from "../db/copy"
+import { putHubFileRow } from "../db/hub-files"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { startServer, type HttpServer } from "../http/server"
@@ -468,6 +469,52 @@ test("a runner that connects again misses the larger seen mark of the hub", asyn
     thread: id,
     seq: 3,
   })
+  again.close()
+})
+
+// Bug: the hub listed no file of its copies after `welcome`, so a file that
+// the runner sent before the line dropped, or a thread copied before the
+// file sender, never reached it. A list that named the files the hub holds
+// would send their bytes again at each connect.
+test("a reconnect lists the files of the copies that the hub lacks, and only those", async () => {
+  const runner = "mac-files-missing"
+  const credential = await signIn(db, { runner })
+  const thread = threadOf(runner, 1, 1)
+  const held = "a".repeat(64)
+  const lacked = "b".repeat(64)
+  const last = thread.log.entries.length
+  for (const [at, id] of [held, lacked].entries()) {
+    thread.log.entries.push({
+      seq: last + at + 1,
+      at: 2_000 + at,
+      turn: "turn-1",
+      event: {
+        type: "user.message",
+        text: "Look at this.",
+        attachments: [{ id, name: "photo.png", kind: "image", bytes: 10 }],
+      },
+    })
+  }
+  thread.summary.seq = thread.log.entries.length
+  const options = {
+    authorization: credential.authorization,
+    hello: hello(runner),
+    threads: [thread],
+  }
+  const first = await connectFakeRunner(url, options)
+  await first.next("ack", (ack) => ack.seq === thread.summary.seq)
+  first.close()
+  await first.closed
+  // The runner sent one file before the drop.
+  await putHubFileRow(db, {
+    sha256: held,
+    bytes: 10,
+    mediaType: "image/png",
+    name: "photo.png",
+  })
+
+  const again = await connectFakeRunner(url, options)
+  expect(await again.next("files")).toEqual({ type: "files", ids: [lacked] })
   again.close()
 })
 

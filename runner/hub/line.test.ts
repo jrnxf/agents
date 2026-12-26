@@ -177,6 +177,8 @@ function fakePairing(
       await infoGates.shift()
       return info
     },
+    hubId: async () =>
+      paired !== null || refusedCode !== null ? PAIRED.hub.id : null,
   }
   const setInfo = (id: string | null) => {
     info = id
@@ -595,6 +597,7 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     },
     line: async () => paired,
     hubIdAt: async (url) => idAt(url),
+    hubId: async () => paired?.hub.id ?? null,
   }
   const sent: unknown[] = []
   const sockets: FakeSocket[] = []
@@ -755,6 +758,7 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
     other,
     welcome,
     thread,
+    hear,
     want,
     ack,
     command,
@@ -843,6 +847,54 @@ test("a file that the hub never sends stops its thread after the line closes", a
     await files.welcome()
     const next = files.command(thread, [])
 
+    expect(await files.receipt(next)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command: next, state: "accepted" },
+    })
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: a fetch of a file ran on for up to 1s after its line closed, since
+// only a check each 1s saw the close. It held the next commands of the
+// thread, which the hub sends again on the next line.
+test("a file fetch stops at once when its line closes", async () => {
+  const asked = Promise.withResolvers<void>()
+  const aborted = Promise.withResolvers<void>()
+  const files = startFileLine(
+    (request) => {
+      request.signal.addEventListener("abort", () => aborted.resolve())
+      asked.resolve()
+      return new Promise<Response>(() => {})
+    },
+    { other: () => new Response("", { status: 404 }) },
+  )
+  try {
+    const other = files.other
+    if (other === null) throw new Error("No second hub.")
+    await settle()
+    await files.welcome()
+    const thread = crypto.randomUUID()
+    files.command(thread, [{ id: "a".repeat(64), bytes: 10 }])
+    await asked.promise
+    // A pairing with another hub closes the line and opens a new one with
+    // no wait of the backoff. The fake clock does not move: the check of
+    // before ran each 1s of it.
+    await files.line.pair({ url: other.url.origin, code: "123456" })
+    await settle()
+    await files.welcome()
+    const next = files.command(thread, [])
+
+    expect(
+      await Promise.race([
+        aborted.promise.then(() => "aborted"),
+        Bun.sleep(2_000).then(() => "running"),
+      ]),
+    ).toBe("aborted")
+    // The fetch of the old line ended as closed, so the next command of
+    // the thread runs on the new line.
     expect(await files.receipt(next)).toEqual({
       type: "receipt",
       thread,
@@ -980,6 +1032,40 @@ test("a runner that pairs with another hub sends its files to that hub only", as
       { auth: "Bearer agr_other", body: "the bytes of a photo" },
     ])
     expect(first).toBe(1)
+  } finally {
+    await files.stop()
+  }
+})
+
+// Bug: the sender heard only an `ack`, and a thread that the hub copied
+// before it gets no `ack` for its old entries, so the phone showed each
+// image of that thread as "On the Mac. Not copied yet." for good.
+test("an image of a thread that the hub copied before the file sender reaches the hub", async () => {
+  const puts: { path: string; body: string }[] = []
+  const files = startFileLine(async (request) => {
+    puts.push({
+      path: new URL(request.url).pathname,
+      body: await request.text(),
+    })
+    return new Response("{}", { status: 201 })
+  })
+  try {
+    const image = await files.attachments.put(photo(), "photo.png")
+    await settle()
+    await files.welcome()
+    // The copy holds the entry already: the hub sends no `want` for it, and
+    // lists the file that it lacks.
+    await files.hear({ type: "files", ids: [image.id] })
+    await until(() => puts.length > 0)
+    // Bug (review of issue 18): an ack can name the file too, so its put
+    // can end before the frame comes. The file does not go a second time.
+    await until(() => files.attachments.held(HUB_OWNER).length === 0)
+    await files.hear({ type: "files", ids: [image.id] })
+
+    expect(files.attachments.held(HUB_OWNER)).toEqual([])
+    expect(puts).toEqual([
+      { path: `/v1/runner/files/${image.id}`, body: "the bytes of a photo" },
+    ])
   } finally {
     await files.stop()
   }

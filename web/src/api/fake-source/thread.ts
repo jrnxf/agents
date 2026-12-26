@@ -29,6 +29,7 @@ import {
   type RunCancelCause,
 } from "@jrnxf/tiller/chat/protocol"
 
+import { ownerGit } from "./git"
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { fakeModels } from "./providers"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
@@ -300,6 +301,11 @@ function cancelTurn(
   }
 }
 
+/** How long the fake agent takes to stop a task. */
+const TASK_STOP_MS = 600
+/** The stops that are out, by store, then by thread and task. */
+const taskStops = new WeakMap<FakeStore, Set<string>>()
+
 function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   const turn = runningTurn(thread)
   const decision = decide(
@@ -326,6 +332,14 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         ...(notes === undefined ? {} : { notes }),
       }
       if (turn === null) {
+        // The message starts a new process, which takes each option that
+        // waited for it, as `begin` on the runner.
+        if ((thread.gaps.pending?.length ?? 0) > 0) {
+          // The runner leaves an empty list out of the summary.
+          const { pending: _, ...gaps } = thread.gaps
+          thread.gaps = gaps
+          store.setGaps(thread.id, {})
+        }
         return accepted(
           command,
           startTurn(store, thread, command.draft.text, extra).seq,
@@ -486,16 +500,44 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
       })
       return accepted(command)
     }
-    // The fake source runs no task: a stop of an unknown task has no
-    // effect, as on the runner.
-    case "task.stop":
+    // A stop ends the task and writes a stop entry with no turn, as the
+    // runner does (runner/thread/host.ts). A stop of an unknown task has no
+    // effect.
+    // The agent takes the stop a moment later, so the row shows its
+    // pending state; a stop that is out takes no second one.
+    case "task.stop": {
+      const task = (thread.gaps.tasks ?? []).find(
+        (one) => one.id === command.task,
+      )
+      const key = `${thread.id} ${command.task}`
+      const stops = taskStops.get(store) ?? new Set<string>()
+      taskStops.set(store, stops)
+      if (task === undefined || stops.has(key)) return accepted(command)
+      stops.add(key)
+      setTimeout(() => {
+        stops.delete(key)
+        // The thread went in the meantime: nothing is left to stop.
+        if (store.thread(thread.id) !== thread) return
+        // The runner leaves the list out when no task lives.
+        const { tasks: listed = [], ...gaps } = thread.gaps
+        const left = listed.filter((one) => one.id !== task.id)
+        thread.gaps = left.length === 0 ? gaps : { ...gaps, tasks: left }
+        store.setGaps(thread.id, {})
+        store.append(thread.id, {
+          type: "task.stopped",
+          task: task.id,
+          description: task.description,
+        })
+      }, TASK_STOP_MS)
       return accepted(command)
-    case "turn.retry":
-    case "thread.delete":
+    }
     case "git.draft":
     case "git.commit":
     case "git.push":
     case "pr.create":
+      return ownerGit(store, thread, command, { accepted, refused })
+    case "turn.retry":
+    case "thread.delete":
       return notYet(command)
   }
 }
