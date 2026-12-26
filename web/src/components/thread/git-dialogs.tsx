@@ -62,6 +62,34 @@ const DIALOG =
 const BODY =
   "-mx-4 -mt-1 -mb-2 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pt-1 pb-2 [&>*]:shrink-0"
 
+/**
+ * The floor of the file list: two rows, or one row for one file. A scroll
+ * box can shrink to 0px, so with no floor the only row would go before the
+ * body scrolls.
+ */
+function listFloor(count: number): string {
+  if (count > 1) return "min-h-14"
+  return count === 1 ? "min-h-7" : ""
+}
+
+/**
+ * A refusal or the waits line, in the pinned footer: the owner presses the
+ * button there, so the line shows in view even when the body scrolls. It
+ * sits above the buttons on a narrow screen, and on their left on a wide
+ * one.
+ */
+function FooterAlert({ line }: { line: string | null }) {
+  if (line === null) return null
+  return (
+    <p
+      role="alert"
+      className="text-xs text-fail sm:order-first sm:mr-auto sm:self-center"
+    >
+      {line}
+    </p>
+  )
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -271,8 +299,9 @@ function CommitForm({
     () => files.filter((file) => !file.unreadable && !file.unsearchable),
     [files],
   )
-  // A file in a closed folder is no file to commit from a terminal either:
-  // git cannot read it there until the folder opens.
+  // A file in a closed folder gets its own note. In a terminal, only a
+  // `git commit` with no paths takes its staged change: a path commit of a
+  // staged edit records a deletion.
   const closed = files.filter(
     (file) => !file.unreadable && file.unsearchable,
   ).length
@@ -340,10 +369,11 @@ function CommitForm({
       </DialogHeader>
       <div data-slot="git-commit-body" className={BODY}>
         {/* The list gives up its room first on a short screen, down to two
-          rows, so the body scrolls only when even that does not fit. */}
+          rows (one row for one file), so the body scrolls only when even
+          that does not fit. */}
         <ul
           data-slot="git-commit-files"
-          className={`-mx-1 flex max-h-48 shrink! flex-col overflow-y-auto ${listed.length > 1 ? "min-h-14" : ""}`}
+          className={`-mx-1 flex max-h-48 shrink! flex-col overflow-y-auto ${listFloor(listed.length)}`}
         >
           {listed.map((file) => {
             const { name, folder } = splitPath(file.path)
@@ -421,17 +451,13 @@ function CommitForm({
           <p>{HOOKS_LINE}</p>
           <p>{UNSIGNED_LINE}</p>
         </div>
-        {(failure ?? waits) !== null && (
-          <p role="alert" className="text-xs text-fail">
-            {failure ?? waits}
-          </p>
-        )}
       </div>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={commit} disabled={!canCommit}>
           Commit
         </Button>
+        <FooterAlert line={failure ?? waits} />
       </DialogFooter>
     </>
   )
@@ -595,17 +621,13 @@ function PullRequestForm({
           />
           Draft
         </label>
-        {(failure ?? waits) !== null && (
-          <p role="alert" className="text-xs text-fail">
-            {failure ?? waits}
-          </p>
-        )}
       </div>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={create} disabled={!canCreate}>
           Create PR
         </Button>
+        <FooterAlert line={failure ?? waits} />
       </DialogFooter>
     </>
   )
