@@ -2,7 +2,7 @@
 
 Status: fixed. Found in the review of PR 761.
 
-Fix: an owner input stops the follow only when it can move the view: up while the view is above the top, or down while it is more than the end slack from the end. An input on a view that cannot scroll does nothing. The same rule is in the scroller patch (`patches/@shadcn%2Freact@0.3.1.patch`) and in `web/src/components/ai/conversation.tsx`.
+Fix: an owner input stops the follow only when it can move the view. An input on a view that cannot scroll does nothing. A down input stops the follow only when the view is more than the end slack from the end. An up input on a view that can scroll always stops it, as before. The same rule is in the scroller patch (`patches/@shadcn%2Freact@0.3.1.patch`) and in `web/src/components/ai/conversation.tsx`.
 
 Comparable product: the `use-stick-to-bottom` library leaves its lock only on a wheel with `deltaY < 0` while `scrollHeight > clientHeight` (`src/useStickToBottom.ts`, `handleWheel`). A wheel down, or a wheel on a view that cannot scroll, keeps the lock.
 
