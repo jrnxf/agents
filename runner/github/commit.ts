@@ -214,6 +214,59 @@ async function updateIndexProblem(
 }
 
 /**
+ * The ticked names (one char for each byte) that git cannot stat, as a
+ * folder above them is closed (mode 000 or 644), and that the index of the
+ * place lacks while HEAD holds them: staged removals, such as the source
+ * of a `git mv` out of a closed folder. Any other name that git cannot stat
+ * stays for `update-index`, which refuses it.
+ */
+async function stagedRemovals(
+  top: string,
+  head: string,
+  named: ReadonlyMap<string, string>,
+  env: Record<string, string>,
+): Promise<string[]> {
+  const closed: string[] = []
+  for (const name of named.keys()) {
+    const at = Buffer.concat([
+      Buffer.from(`${top}/`),
+      Buffer.from(name, "latin1"),
+    ])
+    const denied = await lstat(at).then(
+      () => false,
+      (error: unknown) =>
+        error instanceof Error && "code" in error && error.code === "EACCES",
+    )
+    if (denied) closed.push(name)
+  }
+  if (closed.length === 0) return []
+  // The index against HEAD only, which reads no work tree. A name past the
+  // checks is valid UTF-8, so it goes as an argument.
+  const paths = closed.map((name) => Buffer.from(name, "latin1").toString())
+  const diff = await git(
+    top,
+    [
+      "diff-index",
+      "--cached",
+      "--no-renames",
+      "--name-status",
+      "-z",
+      head,
+      "--",
+      ...paths,
+    ],
+    { env },
+  )
+  if (diff.code !== 0) return []
+  const parts = diff.out.split("\0")
+  const removed = new Set<string>()
+  for (let at = 0; at + 1 < parts.length; at += 2) {
+    if (parts[at] === "D") removed.add(parts[at + 1] ?? "")
+  }
+  return closed.filter((_, at) => removed.has(paths[at] ?? ""))
+}
+
+/**
  * The message as `git commit -F` cleans it (`git stripspace`): no space at
  * the end of a line, no blank line at either end, no two blank lines in a
  * row, and a new line at the end. It is empty when only space is left.
@@ -396,21 +449,31 @@ async function commit(
     const index = { ...env, GIT_INDEX_FILE: join(scratch, "index") }
     const read = await git(top, ["read-tree", command.head], { env: index })
     if (read.code !== 0) return failed("git read-tree failed.")
+    // A staged removal in a folder that git cannot search leaves the index
+    // with no stat, as `git commit` and `git commit -- <path>` take it.
+    const removals = await stagedRemovals(top, command.head, named, env)
+    const kept = [...named.keys()].filter((name) => !removals.includes(name))
     // A missing path leaves the index, a new one joins it. A folder that is
     // not a submodule fails: git takes no folder in `update-index`.
-    const updated = await git(
-      top,
-      ["update-index", "--add", "--remove", "-z", "--stdin"],
-      {
-        env: index,
-        input: Buffer.from(
-          [...named.keys()].map((name) => `${name}\0`).join(""),
-          "latin1",
-        ),
-      },
-    )
-    if (updated.code !== 0) {
-      return failed(await updateIndexProblem(top, updated.err, named))
+    for (const [flags, names] of [
+      [["--add", "--remove"], kept],
+      [["--force-remove"], removals],
+    ] as const) {
+      if (names.length === 0) continue
+      const updated = await git(
+        top,
+        ["update-index", ...flags, "-z", "--stdin"],
+        {
+          env: index,
+          input: Buffer.from(
+            names.map((name) => `${name}\0`).join(""),
+            "latin1",
+          ),
+        },
+      )
+      if (updated.code !== 0) {
+        return failed(await updateIndexProblem(top, updated.err, named))
+      }
     }
     const written = await git(top, ["write-tree"], { env: index })
     const before = await git(top, ["rev-parse", `${command.head}^{tree}`], {

@@ -1,6 +1,6 @@
 # The commit step stays when every uncommitted row is in a closed folder
 
-Status: open. Found in the review of PR 1020 (should 2 and nit 3). PR 1020 leaves closed-folder rows out of the commit dialog. It does not change the step.
+Status: built in PR 1031. Found in the review of PR 1020 (should 2 and nit 3). PR 1020 leaves closed-folder rows out of the commit dialog. It does not change the step.
 
 Spec: [the owner's git buttons](../../owner-git/spec.md), sections 5.1 and 5.2.
 

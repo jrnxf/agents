@@ -994,6 +994,7 @@ export const placeFileSchema = z.looseObject({
   uncommitted: z.literal(true).optional(),
   unreadable: z.literal(true).optional(),
   unsearchable: z.literal(true).optional(),
+  stagedRemoval: z.literal(true).optional(),
 })
 
 export const placeFileListSchema = z.looseObject({
@@ -1010,6 +1011,7 @@ export const placeChangesSchema = z.looseObject({
   filtered: z.array(z.string()).optional(),
   head: commitShaSchema.optional(),
   current: z.string().optional(),
+  readFailed: z.literal(true).optional(),
 })
 
 export const slashCommandSchema = z.looseObject({
