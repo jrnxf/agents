@@ -14,7 +14,9 @@ import {
   contextUse,
   fixBox,
   formatDuration,
+  gitMailbox,
   gitStep,
+  STEP_HELD,
   formatTokens,
   formatUsd,
   keptStops,
@@ -66,7 +68,7 @@ import {
 import * as React from "react"
 
 import { ChildMark, childStateWords } from "./child-mark"
-import { CommitDialog, PullRequestDialog } from "./git-dialogs"
+import { CommitDialog, PullRequestDialog, type SentState } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
@@ -878,7 +880,32 @@ function GitChanges({
   // null until the first session frame, undefined for a non-git folder.
   const changes = session === null ? null : session.changes
   const busy = session?.state === "running" || session?.state === "waiting"
-  const step = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const found = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const foundAt = found.kind === "step" ? `${found.id} ${found.head}` : null
+  // The step that went: it stays off until the next changes frame moves the
+  // step or the head, so a second press sends nothing stale.
+  const [sent, setSent] = React.useState<{
+    at: string
+    command: string
+    waiting: boolean
+  } | null>(null)
+  // The mailbox of the hub holds a command while the Mac sleeps. It is in
+  // the session state, so the hold shows on each device and after a reload.
+  const mailbox = React.useMemo(() => gitMailbox(session), [session])
+  const sentRefused = sent !== null && mailbox.refused?.command === sent.command
+  const holding =
+    mailbox.held !== null ||
+    (sent !== null && sent.at === foundAt && !sentRefused)
+  // Until the first frame lists it, a command that waits holds by its answer.
+  const heldId =
+    mailbox.held ??
+    (holding && sent?.waiting === true && found.kind === "step"
+      ? found.id
+      : null)
+  const step: GitStep =
+    heldId !== null && found.kind === "step"
+      ? { ...found, waits: STEP_HELD[heldId] }
+      : found
   const [dialog, setDialog] = React.useState<"commit" | "pr" | null>(null)
   const [pushing, setPushing] = React.useState(false)
   const [failure, setFailure] = React.useState<string | null>(null)
@@ -887,10 +914,10 @@ function GitChanges({
     [client],
   )
   const head = step.kind === "step" ? step.head : null
-  const at = step.kind === "step" ? `${step.id} ${step.head}` : null
-  // The step that the runner took: it stays off until the next changes
-  // frame moves the step or the head, so a second press sends nothing stale.
-  const [sent, setSent] = React.useState<string | null>(null)
+  const at = foundAt
+  const went = (state: SentState, command: string) => {
+    if (at !== null) setSent({ at, command, waiting: state === "waiting" })
+  }
   // A failure line belongs to one step at one head.
   const [failedAt, setFailedAt] = React.useState<string | null>(null)
   if (failure !== null && failedAt !== at) {
@@ -907,16 +934,12 @@ function GitChanges({
     else if (id === "pr-create") setDialog("pr")
     else if (head !== null) {
       setPushing(true)
-      send({
-        id: crypto.randomUUID(),
-        thread: threadId,
-        type: "git.push",
-        head,
-      })
+      const command = crypto.randomUUID()
+      send({ id: command, thread: threadId, type: "git.push", head })
         .then(
           (answer) => {
             if (answer.state === "refused") fail(answer.reason.message)
-            else setSent(at)
+            else went(answer.state, command)
           },
           (error: unknown) =>
             fail(error instanceof Error ? error.message : String(error)),
@@ -929,23 +952,57 @@ function GitChanges({
   const uncommitted = view === null || view.reading ? [] : view.list.files
   // A turn that starts while a dialog is open turns its button off.
   const waits = busy
-    ? step.kind === "step" && step.waits !== null
-      ? step.waits
+    ? found.kind === "step" && found.waits !== null
+      ? found.waits
       : "The agent is working. Wait for the turn to end."
     : null
+  const [removing, setRemoving] = React.useState(false)
+  const refused = mailbox.refused
+  const remove = () => {
+    if (refused === null) return
+    setRemoving(true)
+    client
+      .takeBack(threadId, refused.command)
+      .catch((error: unknown) =>
+        fail(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setRemoving(false))
+  }
+  const takeBack = React.useCallback(
+    (command: string) => client.takeBack(threadId, command),
+    [client, threadId],
+  )
   return (
     <>
       <Changes
         changes={changes}
         reviewUrl={reviewUrl}
         step={step}
-        stepPending={pushing || (sent !== null && sent === at)}
+        stepPending={pushing || holding}
         onStep={onStep}
       />
       {failure !== null && (
         <p role="alert" className="-mt-3 text-xs text-fail">
           {failure}
         </p>
+      )}
+      {refused !== null && (
+        <div
+          data-slot="thread-panel-git-refused"
+          className="-mt-3 flex items-center gap-2 text-xs"
+        >
+          <p role="alert" className="min-w-0 flex-1 text-fail">
+            {refused.line}
+          </p>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={remove}
+            disabled={removing}
+          >
+            Dismiss
+          </Button>
+        </div>
       )}
       {place !== null && place.head !== undefined && (
         <>
@@ -959,7 +1016,8 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
-            onSent={() => setSent(at)}
+            takeBack={takeBack}
+            onSent={went}
           />
           <PullRequestDialog
             open={dialog === "pr"}
@@ -971,7 +1029,8 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
-            onSent={() => setSent(at)}
+            takeBack={takeBack}
+            onSent={went}
           />
         </>
       )}
