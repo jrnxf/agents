@@ -1,6 +1,6 @@
 # The work line still shimmers while a card waits for the owner
 
-Status: built in this branch (t3/pick-thread-wait-states). The owner picked "Waiting for you", still, with the time held. The model already left the wait out of the time, so only the view changed.
+Status: built in PR 1016. The owner picked "Waiting for you", still, with the time held. The model already left the wait out of the time, so only the view changed.
 
 Spec: [the screens of a thread](../spec.md), section 5.3, the conversation, and section 5.4, approval and question cards.
 
