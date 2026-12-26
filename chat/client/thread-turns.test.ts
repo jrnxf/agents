@@ -230,6 +230,36 @@ describe("threadTurns", () => {
     })
   })
 
+  test("a turn of text alone has no fold, while it runs and after it ends", () => {
+    // Bug: a reply to "hi" showed "Worked for 3s" with nothing under it.
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("hi") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Hi! What can I help you with?", 2 * s),
+    ]
+    const [starts] = threadTurns({
+      log: play(lines.slice(0, 2)),
+      now: s,
+      clock,
+    })
+    expect(starts?.running).toBe(true)
+    expect(starts?.fold).toBeNull()
+    // The text step starts before its first word comes.
+    const opens = play([...lines.slice(0, 2), ...lines.slice(2, 3)])
+    expect(threadTurns({ log: opens, now: 2 * s, clock })[0]?.fold).toBeNull()
+    const [runs] = threadTurns({ log: play(lines), now: 3 * s, clock })
+    expect(runs?.running).toBe(true)
+    expect(runs?.fold).toBeNull()
+    const ended = play([
+      ...lines,
+      { turn: "a", at: 3 * s, body: result("success") },
+    ])
+    const [done] = threadTurns({ log: ended, now: 4 * s, clock })
+    expect(done?.running).toBe(false)
+    expect(done?.answer?.lead).toBe("Hi! What can I help you with?")
+    expect(done?.fold).toBeNull()
+  })
+
   test("a running turn streams its reply with no live row", () => {
     const lines: Line[] = [
       { turn: "a", at: 0, body: message("Which is least loved?") },
