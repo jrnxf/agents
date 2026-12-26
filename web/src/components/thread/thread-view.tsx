@@ -1730,7 +1730,8 @@ export function ThreadView({
                     <ThreadTurnsSkeleton />
                   </div>
                 )}
-                <div ref={dock} className="flex shrink-0 flex-col">
+                {/* It shrinks on a short screen, so the composer stays in view. */}
+                <div ref={dock} className="flex min-h-0 flex-col">
                   {slots.cards}
                 </div>
                 {slots.planLine}

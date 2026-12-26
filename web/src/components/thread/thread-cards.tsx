@@ -27,6 +27,7 @@ import { useThreadViewLog } from "./thread-log-context"
 import { useReportOpenCard } from "@/app/thread-list"
 import { ShownText } from "@/components/shown-text"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
@@ -322,91 +323,112 @@ export function ApprovalCardView({
   const busy = pending !== null
   const question = card.question.trim()
   const effect = card.effect.trim()
+  const actionsRef = React.useRef<HTMLDivElement>(null)
+  const errorRef = React.useRef<HTMLParagraphElement>(null)
+  // The reason sits under the buttons, so on a short screen it can start
+  // below the end of the card: it scrolls into the card when it comes. A
+  // reason taller than the card shows its start, under the buttons.
+  React.useEffect(() => {
+    if (error === null) return
+    errorRef.current?.scrollIntoView({ block: "nearest" })
+    actionsRef.current?.scrollIntoView({ block: "nearest" })
+  }, [error])
   return (
     <CardFrame
       data-slot="approval-card"
       data-approval-id={card.id}
       aria-busy={busy}
       aria-label={`Wants to run ${card.toolName}`}
+      // On a short screen the card takes the room above the composer and
+      // scrolls inside. The floor keeps the buttons and a line above them.
+      className="min-h-24"
     >
-      <CardHead>
-        <ShieldIcon aria-hidden />
-        <span className="min-w-0 truncate">
-          Wants to run{" "}
-          <code
-            // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-            className="font-mono text-[12.5px] font-semibold"
+      {/* The ring of a focused button needs 4px beside the content. */}
+      <ScrollArea className="-mx-1 h-auto w-auto" data-slot="approval-scroll">
+        <div className="flex flex-col gap-1.5 px-1">
+          <CardHead>
+            <ShieldIcon aria-hidden />
+            <span className="min-w-0 truncate">
+              Wants to run{" "}
+              <code
+                // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
+                className="font-mono text-[12.5px] font-semibold"
+              >
+                {card.toolName}
+              </code>
+            </span>
+          </CardHead>
+          {question !== "" && (
+            <CardText>
+              <ShownText text={question} parts={card.parts?.question} />
+            </CardText>
+          )}
+          {effect !== "" && (
+            // text-ui takes the place of the 20px line of CardText (thread-screens
+            // 24), so the line height comes back here.
+            <CardText className="max-h-40 overflow-y-auto text-ui leading-5 text-muted-foreground">
+              <ShownText text={effect} parts={card.parts?.effect} />
+            </CardText>
+          )}
+          <ApprovalFacts card={card} />
+          {noteOpen && (
+            <NoteField value={note} onChange={setNote} disabled={busy} />
+          )}
+          <div
+            ref={actionsRef}
+            data-slot="approval-actions"
+            // The buttons stay at the end of the card while its text scrolls.
+            className="sticky bottom-0 flex flex-wrap items-center gap-1.5 bg-card pt-1"
           >
-            {card.toolName}
-          </code>
-        </span>
-      </CardHead>
-      {question !== "" && (
-        <CardText>
-          <ShownText text={question} parts={card.parts?.question} />
-        </CardText>
-      )}
-      {effect !== "" && (
-        // text-ui takes the place of the 20px line of CardText (thread-screens
-        // 24), so the line height comes back here.
-        <CardText className="max-h-40 overflow-y-auto text-ui leading-5 text-muted-foreground">
-          <ShownText text={effect} parts={card.parts?.effect} />
-        </CardText>
-      )}
-      <ApprovalFacts card={card} />
-      {noteOpen && (
-        <NoteField value={note} onChange={setNote} disabled={busy} />
-      )}
-      <div
-        data-slot="approval-actions"
-        className="mt-1 flex flex-wrap items-center gap-1.5"
-      >
-        {approvalButtons(card).map((button) => (
-          <Button
-            key={button.key}
-            size="xs"
-            variant={button.primary ? "default" : "outline"}
-            // An option label of the agent can be long: it wraps inside the
-            // card, and a one-line button keeps the 24px of size xs.
-            className="h-auto min-h-6 max-w-full py-0.75 text-left wrap-break-word whitespace-normal"
-            disabled={busy}
-            onClick={() => {
-              const text = note.trim()
-              onAnswer(button.key, button.answer, text === "" ? null : text)
-            }}
-          >
-            {pending === button.key && (
-              <Spinner aria-label="Sending" className="size-3.5" />
+            {approvalButtons(card).map((button) => (
+              <Button
+                key={button.key}
+                size="xs"
+                variant={button.primary ? "default" : "outline"}
+                // An option label of the agent can be long: it wraps inside the
+                // card, and a one-line button keeps the 24px of size xs.
+                className="h-auto min-h-6 max-w-full py-0.75 text-left wrap-break-word whitespace-normal"
+                disabled={busy}
+                onClick={() => {
+                  const text = note.trim()
+                  onAnswer(button.key, button.answer, text === "" ? null : text)
+                }}
+              >
+                {pending === button.key && (
+                  <Spinner aria-label="Sending" className="size-3.5" />
+                )}
+                <ShownText
+                  text={button.label}
+                  parts={button.labelParts}
+                  interactive={false}
+                  filled={button.primary}
+                />
+              </Button>
+            ))}
+            {!noteOpen && (
+              <Button
+                size="xs"
+                variant="ghost"
+                className="ml-auto"
+                disabled={busy}
+                onClick={() => setNoteOpen(true)}
+              >
+                <MessageSquarePlusIcon aria-hidden />
+                Add a note
+              </Button>
             )}
-            <ShownText
-              text={button.label}
-              parts={button.labelParts}
-              interactive={false}
-              filled={button.primary}
-            />
-          </Button>
-        ))}
-        {!noteOpen && (
-          <Button
-            size="xs"
-            variant="ghost"
-            className="ml-auto"
-            disabled={busy}
-            onClick={() => setNoteOpen(true)}
-          >
-            <MessageSquarePlusIcon aria-hidden />
-            Add a note
-          </Button>
-        )}
-      </div>
-      {error !== null && (
-        <p
-          role="alert"
-          className="text-xs leading-5 wrap-anywhere text-destructive"
-        >
-          {error}
-        </p>
-      )}
+          </div>
+          {error !== null && (
+            <p
+              ref={errorRef}
+              role="alert"
+              className="text-xs leading-5 wrap-anywhere text-destructive"
+            >
+              {error}
+            </p>
+          )}
+        </div>
+      </ScrollArea>
     </CardFrame>
   )
 }
@@ -414,8 +436,12 @@ export function ApprovalCardView({
 /** The place of a card: the column of the conversation, above the composer. */
 function CardsColumn({ children }: { children: React.ReactNode }) {
   return (
-    <div data-slot="thread-cards" className="shrink-0 px-4 md:px-5">
-      <div className="mx-auto w-full max-w-(--chat-width) pt-1 pb-3">
+    // It shrinks to the room above the composer, and the card scrolls.
+    <div
+      data-slot="thread-cards"
+      className="flex min-h-0 flex-col px-4 md:px-5"
+    >
+      <div className="mx-auto flex min-h-0 w-full max-w-(--chat-width) flex-col pt-1 pb-3">
         {children}
       </div>
     </div>
