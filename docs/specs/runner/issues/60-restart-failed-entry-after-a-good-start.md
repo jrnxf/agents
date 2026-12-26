@@ -1,6 +1,6 @@
 # A failed restart after a good start writes no new restart.failed entry
 
-Status: done. Fixed in the PR of branch `fix/restart-failed-after-good-start`, as the two lines below say. No test, for the reason under Tests: no real path reaches step 3 today, and the existing test of a row of failed starts still passes.
+Status: done in PR 954, as the two lines below say. No test, for the reason under Tests: no real path reaches step 3 today, and the existing test of a row of failed starts still passes.
 
 Spec: [the runner](../spec.md).
 
