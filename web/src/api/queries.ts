@@ -330,17 +330,6 @@ export const settledQuery = infiniteQueryOptions({
 })
 
 /**
- * The number of threads that need the owner, from the same read as the
- * rows, so a snoozed thread is in neither (decision 9). Zero while it
- * loads or fails.
- */
-export function useNeedsYouCount(): number {
-  const { data } = useQuery(sidebarQuery)
-  // A run profile that waits for approval needs the owner too.
-  return (data?.totals["needs-you"] ?? 0) + (data?.profiles.length ?? 0)
-}
-
-/**
  * The need of a thread, from the read of the sidebar. Null while it loads,
  * and for a thread that needs nothing.
  */

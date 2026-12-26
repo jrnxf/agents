@@ -80,9 +80,56 @@ const hostThreadsSchema = z.array(z.unknown()).transform((items) => {
   return threads
 })
 
+/**
+ * A run profile that waits for the owner's approval (`ApiProfileNeed`). It
+ * needs the owner, as a thread that waits for an answer does (spec 5.10).
+ */
+const hostProfileWaitSchema = z.object({
+  /** `owner/name`. */
+  repository: z.string(),
+  state: z.enum(["valid", "invalid", "removed"]),
+  /** The repository has an approved profile, so this one changes it. */
+  changed: z.boolean().catch(false),
+  since: z.string(),
+})
+
+/** A run profile that waits for the owner, from the host. */
+export type ProfileWait = {
+  repository: string
+  state: z.infer<typeof hostProfileWaitSchema>["state"]
+  changed: boolean
+  /** When the wait started, in ms, or null. */
+  since: number | null
+}
+
+/** The waiting profiles of the sidebar answer that fit the schema. */
+const hostProfileWaitsSchema = z
+  .array(z.unknown())
+  .catch([])
+  .transform((items) => {
+    const waits: ProfileWait[] = []
+    const seen = new Set<string>()
+    for (const item of items) {
+      const parsed = hostProfileWaitSchema.safeParse(item)
+      if (!parsed.success) continue
+      const key = parsed.data.repository.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      waits.push({
+        repository: parsed.data.repository,
+        state: parsed.data.state,
+        changed: parsed.data.changed,
+        since: msOf(parsed.data.since),
+      })
+    }
+    return waits
+  })
+
 /** The fields of `ThreadSidebarResponse` that the source reads. */
 const hostSidebarSchema = z.object({
   needsYou: hostThreadsSchema,
+  /** A host of before the profiles gives none. */
+  profiles: hostProfileWaitsSchema.optional().transform((waits) => waits ?? []),
   working: hostThreadsSchema,
   snoozed: hostThreadsSchema,
   settled: hostThreadsSchema,
@@ -214,9 +261,13 @@ function parseHost<T>(schema: z.ZodType<T>, body: unknown): T {
   return parsed.data
 }
 
+/** What one read of the host gives: its threads and its waiting profiles. */
+export type HostRead = { rows: ThreadRow[]; profiles: ProfileWait[] }
+
 /**
  * The host threads: each one that needs the owner, works or is snoozed,
  * and the newest settled ones (the 5 of the sidebar and one page more).
+ * Also the run profiles that wait for the owner, from the same answer.
  *
  * The settled page starts at the newest thread, so it needs no cursor from
  * the sidebar answer. The two reads go out at once, and each URL is fixed,
@@ -228,7 +279,7 @@ export async function readHostThreads(
   fetch: Fetch,
   base: string,
   signal?: AbortSignal,
-): Promise<ThreadRow[]> {
+): Promise<HostRead> {
   const query = new URLSearchParams({
     section: "settled",
     limit: String(HOST_SIDEBAR_SETTLED + HOST_SETTLED_PAGE),
@@ -239,13 +290,14 @@ export async function readHostThreads(
   ])
   const sidebar = parseHost(hostSidebarSchema, sidebarBody)
   const page = parseHost(hostSectionSchema, pageBody)
-  return hostSummaries([
+  const rows = hostSummaries([
     ...sidebar.needsYou,
     ...sidebar.working,
     ...sidebar.snoozed,
     ...sidebar.settled,
     ...page.threads,
   ])
+  return { rows, profiles: sidebar.profiles }
 }
 
 /**

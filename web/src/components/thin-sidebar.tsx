@@ -56,6 +56,7 @@ import {
 } from "@/components/full-list"
 import { type WorkspacePath } from "@/components/nav"
 import { PlaceChip } from "@/components/place-chip"
+import { ProfileWaitRows } from "@/components/profile-wait-rows"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
@@ -668,7 +669,9 @@ export function ThinSidebar({
         : snapshot.groups,
     [needsOnly, snapshot.groups, snapshot.needsYou],
   )
-  const needsCount = snapshot.needsYou.size
+  // The one count of spec 5.10: threads and waiting run profiles.
+  const needsCount = snapshot.counts.needYou
+  const profileWaits = needsOnly ? snapshot.profileWaits : []
   const navigate = useNavigate()
   const banded = fullList?.mounted ?? false
   const full = fullList?.full ?? false
@@ -1040,10 +1043,14 @@ export function ThinSidebar({
             </span>
           )}
         </button>
+        {snapshot.loaded && (
+          <ProfileWaitRows waits={profileWaits} onNavigate={onNavigate} />
+        )}
         {!snapshot.loaded ? (
           <SkeletonRows />
         ) : groups.length === 0 ? (
-          slots.quiet !== true && (
+          slots.quiet !== true &&
+          profileWaits.length === 0 && (
             <p
               data-slot="sidebar-empty"
               className="px-2 py-1 text-xs text-muted-foreground"

@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
 import { useMinute } from "@/hooks/use-minute"
+import { repositoryParams } from "@/lib/repository-params"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
@@ -47,17 +48,6 @@ const columns =
 const wideCell = "hidden truncate text-xs text-muted-foreground sm:block"
 
 const head = "truncate text-xs font-medium text-muted-foreground"
-
-/**
- * The route params of a repository name. The name keeps each slash after
- * the first (`group/sub/app`), and the router encodes it as one segment.
- */
-function repositoryParams(repository: string): { owner: string; name: string } {
-  const slash = repository.indexOf("/")
-  return slash === -1
-    ? { owner: repository, name: "" }
-    : { owner: repository.slice(0, slash), name: repository.slice(slash + 1) }
-}
 
 /**
  * The default mode of the new threads of a row: its own setting, else the
