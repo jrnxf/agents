@@ -36,8 +36,8 @@ import {
 } from "@/lib/terminal"
 
 import type * as TerminalViewModule from "./terminal-view"
-import type { Unreachable } from "./terminal-view"
 import type { ProtocolClient, TerminalClient } from "@/api/protocol-client"
+import type { Unreachable } from "@/lib/terminal"
 
 /** The size of a new shell until the view fits it to the drawer. */
 const START_SIZE = { cols: 80, rows: 24 }
@@ -404,6 +404,18 @@ function DrawerBody({
     })
   }, [])
   const shownUnreachable = active === null ? undefined : unreachable.get(active)
+  // One status region that stays mounted: its text changes when the line
+  // comes and goes, so a screen reader hears each change once.
+  const [wasUnreachable, setWasUnreachable] = React.useState(false)
+  if (shownUnreachable !== undefined && !wasUnreachable) {
+    setWasUnreachable(true)
+  }
+  const said =
+    shownUnreachable !== undefined
+      ? "The runner is not reachable. The terminal tries again by itself."
+      : wasUnreachable
+        ? "The runner is reachable again."
+        : ""
 
   /** Starts a shell in a new tab, or in place of an ended one. */
   const start = async (replace?: Tab) => {
@@ -429,6 +441,7 @@ function DrawerBody({
 
   const end = (id: string) => {
     client.end(thread, id).catch(() => undefined)
+    reach(id, null)
     dispatch({ type: "drop", id })
   }
 
@@ -442,12 +455,14 @@ function DrawerBody({
       className="min-h-0 flex-1"
     >
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex h-10 shrink-0 items-center gap-1 px-2">
+        <div className="@container/terminal-head flex h-10 shrink-0 items-center gap-1 px-2">
+          {/* The tabs give way to the line of an unreachable runner, so the
+              count, Try now and hide stay in the drawer. */}
           <TabsList size="sm" className="min-w-0">
             {tabs.map((tab) => (
-              <div key={tab.id} className="relative flex items-center">
-                <TabsTab value={tab.id}>
-                  Terminal {tab.n}
+              <div key={tab.id} className="relative flex min-w-0 items-center">
+                <TabsTab value={tab.id} className="min-w-0 shrink">
+                  <span className="truncate">Terminal {tab.n}</span>
                   {/* Room for the X, which sits over the end of the tab. */}
                   <span aria-hidden className="w-4" />
                 </TabsTab>
@@ -493,7 +508,10 @@ function DrawerBody({
           {/* In the header row, not under the screen: a line under the
               screen takes rows from xterm, and a full screen scrolls up. */}
           {shownUnreachable !== undefined && (
-            <UnreachableLine key={shownUnreachable.at} row={shownUnreachable} />
+            <UnreachableLine
+              at={shownUnreachable.at}
+              tryNow={shownUnreachable.tryNow}
+            />
           )}
           <Tooltip>
             <TooltipTrigger
@@ -501,7 +519,7 @@ function DrawerBody({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  className="ms-auto"
+                  className="ms-auto shrink-0"
                   aria-label="Hide the terminal"
                   aria-keyshortcuts={keyAria(hideChord)}
                   onClick={() => hideTerminal(thread)}
@@ -516,6 +534,9 @@ function DrawerBody({
             </TooltipContent>
           </Tooltip>
         </div>
+        <span role="status" className="sr-only">
+          {said}
+        </span>
         <div className="relative min-h-0 flex-1">
           {tabs.map((tab) => (
             <TabsPanel
@@ -590,44 +611,59 @@ function DrawerBody({
 }
 
 /**
- * The line of a terminal whose stream broke: the runner does not answer, and
+ * The line of a terminal whose reads fail: the runner does not answer, and
  * the view reads again after a wait that grows to 5s. VS Code says
- * "Attempting to reconnect in N seconds..." with "Reconnect Now".
+ * "Attempting to reconnect in N seconds..." with "Reconnect Now". It stays
+ * mounted from one failed read to the next, so Try now keeps the focus. A
+ * narrow drawer shows a short text, and the title holds the whole sentence.
+ * Screen readers hear the status region of the drawer, not this line.
  */
-function UnreachableLine({ row }: { row: Unreachable }) {
-  const { at } = row
+function UnreachableLine({ at, tryNow }: { at: number; tryNow: () => void }) {
   const [seconds, setSeconds] = React.useState(() => secondsTo(at))
+  // A new wait starts its count in the same render, not a tick later.
+  const [countAt, setCountAt] = React.useState(at)
+  if (countAt !== at) {
+    setCountAt(at)
+    setSeconds(secondsTo(at))
+  }
   React.useEffect(() => {
     const timer = setInterval(() => setSeconds(secondsTo(at)), 250)
     return () => clearInterval(timer)
   }, [at])
+  const again = seconds > 0 ? `Trying again in ${seconds}s.` : "Trying again."
   return (
     <div
       data-slot="terminal-unreachable"
-      className="flex min-w-0 flex-1 items-center gap-2 ps-1.5 text-ui text-muted-foreground"
+      title={`The runner is not reachable. ${again}`}
+      // The words go first (a 0 least width), then the tabs: the line never
+      // gets narrower than its icon, its count and Try now.
+      className="grid shrink-[100] grid-cols-[auto_minmax(0,auto)_auto_auto] items-center gap-1.5 ps-1.5 text-ui text-muted-foreground"
     >
-      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-attn" />
-      {/* Said once, not at each tick of the count. */}
-      <span role="status" className="sr-only">
-        The runner is not reachable.
+      <TriangleAlertIcon aria-hidden className="size-3.5 text-attn" />
+      <span aria-hidden className="truncate">
+        <span className="@min-[40rem]/terminal-head:hidden">
+          Not reachable ·
+        </span>
+        <span className="hidden @min-[40rem]/terminal-head:inline">
+          The runner is not reachable.
+        </span>
       </span>
-      <span aria-hidden className="min-w-0 truncate">
-        The runner is not reachable.{" "}
-        {seconds > 0 ? `Trying again in ${seconds}s.` : "Trying again."}
+      <span aria-hidden className="whitespace-nowrap num">
+        <span className="@min-[40rem]/terminal-head:hidden">
+          {seconds > 0 ? `${seconds}s` : "now"}
+        </span>
+        <span className="hidden @min-[40rem]/terminal-head:inline">
+          {again}
+        </span>
       </span>
-      <Button
-        variant="outline"
-        size="sm"
-        className="shrink-0"
-        onClick={row.tryNow}
-      >
+      <Button variant="outline" size="sm" onClick={tryNow}>
         Try now
       </Button>
     </div>
   )
 }
 
-/** The whole seconds until `at` (epoch ms), at least 0. */
+/** The whole seconds until `at` (`performance.now()` ms), at least 0. */
 function secondsTo(at: number): number {
-  return Math.max(0, Math.ceil((at - Date.now()) / 1000))
+  return Math.max(0, Math.ceil((at - performance.now()) / 1000))
 }

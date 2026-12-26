@@ -8,7 +8,7 @@ import { type ITheme, Terminal } from "@xterm/xterm"
 import * as React from "react"
 
 import { keyTable, matchesChord, type KeyRow } from "@/lib/keys"
-import { inputQueue, terminalRetryMs } from "@/lib/terminal"
+import { followTerminal, inputQueue, type Unreachable } from "@/lib/terminal"
 
 import type { TerminalClient } from "@/api/protocol-client"
 
@@ -70,9 +70,6 @@ function appKey(event: KeyboardEvent): boolean {
   )
 }
 
-/** A terminal whose stream broke: see `onReach`. */
-export type Unreachable = { at: number; tryNow: () => void }
-
 export function TerminalView({
   client,
   thread,
@@ -91,8 +88,9 @@ export function TerminalView({
   /** The runner holds no such terminal any more. */
   onGone: () => void
   /**
-   * The stream broke, and the view reads again at `at` (epoch ms), or at
-   * once on `tryNow`. Null once a read gets its first frame again.
+   * A read failed, and the view reads again at `at` (`performance.now()`
+   * ms), or at once on `tryNow`. Null once a read gets its first frame
+   * again.
    */
   onReach: (unreachable: Unreachable | null) => void
 }) {
@@ -178,58 +176,19 @@ export function TerminalView({
     })()
 
     // The output. Each read starts with the kept output, so the screen
-    // starts again from it. A read that breaks waits longer each time, up
-    // to 5s, and the drawer says that the runner is not reachable.
-    void (async () => {
-      let attempt = 0
-      let broken = false
-      while (!stop.signal.aborted) {
-        let ended = false
-        try {
-          let first = true
-          for await (const frame of client.attach(thread, id, stop.signal)) {
-            // A frame that comes after the cleanup has no terminal to go to.
-            if (stop.signal.aborted) break
-            if (first && broken) {
-              broken = false
-              reachRef.current(null)
-            }
-            attempt = 0
-            if (frame.type === "exit") {
-              ended = true
-              exitRef.current(frame.code)
-              break
-            }
-            // The screen starts again in the same write as the kept output.
-            // A reset (reset() or RIS) clears the screen at once, and the
-            // write paints a frame later, so the text blinked out for a
-            // frame. A soft reset (DECSTR), the main screen, home, and an
-            // erase of the screen and the scrollback paint with the text.
-            term.write(first ? `${RESTART}${frame.data}` : frame.data)
-            first = false
-          }
-        } catch (error) {
-          if (stop.signal.aborted) return
-          if ((error as { code?: unknown }).code === "terminal_unknown") {
-            goneRef.current()
-            return
-          }
-        }
-        if (ended || stop.signal.aborted) return
-        const wait = terminalRetryMs(attempt, Math.random())
-        attempt += 1
-        broken = true
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, wait)
-          const wake = () => {
-            clearTimeout(timer)
-            resolve()
-          }
-          stop.signal.addEventListener("abort", wake, { once: true })
-          reachRef.current({ at: Date.now() + wait, tryNow: wake })
-        })
-      }
-    })()
+    // starts again from it: in the same write as the kept output. A reset
+    // (reset() or RIS) clears the screen at once, and the write paints a
+    // frame later, so the text blinked out for a frame. A soft reset
+    // (DECSTR), the main screen, home, and an erase of the screen and the
+    // scrollback paint with the text.
+    void followTerminal({
+      read: (signal) => client.attach(thread, id, signal),
+      signal: stop.signal,
+      onOutput: (data, first) => term.write(first ? `${RESTART}${data}` : data),
+      onExit: (code) => exitRef.current(code),
+      onGone: () => goneRef.current(),
+      onReach: (unreachable) => reachRef.current(unreachable),
+    })
 
     return () => {
       stop.abort()
