@@ -55,7 +55,9 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
-import { openRunnerHubLine } from "./hub/line"
+import { makeAutomationApi } from "./hub/automations"
+import { openRunnerHubLine, type HubLine } from "./hub/line"
+import { HUB_FILE, hubIsPaired } from "./hub/pairing"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
 import { defaultDataFolder, defaultLogFolder } from "./launchd/paths"
@@ -459,6 +461,7 @@ async function main() {
     registry,
     tools: threadTools,
     instructions: toolInstructions,
+    paired: () => hubIsPaired(join(folder, HUB_FILE)),
   })
   const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
@@ -467,6 +470,7 @@ async function main() {
   const claude =
     cli === null ? {} : { executable: cli.path, before: cli.restore }
   const name = await runnerName()
+  let line: HubLine | null = null
   const core: Runner = startRunner({
     folder,
     makeDriver: driver,
@@ -478,6 +482,9 @@ async function main() {
     onDeleted: (thread) => registry.revoke(thread),
     // The watch runs `gh` with the PATH of the login shell, read above.
     github: makeGithubClient(),
+    // The line opens after the core. A tool call needs a turn, so it comes
+    // later still.
+    automations: makeAutomationApi({ hub: () => line?.target() ?? null }),
     // The owner's drafts run Claude Code with the owner's sign-in, as a
     // thread does. A fake runner of a test drafts nothing.
     ...(script === null
@@ -496,6 +503,7 @@ async function main() {
   tools.bind(core)
   // The line to the hub (hub copy issue 04). The socket serves its pairing.
   const hub = openRunnerHubLine({ folder, core, name })
+  line = hub
   let server: RunnerServer
   try {
     server = startServer({ folder, core, name, hub })
