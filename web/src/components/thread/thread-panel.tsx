@@ -991,17 +991,35 @@ function FailureCause({
   reason,
   label,
   className,
+  focusLost,
   children,
 }: {
   reason: string
   /** The name of the control for a screen reader. */
   label: string
   className?: string
+  /** Moves focus to the Changes section, after the cause that held it goes. */
+  focusLost: () => void
   children: React.ReactNode
 }) {
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  const popup = React.useRef<HTMLDivElement>(null)
+  // A good read removes the cause. When focus was on it or in its popover,
+  // it goes to the Changes section, not to the page body. A layout cleanup
+  // runs before React takes the nodes out of the page.
+  React.useLayoutEffect(() => {
+    const own = [trigger, popup]
+    return () => {
+      const active = document.activeElement
+      if (own.some((each) => each.current?.contains(active) === true)) {
+        focusLost()
+      }
+    }
+  }, [focusLost])
   return (
     <Popover>
       <PopoverTrigger
+        ref={trigger}
         openOnHover
         delay={300}
         render={
@@ -1019,6 +1037,7 @@ function FailureCause({
         {children}
       </PopoverTrigger>
       <PopoverContent
+        ref={popup}
         fit
         side="top"
         aria-label="Why the read failed"
@@ -1049,10 +1068,17 @@ function ChangesStatus({
         ? `Can’t read changes. ${error.reason}`
         : `Could not read the changes. The list may be old. ${error.reason}`
   // The region mounts empty and gets its text after, as a reader says only
-  // a change of a live region.
+  // a change of a live region. The effect of a click runs before the paint,
+  // so the text waits for the frame after the next one: a frame with the
+  // empty region comes between.
   const region = React.useRef<HTMLDivElement>(null)
   React.useEffect(() => {
-    if (region.current !== null) region.current.textContent = text
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (region.current !== null) region.current.textContent = text
+      })
+    })
+    return () => cancelAnimationFrame(frame)
   }, [text])
   return <div ref={region} role="status" className="sr-only" />
 }
@@ -1067,9 +1093,11 @@ function PendingChanges({
   reading,
   error,
   offsetMs,
+  focusLost,
 }: {
   reading: boolean
   error: ChangesError | null
+  focusLost: () => void
   offsetMs: number
 }) {
   // Each time a cause goes (a reconnect clears it), the 15s start again, so
@@ -1113,6 +1141,7 @@ function PendingChanges({
               reason={error.reason}
               label={error.reason}
               className="min-h-0"
+              focusLost={focusLost}
             >
               <span className="line-clamp-3 text-pretty break-words text-muted-foreground">
                 {error.reason}
@@ -1172,8 +1201,20 @@ function Changes({
   const hasFiles = list !== null && list.files.length > 0
   const shown = step.kind === "step" ? step : null
   const line = step.kind === "filtered" ? step.line : (shown?.waits ?? null)
+  const section = React.useRef<HTMLElement>(null)
+  // Runs while the cause is still in the page, so focus never falls to the
+  // body, and no focus trap moves it elsewhere first.
+  const focusLost = React.useCallback(() => {
+    section.current?.focus({ preventScroll: true })
+  }, [])
   return (
-    <section aria-label="Changes" className="@container/changes flex flex-col">
+    <section
+      ref={section}
+      aria-label="Changes"
+      tabIndex={-1}
+      data-slot="thread-panel-changes"
+      className="@container/changes flex flex-col outline-none"
+    >
       <SectionLabel
         end={
           !hasFiles && reviewUrl === null && shown === null ? undefined : (
@@ -1242,6 +1283,7 @@ function Changes({
           reading={changes === "reading"}
           error={error}
           offsetMs={offsetMs}
+          focusLost={focusLost}
         />
       ) : (
         <>
@@ -1258,6 +1300,7 @@ function Changes({
             <FailureCause
               reason={error.reason}
               label="Could not read the changes. The list may be old. Show why."
+              focusLost={focusLost}
               // 11px with tight lines: one line in a 300px panel, two in
               // the phone sheet at 195px, and 28px in both.
               className="flex min-h-7 w-full items-center gap-1.5 meta-size leading-tight text-muted-foreground"
