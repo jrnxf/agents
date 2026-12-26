@@ -1,6 +1,6 @@
 # A valid name that starts with a quote shows "name not readable"
 
-Status: built in PR 930. The label is "quoted name" (the long text is its title), shorter than the plan, so it fits a 195px row.
+Status: built in PR 930. The label is "quoted name", shorter than the plan, so it fits a 195px row. A tap, a hover or Enter opens the long text in a popover.
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The mark is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, the `unreadable` row.
 

@@ -63,6 +63,11 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { OpenPathContext } from "@/lib/editor"
@@ -579,32 +584,57 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-/** A small mark after the name of a file: "new", "deleted" or "quoted name". */
+/** A small mark after the name of a file: "new" or "deleted". */
 function FileMark({
   tone,
-  title,
-  shrink = false,
   children,
 }: {
   tone: "pass" | "fail"
-  title?: string
-  /** It may end in an ellipsis when the row is short of room. */
-  shrink?: boolean
   children: string
 }) {
   return (
     <span
-      title={title}
       className={cn(
-        "h-4 rounded px-1 meta-size",
-        shrink
-          ? "block min-w-0 truncate leading-4"
-          : "inline-flex shrink-0 items-center",
+        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
         tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
       )}
     >
       {children}
     </span>
+  )
+}
+
+/**
+ * The "quoted name" mark. At a phone width it can end in an ellipsis, so it
+ * is a button: a tap, a hover, or Enter on focus opens the whole meaning.
+ */
+function QuotedMark() {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={300}
+        render={
+          <button
+            type="button"
+            aria-label="quoted name"
+            className="block h-4 min-w-0 cursor-default truncate rounded bg-fail/12 px-1 meta-size leading-4 text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          />
+        }
+      >
+        quoted name
+      </PopoverTrigger>
+      <PopoverContent
+        fit
+        side="top"
+        className="max-w-[min(18rem,calc(100vw-2rem))]"
+      >
+        <p className="meta-size">
+          The name as git quotes it: it is not valid UTF-8, starts with a quote
+          or holds a control character.
+        </p>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -627,9 +657,15 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      {/* At a phone width a quoted name with its marks is wider than the
-          row: the name gives way down to 40px, then the "quoted name" mark. */}
-      <span className="max-w-[62%] min-w-10 truncate font-mono text-xs">
+      {/* A quoted name with its marks can be wider than a phone row. Its
+          name gives way first (the high shrink), down to 40px, then the
+          "quoted name" mark. Any other name keeps its width, up to 62%. */}
+      <span
+        className={cn(
+          "max-w-[62%] truncate font-mono text-xs",
+          file.unreadable ? "min-w-10 shrink-[100]" : "shrink-0",
+        )}
+      >
         {name}
       </span>
       {open && (
@@ -642,22 +678,23 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       )}
       {file.unreadable && (
         <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail" title="The name as git quotes it" shrink>
-            quoted name
-          </FileMark>
+          <QuotedMark />
         </span>
       )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
       {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
-      <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
-        {folder}
-      </span>
+      {/* No empty folder, so its gap goes to the name and the marks. */}
+      {folder !== "" && (
+        <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
+          {folder}
+        </span>
+      )}
       {file.binary || file.uncounted ? (
         <span
           data-slot={
             file.unsearchable ? "thread-panel-unsearchable" : undefined
           }
-          className="shrink-0 meta-size text-muted-foreground"
+          className="ml-auto shrink-0 meta-size text-muted-foreground"
         >
           {file.binary
             ? "binary"
@@ -666,7 +703,11 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
               : "not counted"}
         </span>
       ) : (
-        <Counts added={file.added} removed={file.removed} className={COUNTS} />
+        <Counts
+          added={file.added}
+          removed={file.removed}
+          className={cn(COUNTS, "ml-auto")}
+        />
       )}
       {openPath !== null &&
         (shut ? (
@@ -698,8 +739,11 @@ function ViewSwitch({
   base: string
   onPick: (view: ChangesView) => void
 }) {
+  // Under 12rem (a 195px phone sheet) the switch is wider than the panel,
+  // and a tap scrolled the sheet sideways to show the item. There the items
+  // take the desktop text size and a narrower pad.
   return (
-    <div className="mb-1.5">
+    <div className="@container mb-1.5 [&_[data-choice]]:@max-[12rem]:px-1 [&_[data-choice]]:@max-[12rem]:text-sm">
       <ChoiceControl
         label="Changes to show"
         value={view}
@@ -770,16 +814,22 @@ function Changes({
   const sum = list === null ? null : changesSum(list)
   const hasFiles = list !== null && list.files.length > 0
   return (
-    <section aria-label="Changes" className="flex flex-col">
+    <section aria-label="Changes" className="@container/changes flex flex-col">
       <SectionLabel
         end={
           !hasFiles && reviewUrl === null ? undefined : (
             <>
+              {/* Under 15rem (a 195px phone sheet) the sum and "Open PR"
+                  do not fit on the one line: the sum gives way, as each
+                  row has its counts. */}
               {hasFiles && sum !== null && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
-                  className={COUNTS}
+                  className={cn(
+                    COUNTS,
+                    reviewUrl !== null && "@max-[15rem]/changes:hidden",
+                  )}
                 />
               )}
               {reviewUrl !== null && (
@@ -788,7 +838,7 @@ function Changes({
                   target="_blank"
                   rel="noreferrer"
                   data-slot="thread-panel-review"
-                  className="-mr-1.5 inline-flex h-5 items-center gap-1 rounded px-1.5 font-medium text-foreground hover:bg-muted"
+                  className="-mr-1.5 inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-foreground hover:bg-muted"
                 >
                   Open PR
                   <ExternalLinkIcon className="size-3" />
