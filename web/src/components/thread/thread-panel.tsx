@@ -571,14 +571,16 @@ function FileMark({
   tone,
   children,
 }: {
-  tone: "pass" | "fail"
+  tone: "pass" | "fail" | "muted"
   children: string
 }) {
   return (
     <span
       className={cn(
         "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
-        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+        tone === "pass" && "bg-pass/12 text-pass",
+        tone === "fail" && "bg-fail/12 text-fail",
+        tone === "muted" && "bg-muted text-muted-foreground",
       )}
     >
       {children}
@@ -614,7 +616,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       )}
       {file.unreadable && (
         <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail">quoted by git</FileMark>
+          <FileMark tone="muted">quoted by git</FileMark>
         </span>
       )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
