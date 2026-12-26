@@ -20,8 +20,9 @@
 // - Once at the start of the hub: a hub that stopped left its sent rows.
 //
 // The service sends commands of its own too, for the runs of automations
-// (automations spec 5.4): `storeFromService`. They wait in the same list,
-// under the same order and cap, with no device.
+// (automations spec 5.4): `storeFromService`, and `storeFromServiceIn` in the
+// transaction of a fire. They wait in the same list, under the same order
+// and cap, with no device.
 //
 // No log line holds the text of a command.
 
@@ -45,14 +46,16 @@ import {
   readRunnerRemoval,
 } from "../db/hub-line"
 import {
+  moveMailboxIn,
   moveMailboxRows,
   readHeldCommand,
   readMailbox,
   readSentRunners,
   type MailboxResult,
 } from "../db/mailbox"
+import { inTransaction, ormOf } from "../db/runs"
 
-import type { Db } from "../db/pool"
+import type { Db, Orm } from "../db/pool"
 import type { CopyBus } from "./bus"
 import type { CommandSend } from "./line"
 
@@ -104,6 +107,14 @@ export type HeldRepeat =
   | { kind: "held"; runner: string }
   | { kind: "refused"; reason: Refusal }
 
+/** A command of the service. `from` names the automation and its run. */
+export type ServiceCommand = {
+  command: Command
+  runner: string
+  from: AutomationFrom
+  at: number
+}
+
 /** The answer to a command of the service. */
 export type ServiceStore =
   /** The mailbox holds the command, or its runner has it already. */
@@ -122,6 +133,98 @@ export function withFrom(
     default:
       return command
   }
+}
+
+async function repeatOf(
+  db: Pick<Db, "orm">,
+  command: Command,
+): Promise<HeldRepeat> {
+  const held = await readHeldCommand(db, command.id)
+  if (held === null) return { kind: "gone" }
+  if (canonical(held.command) !== canonical(command)) {
+    return {
+      kind: "refused",
+      reason: {
+        code: REFUSAL.idReused,
+        message: "This command id was sent before with another body.",
+      },
+    }
+  }
+  if (held.state === "refused" && held.reason !== null) {
+    return { kind: "refused", reason: held.reason }
+  }
+  return { kind: "held", runner: held.runner }
+}
+
+const invalid = (
+  message: string,
+): Extract<ServiceStore, { kind: "refused" }> => ({
+  kind: "refused",
+  reason: { code: COMMAND_INVALID, message },
+})
+
+/**
+ * Stores a command of the service with the checks of `storeFromService`. A
+ * held command has the runner that holds it, and what the store moved.
+ */
+async function storeOfService(
+  tx: Orm,
+  { command, runner, from, at }: ServiceCommand,
+): Promise<
+  | { kind: "held"; runner: string; moved?: MailboxResult }
+  | { kind: "refused"; reason: Refusal }
+> {
+  // The runner closes its line on a command that fails the schema, and the
+  // hub sends the command again on each new line. So one bad command would
+  // keep the Mac off the hub.
+  const parsed = commandSchema.safeParse(withFrom(command, from))
+  if (!parsed.success) {
+    return invalid(commandErrorMessage(command, parsed.error))
+  }
+  const sent = parsed.data
+  if (Buffer.byteLength(JSON.stringify(sent)) > COMMAND_BODY_MAX_BYTES) {
+    return invalid(
+      `The command is larger than ${COMMAND_BODY_MAX_BYTES} bytes.`,
+    )
+  }
+  // The row of a runner comes with its first line, and it stays.
+  if ((await readRunnerRemoval({ orm: tx }, runner)) === null) {
+    return {
+      kind: "refused",
+      reason: {
+        code: RUNNER_UNKNOWN,
+        message: "This Mac never connected to the hub.",
+      },
+    }
+  }
+  const moved = await moveMailboxIn(
+    tx,
+    { type: "store", command: sent, runner, at },
+    { cap: MAILBOX_CAP, lock: (locked) => lockRunner(locked, runner) },
+  )
+  if (moved.kind === "moved") return { kind: "held", runner, moved }
+  if (moved.reason.code !== MAILBOX_REFUSAL.stored) return moved
+  const again = await repeatOf({ orm: tx }, sent)
+  if (again.kind === "refused") return again
+  // The first store named the runner that holds the command.
+  return {
+    kind: "held",
+    runner: again.kind === "held" ? again.runner : runner,
+  }
+}
+
+/**
+ * `storeFromService` in the transaction of the caller, for the act of an
+ * automation: the claim of a due time and its command commit together. It
+ * sends nothing and wakes no stream. The caller publishes the thread and
+ * kicks the runner after its commit (`onMailboxChange` of a fire).
+ */
+export async function storeFromServiceIn(
+  tx: Orm,
+  input: ServiceCommand,
+): Promise<ServiceStore> {
+  const stored = await storeOfService(tx, input)
+  return stored.kind === "refused" ? stored : { kind: "held" }
 }
 
 export type HubMailbox = {
@@ -152,12 +255,7 @@ export type HubMailbox = {
    * runner took it, once the service has not taken it back itself.
    * `takeBack` takes it back, and removes a refused one.
    */
-  storeFromService(input: {
-    command: Command
-    runner: string
-    from: AutomationFrom
-    at: number
-  }): Promise<ServiceStore>
+  storeFromService(input: ServiceCommand): Promise<ServiceStore>
   /** What became of a command whose id a store refused as held already. */
   repeat(command: Command): Promise<HeldRepeat>
   /** Sends the waiting commands of the runner, if its line is ready. */
@@ -304,7 +402,7 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
   async function store(input: {
     command: Command
     runner: string
-    device?: string
+    device: string
     at: number
   }): Promise<MailboxResult> {
     const { command, runner, device, at } = input
@@ -313,7 +411,7 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
       db,
       { type: "store", command, runner, at },
       {
-        ...(device === undefined ? {} : { device }),
+        device,
         cap: MAILBOX_CAP,
         lock: (tx) => lockRunner(tx, runner),
       },
@@ -327,73 +425,19 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
     void enqueue(runner, () => pass(runner))
   }
 
-  async function repeat(command: Command): Promise<HeldRepeat> {
-    const held = await readHeldCommand(db, command.id)
-    if (held === null) return { kind: "gone" }
-    if (canonical(held.command) !== canonical(command)) {
-      return {
-        kind: "refused",
-        reason: {
-          code: REFUSAL.idReused,
-          message: "This command id was sent before with another body.",
-        },
-      }
-    }
-    if (held.state === "refused" && held.reason !== null) {
-      return { kind: "refused", reason: held.reason }
-    }
-    return { kind: "held", runner: held.runner }
-  }
-
   return {
     store,
-    async storeFromService({ command, runner, from, at }) {
-      // The runner closes its line on a command that fails the schema, and
-      // the hub sends the command again on each new line. So one bad command
-      // would keep the Mac off the hub.
-      const parsed = commandSchema.safeParse(withFrom(command, from))
-      if (!parsed.success) {
-        return {
-          kind: "refused",
-          reason: {
-            code: COMMAND_INVALID,
-            message: commandErrorMessage(command, parsed.error),
-          },
-        }
-      }
-      const sent = parsed.data
-      if (Buffer.byteLength(JSON.stringify(sent)) > COMMAND_BODY_MAX_BYTES) {
-        return {
-          kind: "refused",
-          reason: {
-            code: COMMAND_INVALID,
-            message: `The command is larger than ${COMMAND_BODY_MAX_BYTES} bytes.`,
-          },
-        }
-      }
-      // The row of a runner comes with its first line, and it stays.
-      if ((await readRunnerRemoval(db, runner)) === null) {
-        return {
-          kind: "refused",
-          reason: {
-            code: RUNNER_UNKNOWN,
-            message: "This Mac never connected to the hub.",
-          },
-        }
-      }
-      const stored = await store({ command: sent, runner, at })
-      if (stored.kind === "refused") {
-        if (stored.reason.code !== MAILBOX_REFUSAL.stored) return stored
-        const again = await repeat(sent)
-        if (again.kind === "refused") return again
-        // The first store named the runner that holds the command.
-        kick(again.kind === "held" ? again.runner : runner)
-        return { kind: "held" }
-      }
-      kick(runner)
+    async storeFromService(input) {
+      await started
+      const stored = await inTransaction(db, (client) =>
+        storeOfService(ormOf(client), input),
+      )
+      if (stored.kind === "refused") return stored
+      if (stored.moved !== undefined) publish(stored.moved)
+      kick(stored.runner)
       return { kind: "held" }
     },
-    repeat,
+    repeat: (command) => repeatOf(db, command),
     kick,
     wait(command, ms) {
       if (closing) return Promise.resolve(null)

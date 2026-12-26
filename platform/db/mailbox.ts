@@ -283,7 +283,7 @@ export type HeldRow = {
 
 /** One command of the mailbox by its id, or null. */
 export async function readHeldCommand(
-  db: Db,
+  db: Pick<Db, "orm">,
   id: string,
 ): Promise<HeldRow | null> {
   const [row] = await run(
