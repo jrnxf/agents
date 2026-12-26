@@ -4,6 +4,7 @@
 // and holds the local marks. A screen reads `snapshot()` and listens with
 // `subscribe()`, so React can use it through `useSyncExternalStore`. No DOM
 // and no `EventSource` (desktop shell rule 5).
+import { nextTask } from "../next-task"
 import { sleep } from "../sleep"
 import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
@@ -540,7 +541,25 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return held
   }
 
+  /** A paint of the live frames waits for its task (`changedSoon`). */
+  let paintSoon = false
+
+  /**
+   * Paints once for each live frame that waits now. A paint draws the whole
+   * list, so a paint of each frame kept a list of thousands busy and behind
+   * its stream while several threads ran. The snapshot is fresh at once.
+   */
+  function changedSoon() {
+    cached = null
+    if (paintSoon) return
+    paintSoon = true
+    nextTask(() => {
+      if (paintSoon) changed()
+    })
+  }
+
   function changed() {
+    paintSoon = false
     cached = null
     syncTails()
     syncSeen()
@@ -803,7 +822,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
           // A change of the catch-up paints at `live`, with the others: a
           // paint of each one draws the whole list, so a list of thousands
           // fell minutes behind its stream. A cut stream paints at the retry.
-          if (paint && !catchUp) changed()
+          // A live change paints with the frames that came with it.
+          if (paint && !catchUp) changedSoon()
         }
         if (signal.aborted) return
         // The stream ended: the source went away.
@@ -867,7 +887,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             catchUp = false
             delay = FIRST_RETRY_MS
           }
-          if (stream.apply(frame) && !catchUp) changed()
+          if (stream.apply(frame) && !catchUp) changedSoon()
         }
         if (catchUp) changed()
       } catch (error) {
