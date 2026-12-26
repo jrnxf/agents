@@ -27,8 +27,10 @@ function ToastList() {
         // when a toast sits above it) as it fades, so the toasts above it
         // slide down and do not jump when it unmounts. Base UI clears
         // --toast-height on a toast that leaves, so the height animates from
-        // auto.
-        "overflow-hidden [interpolate-size:allow-keywords] data-ending-style:h-0 data-ending-style:py-0 not-first:data-ending-style:-mt-2",
+        // auto, which needs interpolate-size. A browser without it would drop
+        // the height in one frame at full opacity, so there the toast keeps
+        // the plain fade and slide.
+        "[interpolate-size:allow-keywords] supports-[interpolate-size:allow-keywords]:data-ending-style:h-0 supports-[interpolate-size:allow-keywords]:data-ending-style:overflow-hidden supports-[interpolate-size:allow-keywords]:data-ending-style:py-0 supports-[interpolate-size:allow-keywords]:not-first:data-ending-style:-mt-2",
         "data-limited:hidden",
       )}
     >
