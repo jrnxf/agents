@@ -1602,7 +1602,7 @@ export function ThinSidebar({
         }
       }}
       className={cn(
-        "flex min-h-0 flex-col bg-sidebar text-ui leading-5",
+        "@container/sidebar flex min-h-0 flex-col bg-sidebar text-ui leading-5",
         className,
       )}
     >
@@ -1633,12 +1633,14 @@ export function ThinSidebar({
             onClick={() => onNeedsOnly(!needsOnly)}
             className={cn(navRow, "shrink-0")}
           >
-            <InboxIcon aria-hidden />
-            Needs you
+            {/* The narrow sheet (139px at a 195px window) has no room for
+                the mark, the words and the count on one line. */}
+            <InboxIcon aria-hidden className="@max-[9rem]/sidebar:hidden" />
+            <span className="min-w-0 truncate">Needs you</span>
             {needsCount > 0 && (
               <span
                 data-slot="needs-you-count"
-                className="ml-auto inline-flex h-5 items-center rounded-full bg-attn-soft px-1.75 meta-size font-semibold text-attn num"
+                className="ml-auto inline-flex h-5 shrink-0 items-center rounded-full bg-attn-soft px-1.75 meta-size font-semibold text-attn num"
               >
                 {needsCount}
               </span>

@@ -250,7 +250,8 @@ export function SearchRow({
       >
         <SearchIcon aria-hidden className="size-3.5 shrink-0" />
         Search
-        <Kbd size="sm" className="ml-auto">
+        {/* A touch screen has no keyboard to press the chord on. */}
+        <Kbd size="sm" className="ml-auto pointer-coarse:hidden">
           {keyLabel(palette)}
         </Kbd>
       </button>
