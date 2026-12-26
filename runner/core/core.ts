@@ -482,6 +482,16 @@ export function startRunner(options: RunnerOptions): Runner {
     }
   >()
   const reopenHoldMs = options.reopenHoldMs ?? REOPEN_HOLD_MS
+  /**
+   * The threads that open again after a failed step, until the new host is
+   * in `hosts`. A command of such a thread waits for it, as Claude Code
+   * keeps a queued message: the closed old host would refuse it with
+   * `HostStopped` (runner issue 48).
+   */
+  const reopening = new Map<
+    string,
+    { opened: Promise<void>; done: () => void }
+  >()
   /** The modes of the driver of each thread, with their rank. */
   const modes = new Map<string, DriverModes>()
   /** The models of the driver of each thread. */
@@ -857,31 +867,60 @@ export function startRunner(options: RunnerOptions): Runner {
         if (recovering) return
         const start = !reopenStarts.has(thread)
         const failedAt = performance.now()
-        void agentStopped.then(async () => {
-          if (stopped) return
-          if (store.thread(thread) === null) {
-            // No host opens to tell its streams, so they end here.
-            for (const source of followers.get(thread) ?? []) source.gone()
-            unhold(thread)
-            show(thread)
-            return
-          }
-          await open(thread, { resume, failedAt })
-          const again = hosts.get(thread)
-          if (!start || stopped || store.settings().paused) return
-          if (again === undefined || again.closed || again.deleting) return
-          reopenStarts.add(thread)
-          try {
-            await again.pauseChanged()
-          } catch {
-            // The failed start opened the thread again, with no start.
-          } finally {
-            reopenStarts.delete(thread)
-          }
-        })
+        const reopened = waitForReopen(thread)
+        void agentStopped
+          .then(async () => {
+            if (stopped) return
+            if (store.thread(thread) === null) {
+              // No host opens to tell its streams, so they end here.
+              for (const source of followers.get(thread) ?? []) source.gone()
+              unhold(thread)
+              show(thread)
+              return
+            }
+            const opening = open(thread, { resume, failedAt })
+            // The restart rule is the first job of the new lane, so each
+            // waiting command goes after it, in the order that it came.
+            reopened()
+            await opening
+            const again = hosts.get(thread)
+            if (!start || stopped || store.settings().paused) return
+            if (again === undefined || again.closed || again.deleting) return
+            reopenStarts.add(thread)
+            try {
+              await again.pauseChanged()
+            } catch {
+              // The failed start opened the thread again, with no start.
+            } finally {
+              reopenStarts.delete(thread)
+            }
+          })
+          // A command that waits goes on when no host opens too: the old
+          // host refuses it then.
+          .finally(reopened)
       },
     })
     return host
+  }
+
+  /**
+   * Marks a thread as opening again, and gives the call that ends the wait
+   * of its commands. A second failure before the reopen keeps the first
+   * wait.
+   */
+  function waitForReopen(thread: string): () => void {
+    const kept = reopening.get(thread)
+    if (kept !== undefined) return kept.done
+    const { promise: opened, resolve } = Promise.withResolvers<void>()
+    const entry = {
+      opened,
+      done() {
+        if (reopening.get(thread) === entry) reopening.delete(thread)
+        resolve()
+      },
+    }
+    reopening.set(thread, entry)
+    return entry.done
   }
 
   /** Makes the host of a thread in the store, and runs the restart rule. */
@@ -1079,6 +1118,11 @@ export function startRunner(options: RunnerOptions): Runner {
       if (stopped) throw new Error("The runner stopped.")
     }
     const thread = command.thread
+    const waiting = reopening.get(thread)
+    if (waiting !== undefined) {
+      await waiting.opened
+      if (stopped) throw new Error("The runner stopped.")
+    }
     const host = hosts.get(thread)
     if (host !== undefined) {
       const receipt = await host.command(command)
@@ -1394,6 +1438,8 @@ export function startRunner(options: RunnerOptions): Runner {
         watchers.clear()
         for (const kept of held.values()) clearTimeout(kept.timer)
         held.clear()
+        // A done takes its own entry out, which a Map allows while it iterates.
+        for (const kept of reopening.values()) kept.done()
         for (const timer of limitWakes.values()) clearTimeout(timer)
         limitWakes.clear()
         const open = [...hosts.values()]
