@@ -15,6 +15,7 @@ import {
   fixBox,
   formatDuration,
   gitStep,
+  STEP_HELD,
   formatTokens,
   formatUsd,
   pullRequestPanel,
@@ -56,7 +57,7 @@ import {
 import * as React from "react"
 
 import { ChildMark, childStateWords } from "./child-mark"
-import { CommitDialog, PullRequestDialog } from "./git-dialogs"
+import { CommitDialog, PullRequestDialog, type SentState } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
@@ -867,7 +868,20 @@ function GitChanges({
   // null until the first session frame, undefined for a non-git folder.
   const changes = session === null ? null : session.changes
   const busy = session?.state === "running" || session?.state === "waiting"
-  const step = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const found = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const foundAt = found.kind === "step" ? `${found.id} ${found.head}` : null
+  // The step that went: it stays off until the next changes frame moves the
+  // step or the head, so a second press sends nothing stale. One that waits
+  // in the mailbox for the Mac says so.
+  const [sent, setSent] = React.useState<{
+    at: string
+    waiting: boolean
+  } | null>(null)
+  const holding = sent !== null && sent.at === foundAt
+  const step: GitStep =
+    holding && sent.waiting && found.kind === "step"
+      ? { ...found, waits: STEP_HELD[found.id] }
+      : found
   const [dialog, setDialog] = React.useState<"commit" | "pr" | null>(null)
   const [pushing, setPushing] = React.useState(false)
   const [failure, setFailure] = React.useState<string | null>(null)
@@ -876,10 +890,10 @@ function GitChanges({
     [client],
   )
   const head = step.kind === "step" ? step.head : null
-  const at = step.kind === "step" ? `${step.id} ${step.head}` : null
-  // The step that the runner took: it stays off until the next changes
-  // frame moves the step or the head, so a second press sends nothing stale.
-  const [sent, setSent] = React.useState<string | null>(null)
+  const at = foundAt
+  const went = (state: SentState) => {
+    if (at !== null) setSent({ at, waiting: state === "waiting" })
+  }
   // A failure line belongs to one step at one head.
   const [failedAt, setFailedAt] = React.useState<string | null>(null)
   if (failure !== null && failedAt !== at) {
@@ -905,7 +919,7 @@ function GitChanges({
         .then(
           (answer) => {
             if (answer.state === "refused") fail(answer.reason.message)
-            else setSent(at)
+            else went(answer.state)
           },
           (error: unknown) =>
             fail(error instanceof Error ? error.message : String(error)),
@@ -928,7 +942,7 @@ function GitChanges({
         changes={changes}
         reviewUrl={reviewUrl}
         step={step}
-        stepPending={pushing || (sent !== null && sent === at)}
+        stepPending={pushing || holding}
         onStep={onStep}
       />
       {failure !== null && (
@@ -948,7 +962,7 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
-            onSent={() => setSent(at)}
+            onSent={went}
           />
           <PullRequestDialog
             open={dialog === "pr"}
@@ -960,7 +974,7 @@ function GitChanges({
             draft={session?.gitDraft}
             waits={waits}
             send={send}
-            onSent={() => setSent(at)}
+            onSent={went}
           />
         </>
       )}

@@ -4,6 +4,7 @@
 // field of the session, and the dialog takes only the draft of its own ask.
 import {
   commitTitle,
+  DRAFT_AWAY,
   draftLine,
   modelLabelOf,
   splitPath,
@@ -36,6 +37,12 @@ import type {
 /** Sends one command of the thread and gives its answer. */
 export type SendGit = (command: Command) => Promise<CommandAnswer>
 
+/**
+ * How a command went: `waiting` when the hub keeps it in the mailbox
+ * because the Mac is not on the line (hub copy spec 5.8).
+ */
+export type SentState = "accepted" | "waiting"
+
 const HOOKS_LINE =
   "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push."
 const UNSIGNED_LINE = "This commit is not signed."
@@ -54,16 +61,18 @@ const DRAFT_DEADLINE_MS = 20_000
 /**
  * The draft of one ask: `asked` is the id of the `git.draft` command that
  * the dialog sent. Until the session field names it, the draft runs. A
- * refused ask fails at once, and a late one fails at the deadline.
+ * refused ask, or one that waits in the mailbox for the Mac, fails at
+ * once, and a late one fails at the deadline.
  */
 function useDraft(
   draft: GitDraft | undefined,
   asked: string | null,
   refused: boolean,
+  away: boolean,
   late: boolean,
 ): GitDraft["state"] | null {
   if (asked === null) return null
-  if (refused) return "failed"
+  if (refused || away) return "failed"
   const state = draft?.command === asked ? draft.state : "drafting"
   return state === "drafting" && late ? "failed" : state
 }
@@ -80,6 +89,7 @@ function useAsk(
 ) {
   const [asked, setAsked] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
+  const [away, setAway] = React.useState(false)
   const [late, setLate] = React.useState(false)
   // No clear on unmount: React strict mode runs that cleanup after the
   // first ask, and a late set on a closed dialog does nothing.
@@ -91,6 +101,7 @@ function useAsk(
     const id = crypto.randomUUID()
     setAsked(id)
     setRefused(false)
+    setAway(false)
     setLate(false)
     if (timer.current !== null) clearTimeout(timer.current)
     timer.current = setTimeout(() => setLate(true), DRAFT_DEADLINE_MS)
@@ -103,6 +114,7 @@ function useAsk(
     }).then(
       (answer) => {
         if (answer.state === "refused") setRefused(true)
+        else if (answer.state === "waiting") setAway(true)
       },
       () => setRefused(true),
     )
@@ -113,7 +125,7 @@ function useAsk(
     first.current = true
     ask()
   }, [ask])
-  return { asked, refused, late, ask }
+  return { asked, refused, away, late, ask }
 }
 
 /** The skeleton of a message: a subject line, a blank line, two body lines. */
@@ -137,15 +149,18 @@ function DraftNote({
   state,
   onAgain,
   canAgain,
+  away,
 }: {
   kind: GitDraft["kind"]
   draft: GitDraft | undefined
   state: GitDraft["state"] | null
+  away: boolean
   onAgain: () => void
   canAgain: boolean
 }) {
-  const line =
-    state === "ready" && draft !== undefined
+  const line = away
+    ? DRAFT_AWAY[kind]
+    : state === "ready" && draft !== undefined
       ? draftLine(draft, modelLabelOf)
       : state === "failed"
         ? draftLine({ kind, state }, modelLabelOf)
@@ -200,7 +215,7 @@ function CommitForm({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  onDone: () => void
+  onDone: (state: SentState) => void
 }) {
   // The files and the head the owner looks at: a later change makes the
   // runner refuse with head_moved, so the commit holds what was reviewed.
@@ -223,8 +238,8 @@ function CommitForm({
     () => ({ kind: "commit" as const, paths }),
     [paths],
   )
-  const { asked, refused, late, ask } = useAsk(thread, send, body)
-  const state = useDraft(draft, asked, refused, late)
+  const { asked, refused, away, late, ask } = useAsk(thread, send, body)
+  const state = useDraft(draft, asked, refused, away, late)
   const [message, setMessage] = React.useState("")
   // The ask whose text is in the box: a new ready draft fills it once.
   const [filled, setFilled] = React.useState<string | null>(null)
@@ -252,7 +267,7 @@ function CommitForm({
       .then(
         (answer) => {
           if (answer.state === "refused") setFailure(answer.reason.message)
-          else onDone()
+          else onDone(answer.state)
         },
         (error: unknown) => setFailure(errorText(error)),
       )
@@ -324,6 +339,7 @@ function CommitForm({
           draft={draft}
           state={state}
           onAgain={ask}
+          away={away}
           canAgain={paths.length > 0 && waits === null}
         />
       </div>
@@ -366,16 +382,16 @@ export function CommitDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  /** An accepted commit: the step stays off until the head moves. */
-  onSent?: () => void
+  /** The command went: the runner took it, or it waits in the mailbox. */
+  onSent?: (state: SentState) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-commit-dialog" className="sm:max-w-lg">
         <CommitForm
           {...form}
-          onDone={() => {
-            onSent?.()
+          onDone={(state) => {
+            onSent?.(state)
             onOpenChange(false)
           }}
         />
@@ -403,12 +419,12 @@ function PullRequestForm({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  onDone: () => void
+  onDone: (state: SentState) => void
 }) {
   const [head] = React.useState(liveHead)
   const body = React.useCallback(() => ({ kind: "pr" as const }), [])
-  const { asked, refused, late, ask } = useAsk(thread, send, body)
-  const state = useDraft(draft, asked, refused, late)
+  const { asked, refused, away, late, ask } = useAsk(thread, send, body)
+  const state = useDraft(draft, asked, refused, away, late)
   const [title, setTitle] = React.useState("")
   const [text, setText] = React.useState("")
   const [isDraft, setIsDraft] = React.useState(false)
@@ -439,7 +455,7 @@ function PullRequestForm({
       .then(
         (answer) => {
           if (answer.state === "refused") setFailure(answer.reason.message)
-          else onDone()
+          else onDone(answer.state)
         },
         (error: unknown) => setFailure(errorText(error)),
       )
@@ -482,6 +498,7 @@ function PullRequestForm({
           draft={draft}
           state={state}
           onAgain={ask}
+          away={away}
           canAgain={waits === null}
         />
       </div>
@@ -520,16 +537,16 @@ export function PullRequestDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  /** An accepted pull request: the step stays off until the panel shows it. */
-  onSent?: () => void
+  /** The command went: the runner took it, or it waits in the mailbox. */
+  onSent?: (state: SentState) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-pr-dialog" className="sm:max-w-lg">
         <PullRequestForm
           {...form}
-          onDone={() => {
-            onSent?.()
+          onDone={(state) => {
+            onSent?.(state)
             onOpenChange(false)
           }}
         />
