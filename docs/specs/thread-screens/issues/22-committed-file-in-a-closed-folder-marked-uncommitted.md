@@ -1,6 +1,6 @@
 # A committed file in a closed folder shows as uncommitted
 
-Status: built in PR 930. The mark is `unsearchable` ("folder not readable"), and a file that is new in a commit in a closed folder gets it too. A path that the index lacks (a staged removal) keeps the dot, and both of its rows show "folder not readable" with no `deleted` mark: the work tree state is unknown (the file may be there, or gone).
+Status: built in PR 930. The mark is `unsearchable` ("folder not readable"), and a file that is new in a commit in a closed folder gets it too. A staged change (a path that the index lacks, or a staged edit: `git diff --cached` lists it) keeps the dot, and both of its rows show "folder not readable" with no `deleted` mark: the work tree state is unknown (the file may be there, or gone).
 
 Spec: [the screens of a thread](../spec.md), section 5.7. In the branch view, a grey dot marks a file that is not committed.
 

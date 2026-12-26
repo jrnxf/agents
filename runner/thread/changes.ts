@@ -1089,16 +1089,17 @@ const DIFF_ARGS = [
  * 644) stays, with no counts and no `deleted` mark: git lists it as
  * deleted, but cannot tell. A commit can change the file, so the row never
  * drops. The row also gets the `unsearchable` mark. When the index holds
- * the file, the work tree state is unknown (the internal `unknown` mark).
- * When the index lacks it (a staged removal), the next commit removes the
- * file, but the work tree state is still unknown: the file may be there,
- * or gone.
+ * the file as in HEAD, the state is unknown (the internal `unknown` mark).
+ * When the index lacks it (a staged removal) or holds a staged edit, the
+ * next commit changes the file, but the work tree state is still unknown:
+ * the file may be there, or gone.
  *
  * With `head`, a second diff of the commits `rev` and `head`, which reads
  * no work tree, adds each committed path that the work tree diff lacks,
  * with no counts. Git lists no row for a file that is new in a commit in a
  * folder that it cannot search, yet a push sends the file. Such a row gets
- * the `unsearchable` mark, and `unknown` when the index holds the file.
+ * the `unsearchable` mark, and `unknown` when the index holds the file as
+ * in HEAD.
  */
 async function readDiff(
   top: string,
@@ -1200,9 +1201,9 @@ async function readDiff(
     for (const file of blocked) files.set(file.path, file)
   }
   const closedFolder = searchCheck(top)
-  const unknown = (paths: readonly string[]) =>
+  const inClosedFolder = (paths: readonly string[]) =>
     unsearchable(top, paths, closedFolder, signal, config)
-  await uncountUnsearchable(files, unknown)
+  await uncountUnsearchable(files, inClosedFolder)
   if (head !== undefined) {
     const parts = ok(await run([rev, head]), "diff").split("\0")
     const added: string[] = []
@@ -1211,7 +1212,7 @@ async function readDiff(
       if (path === "" || files.has(path)) continue
       added.push(path)
     }
-    const closed = await unknown(added)
+    const closed = await inClosedFolder(added)
     for (const path of added) {
       files.set(path, {
         path,
@@ -1292,11 +1293,12 @@ function searchCheck(top: string) {
 
 /**
  * The paths of `paths` (one char for each byte) in a folder of the work
- * tree `top` that the runner cannot search, each with whether the index
- * holds it. Git cannot know the state of a path that the index holds. A
- * path that the index lacks is a known change: the next commit removes it
- * (`git rm --cached`). One `git ls-files` for all of them, which reads only
- * the index.
+ * tree `top` that the runner cannot search, each with whether its state is
+ * unknown: the index holds it, the same as in HEAD. A path that the index
+ * lacks is a known change: the next commit removes it (`git rm --cached`).
+ * So is a path whose index entry differs from HEAD (a staged edit): the
+ * next commit changes it. One `git ls-files` and one `git diff --cached`
+ * for all of them, which read only the index and HEAD.
  */
 async function unsearchable(
   top: string,
@@ -1316,14 +1318,26 @@ async function unsearchable(
   const specs = folders.every((folder) => folder !== null && folder !== ".")
     ? ["--", ...folders.map((folder) => `:(literal,top)${folder ?? ""}`)]
     : []
-  const listed = ok(
-    await git(top, ["ls-files", "-z", ...specs], signal, undefined, config, {
+  const [listed, staged] = await Promise.all([
+    git(top, ["ls-files", "-z", ...specs], signal, undefined, config, {
       bytes: true,
     }),
-    "ls-files",
+    // With no HEAD (a new repository), git compares the index with the
+    // empty tree.
+    git(
+      top,
+      ["diff", "--cached", "--no-renames", "--name-only", "-z", ...specs],
+      signal,
+      undefined,
+      config,
+      { bytes: true },
+    ),
+  ])
+  const indexed = new Set(ok(listed, "ls-files").split("\0"))
+  const changed = new Set(ok(staged, "diff").split("\0"))
+  return new Map(
+    hidden.map((path) => [path, indexed.has(path) && !changed.has(path)]),
   )
-  const indexed = new Set(listed.split("\0"))
-  return new Map(hidden.map((path) => [path, indexed.has(path)]))
 }
 
 /**
@@ -1331,39 +1345,41 @@ async function unsearchable(
  * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
  * there, or what it holds. The row stays, as a commit can change the file
  * (a hidden row would hide that change from the owner before a push). A
- * row gets `unsearchable`, and `unknown` when the index holds its file. A
- * row whose file the index lacks (a staged removal) is a known change to
- * the next commit, but its work tree state is still unknown. A folder that
+ * row gets `unsearchable`, and `unknown` when the index holds its file as
+ * in HEAD. A row whose file the index lacks (a staged removal) or holds
+ * with a staged edit is a known change to the next commit, but its work
+ * tree state is still unknown. A folder that
  * is gone stays a deletion.
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
-  unknown: (paths: readonly string[]) => Promise<Map<string, boolean>>,
+  inClosedFolder: (paths: readonly string[]) => Promise<Map<string, boolean>>,
 ) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
-  const hidden = await unknown(deleted.map((file) => file.path))
+  const hidden = await inClosedFolder(deleted.map((file) => file.path))
   for (const file of deleted) {
-    const indexed = hidden.get(file.path)
-    if (indexed === undefined) continue
+    const unknown = hidden.get(file.path)
+    if (unknown === undefined) continue
     files.set(file.path, {
       path: file.path,
       added: 0,
       removed: 0,
       uncounted: true,
-      ...closedMarks(indexed),
+      ...closedMarks(unknown),
     })
   }
 }
 
 /**
  * The marks of a row in a closed folder: `unsearchable`, and `unknown`
- * when the index holds the file. None for a row in an open folder.
+ * when the index holds the file as in HEAD. None for a row in an open
+ * folder.
  */
 function closedMarks(
-  indexed: boolean | undefined,
+  unknown: boolean | undefined,
 ): Pick<DiffFile, "unsearchable" | "unknown"> {
-  if (indexed === undefined) return {}
-  return indexed
+  if (unknown === undefined) return {}
+  return unknown
     ? { unsearchable: true, unknown: true }
     : { unsearchable: true }
 }
@@ -1446,9 +1462,10 @@ export async function readChanges(
         ? null
         : capped(
             [...branch.values()].map((row) =>
-              // A row of a closed folder whose file the index holds is no
-              // known change: git lists the file as deleted, as it cannot
-              // search the folder. A staged removal is a change.
+              // A row of a closed folder whose file the index holds as in
+              // HEAD is no known change: git lists the file as deleted, as
+              // it cannot search the folder. A staged removal or a staged
+              // edit is a change.
               uncommitted.has(row.path) &&
               uncommitted.get(row.path)?.unknown !== true
                 ? { ...row, uncommitted: true as const }

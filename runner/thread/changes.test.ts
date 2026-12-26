@@ -264,43 +264,53 @@ describe("readChanges", () => {
     )
   }
 
-  // Bug: a file in a closed folder that `git rm --cached` staged for
-  // removal lost the not committed dot. The index has no entry, so the next
-  // commit removes the file from the branch, and the owner did not see it.
-  // Its uncommitted row showed `deleted`, and the shell offered to open a
-  // file that the runner cannot reach.
-  for (const mode of [0o644, 0o000]) {
-    test.skipIf(process.getuid?.() === 0)(
-      `a staged removal in a folder at mode ${mode.toString(8).padStart(3, "0")} keeps the not committed mark, as folder not readable`,
-      async () => {
-        const folder = repository()
-        git(folder, "switch", "-q", "-c", "feature")
-        mkdirSync(join(folder, "sub"))
-        writeFileSync(join(folder, "sub", "x.sh"), "echo\n")
-        git(folder, "add", "-A")
-        git(folder, "commit", "-q", "-m", "x")
-        git(folder, "rm", "-q", "--cached", "sub/x.sh")
-        chmodSync(join(folder, "sub"), mode)
-        try {
-          const changes = await readChanges(folder)
-
-          const row = {
-            path: "sub/x.sh",
-            added: 0,
-            removed: 0,
-            uncounted: true as const,
-            unsearchable: true as const,
-          }
-          expect(changes?.uncommitted.files).toEqual([row])
-          expect(changes?.branch?.files).toEqual([
-            { ...row, uncommitted: true },
-          ])
-        } finally {
-          chmodSync(join(folder, "sub"), 0o755)
-        }
-      },
-    )
+  // Bug: a file in a closed folder with a staged change lost the not
+  // committed dot: a removal that `git rm --cached` staged (the index has
+  // no entry), or an edit that `git add` staged (the entry differs from
+  // HEAD). The next commit changes the file on the branch, and the owner
+  // did not see it. The uncommitted row of a removal showed `deleted`, and
+  // the shell offered to open a file that the runner cannot reach.
+  const staged = {
+    removal: (folder: string) =>
+      git(folder, "rm", "-q", "--cached", "sub/x.sh"),
+    edit: (folder: string) => {
+      writeFileSync(join(folder, "sub", "x.sh"), "echo more\n")
+      git(folder, "add", "sub/x.sh")
+    },
   }
+  for (const [kind, stage] of Object.entries(staged))
+    for (const mode of [0o644, 0o000]) {
+      test.skipIf(process.getuid?.() === 0)(
+        `a staged ${kind} in a folder at mode ${mode.toString(8).padStart(3, "0")} keeps the not committed mark, as folder not readable`,
+        async () => {
+          const folder = repository()
+          git(folder, "switch", "-q", "-c", "feature")
+          mkdirSync(join(folder, "sub"))
+          writeFileSync(join(folder, "sub", "x.sh"), "echo\n")
+          git(folder, "add", "-A")
+          git(folder, "commit", "-q", "-m", "x")
+          stage(folder)
+          chmodSync(join(folder, "sub"), mode)
+          try {
+            const changes = await readChanges(folder)
+
+            const row = {
+              path: "sub/x.sh",
+              added: 0,
+              removed: 0,
+              uncounted: true as const,
+              unsearchable: true as const,
+            }
+            expect(changes?.uncommitted.files).toEqual([row])
+            expect(changes?.branch?.files).toEqual([
+              { ...row, uncommitted: true },
+            ])
+          } finally {
+            chmodSync(join(folder, "sub"), 0o755)
+          }
+        },
+      )
+    }
 
   // Bug: a FIFO in place of a tracked file made git stop the whole diff
   // (cannot hash), and the runner could open it, so each read threw.
