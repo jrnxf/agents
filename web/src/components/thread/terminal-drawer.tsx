@@ -476,7 +476,9 @@ function DrawerBody({
                 // the list the gaps of the other tabs (3 × 0.125rem).
                 // A tab clips its own content, so it never covers its
                 // neighbors. The list clips last, so no tab covers + and the
-                // line.
+                // line. Below 1rem a tab paints nothing and takes no clicks,
+                // so no cut piece of its number shows. It stays visible to
+                // the keyboard: the arrow keys reach it, and Enter picks it.
                 <div
                   key={tab.id}
                   className={cn(
@@ -496,7 +498,7 @@ function DrawerBody({
                   >
                     <TabsTab
                       value={tab.id}
-                      className="min-w-0 shrink"
+                      className="min-w-0 shrink @max-[1rem]/terminal-tab:pointer-events-none"
                       aria-label={`Terminal ${tab.n}`}
                       render={<TooltipTrigger />}
                     >
@@ -506,7 +508,7 @@ function DrawerBody({
                       >
                         Terminal {tab.n}
                       </span>
-                      <span className="hidden num @max-[6.75rem]/terminal-tab:inline">
+                      <span className="hidden num @max-[6.75rem]/terminal-tab:inline @max-[1rem]/terminal-tab:opacity-0">
                         {tab.n}
                       </span>
                       {/* Room for the X, which sits over the end of the tab. */}
