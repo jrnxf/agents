@@ -44,6 +44,7 @@ import {
 } from "@jrnxf/tiller/chat/client"
 import {
   githubSignInOf,
+  TASK_STOP_WAIT_MS,
   taskStoppedEventSchema,
 } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
@@ -902,9 +903,6 @@ const TASK_ICONS = {
 
 const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
 
-/** A stop that the summary does not take in this time did not take effect. */
-const TASK_STOP_DEADLINE_MS = 15_000
-
 /**
  * The live tasks of the agent in the background (thread screens issue 13),
  * from `tasks` of the summary: the kind, the description and the age. Stop
@@ -918,11 +916,14 @@ const TASK_STOP_DEADLINE_MS = 15_000
  */
 function BackgroundTasks({
   rows,
+  waiting,
   onStop,
   buttons,
   onFocusStop,
 }: {
   rows: readonly TaskRow[]
+  /** The task whose stop did not take in its wait, or null. */
+  waiting: string | null
   onStop: (row: TaskRow) => void
   /** The Stop button of each row, by task id, for the focus move. */
   buttons: React.RefObject<Map<string, HTMLButtonElement>>
@@ -965,8 +966,9 @@ function BackgroundTasks({
               )}
               {row.description}
             </span>
+            {/* The stop may still take: the row says it waits, not failed. */}
             <span className="shrink-0 meta-size text-muted-foreground num">
-              {row.age}
+              {waiting === row.id ? "Not stopped yet" : row.age}
             </span>
             <Button
               ref={(button) => {
@@ -1195,6 +1197,14 @@ export function ThreadPanel({
   )
   // The tasks that this panel stopped, for the live region.
   const [asked, setAsked] = React.useState<ReadonlySet<string>>(() => new Set())
+  // A stop that the summary did not take in its wait: the task, the words,
+  // and its count of stop lines then. The runner may still take it, so the
+  // words say a wait, and they go when its line comes or its row leaves.
+  const [late, setLate] = React.useState<{
+    task: string
+    text: string
+    lines: number
+  } | null>(null)
   // The deadline of each stop that is out, by task id.
   const stopTimers = React.useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
@@ -1228,10 +1238,29 @@ export function ThreadPanel({
   // A stop whose task left the summary is done: it leaves the set.
   const liveStops = keptStops(taskStops, tasks)
   if (liveStops !== taskStops) setTaskStops(liveStops)
+  // The stop lines of the log, once this panel stopped a task. The type
+  // comes first, so a long log costs one compare for each other entry.
+  const stopLines = React.useMemo(() => {
+    if (asked.size === 0 || entries === undefined) return []
+    return entries.flatMap((entry) => {
+      if (entry.event.type !== "task.stopped") return []
+      const parsed = taskStoppedEventSchema.safeParse(entry.event)
+      return parsed.success ? [parsed.data] : []
+    })
+  }, [asked, entries])
+  const linesOf = (task: string) =>
+    stopLines.filter((line) => line.task === task).length
+  const lateShown =
+    late !== null &&
+    tasks?.some((task) => task.id === late.task) === true &&
+    linesOf(late.task) === late.lines
+      ? late
+      : null
+  if (late !== null && lateShown === null) setLate(null)
   // What the stop deadline reads, as of the last render.
-  const latest = React.useRef({ tasks, stops: liveStops })
+  const latest = React.useRef({ tasks, stops: liveStops, lines: stopLines })
   React.useLayoutEffect(() => {
-    latest.current = { tasks, stops: liveStops }
+    latest.current = { tasks, stops: liveStops, lines: stopLines }
   })
   // The rows of the render before, for the focus of a row that leaves.
   const shown = React.useRef<readonly { id: string }[]>([])
@@ -1240,15 +1269,11 @@ export function ThreadPanel({
   // at the same time is not said to be stopped. The count of lines makes
   // each one new, so a screen reader also says a second equal line.
   const taskNews = React.useMemo(() => {
-    if (asked.size === 0 || entries === undefined) return null
-    const said = entries.flatMap((entry) => {
-      const parsed = taskStoppedEventSchema.safeParse(entry.event)
-      return parsed.success && asked.has(parsed.data.task) ? [parsed.data] : []
-    })
+    const said = stopLines.filter((line) => asked.has(line.task))
     const last = said.at(-1)
     if (last === undefined) return null
     return { text: `Stopped ${last.description}.`, odd: said.length % 2 === 1 }
-  }, [asked, entries])
+  }, [asked, stopLines])
   React.useLayoutEffect(() => {
     const before = shown.current
     const now = tasks ?? []
@@ -1368,21 +1393,33 @@ export function ThreadPanel({
     const task = row.id
     if (liveStops.has(task)) return
     setFailure(null)
+    setLate(null)
+    const linesBefore = linesOf(task)
     setTaskStops((stops) => new Set([...stops, task]))
     setAsked((tasks) => new Set([...tasks, task]))
     const timers = stopTimers.current
     clearTimeout(timers.get(task))
     // Each stop has its own deadline, so the deadline of a stop before
-    // cannot end this one.
+    // cannot end this one. At the deadline the owner can stop the task
+    // again, and the runner sends that stop on.
     const timer = setTimeout(() => {
       if (timers.get(task) !== timer) return
-      const { tasks: listed, stops } = latest.current
+      const { tasks: listed, stops, lines } = latest.current
       const out = stops.has(task)
+      const linesNow = lines.filter((line) => line.task === task).length
       forget()
-      if (out && listed?.some((one) => one.id === task) === true) {
-        setFailure(`${row.description} did not stop.`)
+      if (
+        out &&
+        linesNow === linesBefore &&
+        listed?.some((one) => one.id === task) === true
+      ) {
+        setLate({
+          task,
+          text: `${row.description} has not stopped yet.`,
+          lines: linesNow,
+        })
       }
-    }, TASK_STOP_DEADLINE_MS)
+    }, TASK_STOP_WAIT_MS)
     timers.set(task, timer)
     // An answer to a stop before this one leaves this one alone.
     function forget() {
@@ -1463,6 +1500,7 @@ export function ThreadPanel({
           {failure}
         </p>
       )}
+
       <Changes
         key={threadId}
         // null until the first session frame, undefined for a non-git folder.
@@ -1478,6 +1516,7 @@ export function ThreadPanel({
       />
       <BackgroundTasks
         rows={taskRows(tasks, liveStops, now)}
+        waiting={lateShown?.task ?? null}
         onStop={stopTask}
         buttons={stopButtons}
         onFocusStop={(task) => {
@@ -1493,6 +1532,10 @@ export function ThreadPanel({
         {taskNews?.text}
         {/* A new line with the same words still changes the region. */}
         {taskNews?.odd === true && "\u00a0"}
+      </p>
+      {/* The row shows the wait in its age cell, so nothing moves. */}
+      <p role="status" data-slot="task-wait" className="sr-only">
+        {lateShown?.text}
       </p>
       <Details
         log={log}
