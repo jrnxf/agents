@@ -17,7 +17,7 @@ Two people measured the same numbers, each by sampling every frame: the writer a
 
 ## Why
 
-The conversation is an end-pinned scroller: it keeps the end of the thread in view. When the card leaves, the content gets shorter, so the scroller moves everything above the end down by the height of the card. The work line moves with it. PR 1016 does not cause this. It was there before.
+The most likely cause is the end-pinned scroller of the conversation. It keeps the end of the thread in view. When the card leaves, the content gets shorter, so the scroller moves everything above the end down by the height of the card, and the work line moves with it. Nobody measured this part by part yet: step 2 of "What to do" does that. PR 1016 does not cause the move. It was there before.
 
 ## What to do
 
