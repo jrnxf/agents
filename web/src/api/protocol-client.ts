@@ -4,6 +4,7 @@
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
 import {
   addRepository,
+  approveSetup,
   parseSseFrame,
   readLimits,
   readProviders,
@@ -67,6 +68,12 @@ export type ProtocolClient = {
    * A non-2xx answer throws a `RepositoryRefusal`.
    */
   addRepository(folder: string, trust: boolean): Promise<Repository>
+  /**
+   * Approves the setup script of a row by its hash (`PATCH
+   * /v1/repositories/:id`, runner issue 30). Only the socket of the Mac
+   * takes it. A non-2xx answer throws a `RepositoryRefusal`.
+   */
+  approveSetup(id: string, hash: string): Promise<Repository>
   /**
    * The summaries of the threads of the source: those out of the archive,
    * or only the archived ones with `only` (protocol 5.21).
@@ -250,6 +257,7 @@ export function makeProtocolClient(
     limits: () => readLimits(request),
     repositories: () => readRepositories(request),
     addRepository: (folder, trust) => addRepository(request, folder, trust),
+    approveSetup: (id, hash) => approveSetup(request, id, hash),
     async threads(archived = "exclude") {
       const path =
         archived === "only" ? "/v1/threads?archived=only" : "/v1/threads"

@@ -1,6 +1,8 @@
 // What the new thread page shows of the agents: the agents that the
 // composer names, the chips that start a run with no text, and the
 // repository of each agent.
+import { Cron } from "croner"
+
 import {
   type EffortFace,
   effortShown,
@@ -204,18 +206,57 @@ function readFootFaces(value: unknown): FootFaces | null {
   }
 }
 
+/**
+ * The next run of a scheduled agent: the soonest slot of its schedules, and
+ * the schedules that make a run, so a page can find the slot after it once
+ * it is past.
+ */
+export type NextRun = {
+  at: number
+  schedules: { cron: string; timeZone: string }[]
+}
+
 /** The next run of each scheduled agent, the soonest slot of its schedules. */
 export function nextRuns(
   schedules: readonly ApiSchedule[],
-): Map<string, number> {
-  const next = new Map<string, number>()
+): Map<string, NextRun> {
+  const next = new Map<string, NextRun>()
   for (const s of schedules) {
     if (s.nextRun === null) continue
     const at = Date.parse(s.nextRun.at)
+    const schedule = { cron: s.cron, timeZone: s.timeZone }
     const known = next.get(s.agentId)
-    if (known === undefined || at < known) next.set(s.agentId, at)
+    if (known === undefined) {
+      next.set(s.agentId, { at, schedules: [schedule] })
+      continue
+    }
+    known.schedules.push(schedule)
+    if (at < known.at) known.at = at
   }
   return next
+}
+
+/**
+ * The time of a next run that is not past at `nowMs`. A slot that is past,
+ * as in a row saved yesterday or a schedule read before its slot fired,
+ * gives the soonest slot of the schedules after `nowMs`, from the cron line
+ * in its time zone, as the service finds it (platform/triggers/slots.ts).
+ * Null when no schedule has a slot after `nowMs`, or a line does not parse.
+ */
+export function upcomingAt(next: NextRun, nowMs: number): number | null {
+  if (next.at >= nowMs) return next.at
+  let soonest: number | null = null
+  for (const { cron, timeZone } of next.schedules) {
+    try {
+      const at = new Cron(cron, { timezone: timeZone })
+        .nextRun(new Date(nowMs))
+        ?.getTime()
+      if (at !== undefined && (soonest === null || at < soonest)) soonest = at
+    } catch {
+      // A line that croner cannot read gives no time.
+    }
+  }
+  return soonest
 }
 
 /**
