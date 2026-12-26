@@ -202,8 +202,12 @@ test("each install keeps every old runner version on the host", async () => {
   copyFileSync("/bin/sleep", old)
   chmodSync(old, 0o700)
   utimesSync(join(old, ".."), 500, 500)
-  const child = Bun.spawn([old, "30"])
+  // The sleep of the CI image is a multicall binary that picks its program
+  // from argv[0], so the copy keeps that name.
+  const child = Bun.spawn([old, "30"], { argv0: "sleep" })
   try {
+    await Bun.sleep(100)
+    expect(child.exitCode).toBeNull()
     installAt("0.1.0-pre.9", 12_000)
     expect(folders()).toEqual(["0.1.0-pre.1", "0.1.0-pre.8", "0.1.0-pre.9"])
   } finally {
