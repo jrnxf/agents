@@ -2,7 +2,12 @@
 // 5.2 and 5.3). The time math is that of `slots.ts`.
 import cronstrue from "cronstrue"
 
-import { nextSlots, slotsInRange, type LocalSlot } from "../triggers/slots"
+import {
+  distinctSlots,
+  nextSlots,
+  slotsInRange,
+  type LocalSlot,
+} from "../triggers/slots"
 
 import type { AutomationTrigger, OnceRule } from "@jrnxf/tiller/chat/protocol"
 
@@ -40,6 +45,24 @@ export function nextDueTimes(
   }
   const slot = onceSlot(rule)
   return slot !== undefined && slot.at > after.getTime() ? [slot] : []
+}
+
+/**
+ * The due times from `from` to `to`, both included, in order. A "once" rule
+ * gives its one due time when that is not after `to`.
+ */
+export function dueTimesUntil(
+  trigger: AutomationTrigger,
+  from: Date,
+  to: Date,
+): LocalSlot[] {
+  const { rule } = trigger
+  if (rule.type === "cron") {
+    const { cron, timeZone } = rule
+    return distinctSlots(cron, timeZone, from.getTime(), to.getTime() + 1)
+  }
+  const slot = onceSlot(rule)
+  return slot !== undefined && slot.at <= to.getTime() ? [slot] : []
 }
 
 /** "New York time" for America/New_York, and "UTC" for UTC. */

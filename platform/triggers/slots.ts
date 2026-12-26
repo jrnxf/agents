@@ -267,10 +267,28 @@ export function slotsInRange(
 const NEXT_HORIZONS = [2, 30, 366, 13 * 366]
 
 /**
- * The next `count` slots after `after`, in order, one for each local time.
+ * The slots with `from <= slot < before`, in order, one for each local time.
  * The second pass of a repeated local time is no slot of its own, also when
- * `after` is between the two passes. Fewer than `count`, or none, when the
- * rule has no more (30 February).
+ * `from` is between the two passes.
+ */
+export function distinctSlots(
+  expression: string,
+  timeZone: string,
+  from: number,
+  before: number,
+): LocalSlot[] {
+  const passed = slotsInRange(expression, timeZone, from - DAY, from)
+  const seen = new Set(passed.map((slot) => slot.key))
+  return slotsInRange(expression, timeZone, from, before).filter((slot) => {
+    if (seen.has(slot.key)) return false
+    seen.add(slot.key)
+    return true
+  })
+}
+
+/**
+ * The next `count` slots after `after`, in order, one for each local time.
+ * Fewer than `count`, or none, when the rule has no more (30 February).
  */
 export function nextSlots(
   expression: string,
@@ -279,20 +297,17 @@ export function nextSlots(
   count: number,
 ): LocalSlot[] {
   const from = Math.floor(after / MINUTE) * MINUTE + MINUTE
-  const passed = slotsInRange(expression, timeZone, from - DAY, from)
   let found: LocalSlot[] = []
   for (const days of NEXT_HORIZONS) {
-    const seen = new Set(passed.map((slot) => slot.key))
-    found = slotsInRange(expression, timeZone, from, from + days * DAY).filter(
-      (slot) => {
-        if (seen.has(slot.key)) return false
-        seen.add(slot.key)
-        return true
-      },
-    )
+    found = distinctSlots(expression, timeZone, from, from + days * DAY)
     if (found.length >= count) break
   }
   return found.slice(0, count)
+}
+
+/** The local day of an instant, as a count of days. */
+export function localDay(timeZone: string, instant: number): number {
+  return Math.floor(wallOf(timeZone, instant) / DAY)
 }
 
 /** The local time of a slot key, as a UTC time with the same digits. */

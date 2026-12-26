@@ -27,6 +27,7 @@ import {
 //    still sees the whole outage. The stop writes one only after this step.
 import { EventEmitter } from "node:events"
 
+import { repairAutomationJobs } from "../db/automation-runs"
 import { createDb, type Db } from "../db/pool"
 import { proposeTask, type ProposeJob } from "../db/ticket-watches"
 import {
@@ -49,6 +50,13 @@ import {
   type DispatchDeps,
 } from "../tickets/dispatch"
 import { proposeSpec } from "../tickets/watch"
+import {
+  AUTOMATION_EXPIRE_TASK,
+  AUTOMATION_TASK,
+  handleAutomation,
+  handleAutomationExpire,
+  type AutomationDeps,
+} from "./automation"
 import { FINDING_TASK, handleFindingJob } from "./finding"
 import { handleReminder, REMINDER_TASK } from "./reminder"
 import {
@@ -101,6 +109,8 @@ export type TriggerOptions = {
    * the GitHub App is not set, and the queue has no sweep line.
    */
   pullReader?: PullReader
+  /** The act, the limits and the mailbox listener of automations. */
+  automations?: Pick<AutomationDeps, "act" | "limits" | "onMailboxChange">
   /** The push channel of reminders. Undefined when push is not set up. */
   channel?: NotificationChannel
   log?: (message: string) => void
@@ -155,6 +165,7 @@ export async function startTriggers(
   // True once the first heartbeat of this start is written.
   let started = false
   let stopped: Promise<void> | undefined
+  const upSince = new Date()
   // The tick of the ticket dispatcher runs beside the worker, not in it. It
   // reads GitHub, which can take a minute, and a schedule slot that waited
   // behind it would count as missed. A fire while a tick runs is skipped.
@@ -200,6 +211,7 @@ export async function startTriggers(
       // gives no way to set it, so the lock ids are read from the jobs.
       const dead = await listJobLockers(db)
       if (dead.length > 0) await utils.forceUnlockWorkers(dead)
+      await repairAutomationJobs(db)
     } finally {
       await utils.release()
     }
@@ -248,6 +260,32 @@ export async function startTriggers(
               submit: (input, lock) => executor.submit(input, lock),
               channel: options.channel,
               lastAttempt: helpers.job.attempts >= helpers.job.max_attempts,
+            },
+            payload,
+          )
+        },
+        // A throw makes the queue run the job again later.
+        [AUTOMATION_TASK]: async (payload, helpers) => {
+          await handleAutomation(
+            {
+              ...options.automations,
+              upSince,
+              db,
+              channel: options.channel,
+              log,
+              lastAttempt: helpers.job.attempts >= helpers.job.max_attempts,
+            },
+            payload,
+          )
+        },
+        [AUTOMATION_EXPIRE_TASK]: async (payload) => {
+          await handleAutomationExpire(
+            {
+              ...options.automations,
+              upSince,
+              db,
+              channel: options.channel,
+              log,
             },
             payload,
           )
