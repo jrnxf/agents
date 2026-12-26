@@ -744,6 +744,7 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(options.worktreeRoot === undefined
         ? {}
         : { worktreeRoot: options.worktreeRoot }),
+      setupLogs: join(options.folder, "setup-logs"),
       makeDriver(input) {
         const driver = options.makeDriver({
           ...input,

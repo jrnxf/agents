@@ -41,7 +41,7 @@ import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
 import { providersModule } from "./providers"
-import { repositoriesModule, trustAll } from "./repositories"
+import { repositoriesModule, setRepository, trustAll } from "./repositories"
 import { searchModule } from "./search"
 import { settingsModule } from "./settings"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
@@ -119,6 +119,11 @@ export type FakeSource = {
   store: FakeStore
   /** Marks each folder, so a check starts a thread with no trust step. */
   trustAll(): void
+  /** Gives a folder a mark and a setup script, for a dev check. */
+  setRepository(
+    folder: string,
+    options: Parameters<typeof setRepository>[2],
+  ): void
   mark: typeof FAKE_SOURCE_MARK
 }
 
@@ -172,6 +177,7 @@ export function createFakeSource(
     mark: FAKE_SOURCE_MARK,
     store,
     trustAll: () => trustAll(store),
+    setRepository: (folder, options) => setRepository(store, folder, options),
     async fetch(request) {
       const url = new URL(request.url)
       if (url.pathname !== "/v1/info") {

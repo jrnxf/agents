@@ -366,11 +366,20 @@ export const threadTaskSchema = z.looseObject({
 })
 export type ThreadTask = z.infer<typeof threadTaskSchema>
 
+/** The states of the setup of a worktree (runner issue 30). */
+export type ThreadSetup = "running" | "done" | "failed" | "skipped"
+
 /** The `worktree` of a summary (runner spec 5.12). */
 export const threadWorktreeSchema = z.looseObject({
   changed: z.number().int().nonnegative(),
   ahead: z.number().int().nonnegative().nullable(),
   removed: z.boolean(),
+  /**
+   * The setup steps of the worktree (runner issue 30): `skipped` with no
+   * file or no approval. An app reads a value that it does not know as no
+   * state. Left out when the runner has run no setup since it started.
+   */
+  setup: z.string().optional(),
 })
 export type ThreadWorktree = z.infer<typeof threadWorktreeSchema>
 

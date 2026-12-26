@@ -100,18 +100,29 @@ export async function countLines(
 export async function readNul(
   folder: string,
   args: readonly string[],
-  { limitMs = WORKTREE_GIT_LIMIT_MS }: { limitMs?: number } = {},
+  {
+    limitMs = WORKTREE_GIT_LIMIT_MS,
+    input,
+    accept = [],
+  }: {
+    limitMs?: number
+    /** Bytes for the stdin of git, such as a NUL-separated list of paths. */
+    input?: Uint8Array
+    /** Exit codes other than 0 that still mean an answer, such as 1. */
+    accept?: readonly number[]
+  } = {},
 ): Promise<string[] | null> {
   const chunks: Uint8Array[] = []
   try {
     const done = await git(folder, args, {
       limitMs,
       env: { GIT_OPTIONAL_LOCKS: "0" },
+      ...(input === undefined ? {} : { input }),
       onStdout: (chunk) => {
         chunks.push(chunk.slice())
       },
     })
-    if (done.code !== 0) return null
+    if (done.code !== 0 && !accept.includes(done.code)) return null
   } catch (error) {
     if (error instanceof GitError) return null
     throw error

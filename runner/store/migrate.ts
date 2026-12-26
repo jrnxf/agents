@@ -1,16 +1,17 @@
 // The schema version of the store, and the steps that reach it. The version
 // lives in the database as `PRAGMA user_version`.
 import { sql } from "drizzle-orm"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 
 import { canHoldMark, realFolder } from "../repositories/path"
 import { run } from "./run"
-import { repositories, threads } from "./schema"
+import { threads } from "./schema"
 
 import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 15
+export const SCHEMA_VERSION = 16
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -358,6 +359,30 @@ CREATE TABLE IF NOT EXISTS worktrees (
 ) STRICT;
 `
 
+// Version 16: the hash of the setup steps that the owner approved, in the row
+// of a repository (runner issue 30). To go back to version 15: `ALTER TABLE
+// repositories DROP COLUMN setup_hash; PRAGMA user_version = 15;`. A step
+// runs by its place in STEPS, so a dev store from an earlier build of this
+// branch, when this step had another number, skipped the step of main that
+// took that number. Delete such a store: it opens, but it is broken.
+const VERSION_16 = `
+ALTER TABLE repositories ADD COLUMN setup_hash TEXT;
+`
+
+/**
+ * The `repositories` table as version 14 made it. A step writes the columns
+ * of its own version: Drizzle names each column of a table in an insert, and
+ * a later column is not there yet.
+ */
+const repositoriesV14 = sqliteTable("repositories", {
+  id: text("id").primaryKey(),
+  folder: text("folder").notNull().unique(),
+  repository: text("repository"),
+  addedAt: integer("added_at").notNull(),
+  trustedAt: integer("trusted_at"),
+  readAt: integer("read_at"),
+})
+
 /**
  * The marks of the first start of this round (runner spec 5.11). The owner
  * ran a thread in each folder of the places of the threads, so each one gets
@@ -389,7 +414,7 @@ function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
   for (const folder of folders) {
     run(() =>
       orm
-        .insert(repositories)
+        .insert(repositoriesV14)
         .values({
           id: crypto.randomUUID(),
           folder,
@@ -424,6 +449,7 @@ const STEPS: Step[][] = [
   [VERSION_13],
   [VERSION_14_TABLE, markFirstFolders],
   [VERSION_15],
+  [VERSION_16],
 ]
 
 /**

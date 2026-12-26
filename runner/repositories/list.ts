@@ -8,10 +8,12 @@
 // command path that sets one. Each path is compared at its real path, so a
 // `..`, a link or a case change of the name cannot reach a folder outside a
 // mark.
-import { statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
+import { dirname, join } from "node:path"
 
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
+import { readSetup, type SetupFile } from "../worktrees/setup"
 import { canHoldMark, covers, ownPath, realFolder } from "./path"
 import { threadFolders, writerOf } from "./thread-folders"
 
@@ -76,6 +78,43 @@ export type Trust =
     }
   | { kind: "missing" }
 
+/**
+ * The hash of an approval is not the hash of the setup script now: the file
+ * changed after the owner saw it, or it is gone (runner issue 30).
+ */
+export class SetupChanged extends Error {
+  constructor() {
+    super(
+      "The setup script changed, or it is gone. Read its steps again before you approve them.",
+    )
+    this.name = "SetupChanged"
+  }
+}
+
+/**
+ * The checkout that holds a folder: the nearest folder at or above it with
+ * a `.git`. The setup file lives there, so a row of a subfolder or of the
+ * checkout itself shows the same script that a new worktree runs. The
+ * folder itself when none is found.
+ */
+function checkoutOf(folder: string): string {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir
+    if (dirname(dir) === dir) return folder
+  }
+}
+
+/** The setup of a folder, as the list shows it. */
+function setupView(row: StoredRepository): Repository["setup"] {
+  const setup = readSetup(checkoutOf(row.folder))
+  if (setup === null || "error" in setup) return null
+  return {
+    hash: setup.hash,
+    steps: setup.steps,
+    approved: row.setupHash === setup.hash,
+  }
+}
+
 /** The `owner/name` of the `origin` remote of a folder, or null. */
 async function repositoryOf(folder: string): Promise<string | null> {
   try {
@@ -96,8 +135,20 @@ function view(row: StoredRepository): Repository {
     addedAt: row.addedAt,
     trustedAt: row.trustedAt,
     exists: exists(row.folder),
+    setup: setupView(row),
   }
 }
+
+/**
+ * The setup script of a main checkout for a new worktree (runner issue
+ * 30): the file, and whether the owner approved its hash. Null with no
+ * file. A file that the runner does not take gives its reason.
+ */
+export type SetupApproval =
+  | { kind: "none" }
+  | { kind: "invalid"; error: string }
+  | { kind: "unapproved"; setup: SetupFile }
+  | { kind: "approved"; setup: SetupFile }
 
 export type Repositories = {
   /** The list, with `exists` from a `stat` of each folder now. */
@@ -114,6 +165,14 @@ export type Repositories = {
    * mark throws as `add` does.
    */
   trust(id: string, trust: boolean): Repository | null
+  /**
+   * Approves the setup script of a row by its hash (runner issue 30). Only
+   * the socket calls it (rule 9). Null for an unknown id. It throws
+   * `SetupChanged` when `hash` is not the hash of the file now.
+   */
+  approveSetup(id: string, hash: string): Repository | null
+  /** The setup script of a main checkout, and its approval. */
+  setup(main: string): SetupApproval
   /** Takes a row off the list, with its mark. Its threads stay. */
   remove(id: string): boolean
   /**
@@ -180,6 +239,34 @@ export function makeRepositories(
       const row = store.trustRepository(id, trust)
       if (row !== null && !trust) hooks.onMarkGone?.()
       return row === null ? null : view(row)
+    },
+
+    approveSetup(id, hash) {
+      const row = store.repositories().find((one) => one.id === id)
+      if (row === undefined) return null
+      const setup = readSetup(checkoutOf(row.folder))
+      if (setup === null || "error" in setup || setup.hash !== hash) {
+        throw new SetupChanged()
+      }
+      const approved = store.approveSetup(id, hash)
+      return approved === null ? null : view(approved)
+    },
+
+    setup(main) {
+      const setup = readSetup(main)
+      if (setup === null) return { kind: "none" }
+      if ("error" in setup) return { kind: "invalid", error: setup.error }
+      // Any row of this checkout may hold the approval: the row of the
+      // checkout, or of a folder inside it.
+      const approved = store
+        .repositories()
+        .some(
+          (one) =>
+            one.setupHash === setup.hash && checkoutOf(one.folder) === main,
+        )
+      return approved
+        ? { kind: "approved", setup }
+        : { kind: "unapproved", setup }
     },
 
     remove(id) {
