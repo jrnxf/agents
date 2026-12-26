@@ -71,8 +71,8 @@ test("a link opens the thread with an empty composer and sends nothing", async (
   await link(`tiller://threads/${FAKE_THREAD}/send`)
   await link("tiller://threads/..%2Fsettings")
   await link("tiller://settings")
-  await page.waitForURL("app://app/settings")
-  expect(went).toEqual(["app://app/settings"])
+  await page.waitForURL("app://app/?settings=general")
+  expect(went).toEqual(["app://app/?settings=general"])
   // The open thread may mark itself seen (protocol 5.16). That write is no
   // message, so only the seen mark may go out.
   expect(
@@ -107,5 +107,5 @@ test("a link that comes as a page loads opens its place", async () => {
     })
     contents.reload()
   })
-  await page.waitForURL("app://app/settings")
+  await page.waitForURL("app://app/?settings=general")
 })

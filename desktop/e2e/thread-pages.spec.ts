@@ -295,6 +295,19 @@ test.afterAll(async () => {
   await runner?.stop()
 })
 
+/**
+ * Leaves the thread for the Agents screen through the Go menu, then opens
+ * the thread again from its row in the sidebar, in the window.
+ */
+async function awayAndBack(): Promise<void> {
+  await hidden.app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("go:/agents")?.click()
+  })
+  await page.waitForURL("app://app/agents")
+  await page.locator(`[data-slot="thin-row"][data-thread="${ID}"]`).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+}
+
 /** The top of a message, from the top of the view, in CSS pixels. */
 function messageTop(id: string): Promise<number | null> {
   return page.evaluate((id) => {
@@ -442,10 +455,7 @@ test("a thread opens at the older turn the owner left it at", async () => {
 
   try {
     // Another screen, then back, in the window.
-    await page.getByRole("link", { name: "Workspace" }).click()
-    await page.waitForURL("app://app/agents")
-    await page.getByRole("link", { name: /^Threads/ }).click()
-    await page.waitForURL(`app://app/threads/${ID}`)
+    await awayAndBack()
     await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
     // The next page lands after the jump: the view stays at turn 8.
     await expect(view.locator('[data-message-id="t7"]')).toBeAttached()
@@ -456,10 +466,7 @@ test("a thread opens at the older turn the owner left it at", async () => {
     // that the landed page left at the top (a guard of round 4 of the
     // review). Hold the second page and each page after it.
     holdPages(2)
-    await page.getByRole("link", { name: "Workspace" }).click()
-    await page.waitForURL("app://app/agents")
-    await page.getByRole("link", { name: /^Threads/ }).click()
-    await page.waitForURL(`app://app/threads/${ID}`)
+    await awayAndBack()
     // The first page (turns 13 to 17) lands, and the second waits.
     await expect(view.locator('[data-message-id="t13"]')).toBeAttached()
     await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(2)
@@ -474,10 +481,7 @@ test("a thread opens at the older turn the owner left it at", async () => {
       element.scrollTop += 200
       await scrolled
     })
-    await page.getByRole("link", { name: "Workspace" }).click()
-    await page.waitForURL("app://app/agents")
-    await page.getByRole("link", { name: /^Threads/ }).click()
-    await page.waitForURL(`app://app/threads/${ID}`)
+    await awayAndBack()
     openHold()
     await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
     await expect.poll(topMessage).toBe("t8")
@@ -608,10 +612,7 @@ test("a margin press while the first page lands keeps the restore", async () => 
   // The view opens again at turn 3, and the first page waits: the skeleton
   // of the earlier turns shows at the top, above the 2 turns of the tail.
   holdPages(1)
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
+  await awayAndBack()
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
   await expect(messages).toHaveCount(2)
 
@@ -688,10 +689,7 @@ test("a thumb drag while the first page waits cancels the restore", async () => 
 
   // The view opens again at turn 15, and the first page waits.
   holdPages(1)
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
+  await awayAndBack()
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
   await expect(view.locator("[data-message-id]")).toHaveCount(2)
 
@@ -782,10 +780,7 @@ test("a send while the first page waits keeps the view at the end", async () => 
 
   // The view opens again at turn 15, and the first page waits.
   holdPages(1)
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
+  await awayAndBack()
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
   await expect(messages).toHaveCount(2)
 

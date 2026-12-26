@@ -1,7 +1,8 @@
-// The Settings screen of the Workspace (desktop shell spec 5.14, issue 10):
-// General, This Mac, Hub, Providers, Notifications, Approvals and Shortcut. The shell shows
-// each group. The browser app hides This Mac and Shortcut, and keeps the
-// new thread defaults and the repository marks of the host.
+// The settings sections of the settings dialog (settings dialog spec 4):
+// General, Notifications, Approvals, Shortcut, Providers and Devices. The
+// dialog in components/settings/settings-dialog.tsx picks the pane. The
+// browser app hides Shortcut and Providers, and keeps the new thread
+// defaults and the repository marks of the host.
 import { runsOnChoices } from "@jrnxf/tiller/chat/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
@@ -19,12 +20,7 @@ import { readsMacRunner } from "@/api/runner-settings"
 import { DevicesGroup } from "@/components/access/devices-group"
 import { AcpAgentsSetting } from "@/components/acp-agents-setting"
 import { AppIconSetting } from "@/components/app-icon-setting"
-import { GitCommandsGroup } from "@/components/git-commands-setting"
-import { HubSettings } from "@/components/hub-settings"
-import { MacSettings } from "@/components/mac-settings"
 import { NotificationsSetting } from "@/components/notifications-setting"
-import { PageHeader } from "@/components/page"
-import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
 import {
   ChoiceControl,
   ChoiceSkeleton,
@@ -40,7 +36,7 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/toast"
-import { PairHubLine, WorkspaceColumn } from "@/components/workspace/parts"
+import { PairHubLine } from "@/components/workspace/parts"
 import { setChatWidth, useChatWidth, type ChatWidth } from "@/lib/chat-width"
 import { readsHost, shell } from "@/lib/shell"
 import { setTheme, useTheme, type Theme } from "@/lib/theme"
@@ -321,72 +317,85 @@ function SignOutSetting() {
   )
 }
 
-/** The Settings screen. */
-export function SettingsScreen() {
-  const agentsAnswered = useAcpAgentsAnswered()
+/**
+ * The sections of the settings dialog that come from the groups of the
+ * Settings screen (settings dialog spec, section 4). Each one is the body of
+ * its pane: its groups, in order.
+ */
+export function GeneralSection() {
   return (
-    <div data-screen="settings" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Settings" />
-      <WorkspaceColumn className="flex flex-col gap-5">
-        <SettingsGroup label="General" data-slot="general">
-          <ThemeSetting />
-          <ChatWidthSetting />
-          {shell && <ShowInSetting api={shell} />}
-          <AppIconSetting />
-          <RunsOnSetting />
-          {shell && <OpenAtLoginSetting api={shell} />}
+    <>
+      <SettingsGroup label="Look" data-slot="look">
+        <ThemeSetting />
+        <ChatWidthSetting />
+        <AppIconSetting />
+      </SettingsGroup>
+      {shell && (
+        <SettingsGroup label="App" data-slot="app">
+          <ShowInSetting api={shell} />
+          <OpenAtLoginSetting api={shell} />
         </SettingsGroup>
-        <MacSettings />
-        <HubSettings />
-        {agentsAnswered && <LowerGroups />}
-      </WorkspaceColumn>
-    </div>
+      )}
+      <SettingsGroup label="New threads" data-slot="new-threads">
+        <RunsOnSetting />
+        {readsHost && <ThreadDefaultsSetting />}
+      </SettingsGroup>
+    </>
   )
 }
 
-/**
- * The groups from Providers down. The number of agent rows is not known
- * until the list answers, so they wait for it, and no row pushes a group
- * down. The loader waits for the list a moment (`loadAcpAgents`), so a quick
- * answer shows the whole screen in one paint.
- */
-function LowerGroups() {
+export function NotificationsSection() {
   return (
     <>
-      {readsMacRunner && (
-        <SettingsGroup label="Providers" data-slot="providers">
-          <AcpAgentsSetting />
+      {shell && (
+        <SettingsGroup label="This Mac" data-slot="mac-alerts">
+          <MacAlertSettings />
         </SettingsGroup>
       )}
-      <SettingsGroup label="Notifications" data-slot="notifications">
-        {shell && <MacAlertSettings />}
+      <SettingsGroup label="Push" data-slot="notifications">
         {readsHost ? (
           <NotificationsSetting />
         ) : (
           <PairHubLine className="py-3 not-first:border-t" />
         )}
       </SettingsGroup>
-      <SettingsGroup label="Approvals" data-slot="approvals">
-        <ApprovalsSetting />
-      </SettingsGroup>
-      <ShortcutSetting />
+    </>
+  )
+}
+
+export function ApprovalsSection() {
+  return (
+    <SettingsGroup label="Host" data-slot="approvals">
+      <ApprovalsSetting />
+    </SettingsGroup>
+  )
+}
+
+/** The shell only: the browser has no global key. */
+export const ShortcutSection = ShortcutSetting
+
+/**
+ * The agents of the runner. The number of rows is not known until the list
+ * answers, so the group waits for it, and no row moves under the pointer.
+ */
+export function ProvidersSection() {
+  const answered = useAcpAgentsAnswered()
+  if (!answered) return null
+  return (
+    <SettingsGroup label="On this Mac" data-slot="providers">
+      <AcpAgentsSetting />
+    </SettingsGroup>
+  )
+}
+
+export function DevicesSection() {
+  return (
+    <>
       {readsHub && (
-        <SettingsGroup label="Devices" data-slot="devices">
+        <SettingsGroup label="Paired with the hub" data-slot="devices">
           <DevicesGroup />
         </SettingsGroup>
       )}
-      {readsHost && (
-        <>
-          <SettingsGroup label="New threads" data-slot="new-threads">
-            <ThreadDefaultsSetting />
-          </SettingsGroup>
-          <SettingsGroup label="Repositories" data-slot="repositories">
-            <RepositoryMarksSetting />
-          </SettingsGroup>
-        </>
-      )}
-      {/* The approvals live on the runner of this Mac (runner spec 5.11). */}
-      {readsMacRunner && <GitCommandsGroup />}
       {readsHost && (
         <SettingsGroup label="This device" data-slot="this-device">
           <SignOutSetting />
@@ -395,3 +404,10 @@ function LowerGroups() {
     </>
   )
 }
+
+/** Which sections have content in this build (spec, section 4). */
+export const sectionShows = {
+  shortcut: () => shell !== undefined,
+  providers: () => readsMacRunner,
+  devices: () => readsHub || readsHost,
+} as const

@@ -1,4 +1,4 @@
-// The Git commands group of Settings (runner spec 5.11): each git shell
+// The Git commands group of the Repositories section (runner spec 5.11): each git shell
 // setting that the owner approved on this Mac, with its key, its config
 // file, its whole text and its time. "Remove" takes the approval back: the
 // runner stops a running turn of that repository, and the next thread asks
@@ -28,12 +28,16 @@ import { cn } from "@/lib/utils"
 import type { GitCommandApproval } from "@jrnxf/tiller/chat/protocol"
 
 /** The group, when the runner of this Mac has approvals to list. */
-export function GitCommandsGroup() {
+export function GitCommandsGroup({ className }: { className?: string }) {
   const { data, isPending, isError, refetch } = useGitCommandApprovals()
   // A runner from before the approvals answers 404: no group.
   if (data === null) return null
   return (
-    <SettingsGroup label="Git commands" data-slot="git-commands">
+    <SettingsGroup
+      label="Git commands"
+      data-slot="git-commands"
+      className={className}
+    >
       {isPending ? (
         <SettingRowSkeleton />
       ) : isError || data === undefined ? (

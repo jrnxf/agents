@@ -43,7 +43,7 @@ export const planLimitsQuery = queryOptions({
  * Usage. The loader does not wait: on a cold start the window would stay
  * blank until the runner answers (950ms for an 800ms answer, against 240ms).
  * A move to Usage in the app finds the limits in the cache, since the
- * Workspace row reads them, so the meters show with no skeleton. Else the
+ * sidebar foot reads them, so the meters show with no skeleton. Else the
  * skeleton has two cards for each ready provider, from the provider list.
  */
 export function startPlanLimits(client: QueryClient): void {
@@ -74,7 +74,7 @@ export async function readPlanLimitsAgain(client: QueryClient): Promise<void> {
 /**
  * Reads the limits again when the runner of this Mac comes back. A read
  * that failed while the runner started does not retry, so without this the
- * composer line, the Workspace row and "This Mac" of Usage would stay empty
+ * composer line, the sidebar foot and "This Mac" of Usage would stay empty
  * until the next read of the interval, up to 30s later. The shell mounts it
  * once, for every page.
  */

@@ -1,12 +1,17 @@
 import {
+  BellIcon,
   BlocksIcon,
   BotIcon,
+  CalendarClockIcon,
   CalendarIcon,
   ChartNoAxesColumnIcon,
   CircleAlertIcon,
+  CommandIcon,
   ListIcon,
   ServerIcon,
   Settings2Icon,
+  ShieldIcon,
+  SmartphoneIcon,
   SquarePenIcon,
   TicketIcon,
   type LucideIcon,
@@ -89,22 +94,55 @@ export const settingsScreen = {
 } as const
 
 /**
- * The Workspace screens (spec 5.12), in their order. The Workspace row of
- * the sidebar opens the last one the owner used, or Agents the first time.
+ * The sections of the settings dialog (settings dialog spec, section 4), in
+ * their groups and their order. `id` is the stable logical id: the dialog is
+ * `settings`, a section `settings/<id>`, a detail `settings/<id>/<detail>`.
+ * The address names a section by its id (`?settings=machines/this-mac`).
  */
-export const workspacePaths = [
-  "/agents",
-  "/machines",
-  "/usage",
-  "/repositories",
-  "/settings",
-] as const
+export const settingsSections = [
+  { id: "general", group: "App", label: "General", icon: Settings2Icon },
+  { id: "notifications", group: "App", label: "Notifications", icon: BellIcon },
+  { id: "approvals", group: "App", label: "Approvals", icon: ShieldIcon },
+  { id: "shortcut", group: "App", label: "Shortcut", icon: CommandIcon },
+  {
+    id: "machines",
+    group: "Where work runs",
+    label: "Machines",
+    icon: ServerIcon,
+  },
+  {
+    id: "repositories",
+    group: "Where work runs",
+    label: "Repositories",
+    icon: BlocksIcon,
+  },
+  {
+    id: "providers",
+    group: "Where work runs",
+    label: "Providers",
+    icon: BotIcon,
+  },
+  {
+    id: "automations",
+    group: "Where work runs",
+    label: "Automations",
+    icon: CalendarClockIcon,
+  },
+  {
+    id: "usage",
+    group: "Account",
+    label: "Usage",
+    icon: ChartNoAxesColumnIcon,
+  },
+  { id: "devices", group: "Account", label: "Devices", icon: SmartphoneIcon },
+] as const satisfies readonly {
+  id: string
+  group: "App" | "Where work runs" | "Account"
+  label: string
+  icon: LucideIcon
+}[]
 
-export type WorkspacePath = (typeof workspacePaths)[number]
+export type SettingsSectionId = (typeof settingsSections)[number]["id"]
 
-/** The Workspace screen of a path: its own, or the one of an agent page. */
-export function workspaceOf(pathname: string): WorkspacePath | null {
-  if (pathname.startsWith("/agents/")) return "/agents"
-  if (pathname.startsWith("/repositories/")) return "/repositories"
-  return workspacePaths.find((path) => path === pathname) ?? null
-}
+/** The id of the settings dialog: the id of its key row (⌘,). */
+export const SETTINGS_DIALOG_ID = "settings"

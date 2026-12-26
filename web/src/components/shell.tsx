@@ -23,14 +23,7 @@ import { CredentialBanner } from "@/components/credential-banner"
 import { bandsOpenMs, useFullList } from "@/components/full-list"
 import { HandoffDialog } from "@/components/handoff-dialog"
 import { KeyList } from "@/components/key-list"
-import {
-  newThreadPage,
-  newThreadTo,
-  settingsScreen,
-  workspaceOf,
-  workspacePaths,
-  type WorkspacePath,
-} from "@/components/nav"
+import { newThreadTo } from "@/components/nav"
 import { usePushState } from "@/components/notifications-setting"
 import { SidebarHiddenContext, SidebarSheetContext } from "@/components/page"
 import { Palette, type PaletteActions } from "@/components/palette"
@@ -38,6 +31,8 @@ import { PhoneHomeContext } from "@/components/phone-home"
 import { MarkHubContext } from "@/components/repo-mark"
 import { RowMenu, useRowActions } from "@/components/row-menu"
 import { useRunnerSlots } from "@/components/runner-state"
+import { SettingsDialog } from "@/components/settings/settings-dialog"
+import { useSettings } from "@/components/settings/use-settings"
 import { StartDialog } from "@/components/start-dialog"
 import { ThinSidebar } from "@/components/thin-sidebar"
 import {
@@ -51,10 +46,9 @@ import { UpdateRow } from "@/components/update-row"
 import { WindowCorner } from "@/components/window-bar"
 import {
   OpenGroupContext,
-  QuotaMeta,
+  QuotaButton,
   flashGroup,
 } from "@/components/workspace/parts"
-import { SectionSidebar } from "@/components/workspace/section-sidebar"
 import { isPhoneNow, WIDE_QUERY } from "@/hooks/use-media-query"
 import {
   isKey,
@@ -106,7 +100,6 @@ function writeKept(key: string, value: string) {
 }
 
 const HIDDEN_KEY = "agents:sidebar-hidden"
-const WORKSPACE_KEY = "agents:workspace-last"
 
 /** The sidebar that ⌘B hides on a wide window, kept on this device. */
 function useSidebarHidden() {
@@ -120,33 +113,6 @@ function useSidebarHidden() {
   // One object until `hidden` changes: the context of the sidebar state
   // depends on it, and a new value draws each row of the list again.
   return React.useMemo(() => ({ hidden, set }), [hidden, set])
-}
-
-/**
- * The Workspace screen that the Workspace row opens: the last one the owner
- * used, or Agents the first time (spec 5.12).
- */
-function useLastWorkspace(pathname: string): WorkspacePath {
-  const open = workspaceOf(pathname)
-  const [last, setLast] = React.useState<WorkspacePath>(() => {
-    const kept = readKept(WORKSPACE_KEY)
-    return workspacePaths.find((path) => path === kept) ?? "/agents"
-  })
-  if (open !== null && open !== last) setLast(open)
-  React.useEffect(() => {
-    writeKept(WORKSPACE_KEY, last)
-  }, [last])
-  return last
-}
-
-/**
- * The page of the thread list that "‹ Threads" of the section sidebar opens
- * again: the last page outside the Workspace, or the new thread page.
- */
-function useLastThreadsPath(pathname: string): string {
-  const [last, setLast] = React.useState("/")
-  if (workspaceOf(pathname) === null && pathname !== last) setLast(pathname)
-  return last
 }
 
 const FOCUS_EVENTS = ["focus", "blur", "pageshow", "pagehide"] as const
@@ -267,14 +233,13 @@ function ShellBody() {
   // the row of the service stays the one of this browser.
   usePushState()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const href = useRouterState({ select: (s) => s.location.href })
   const open = useOpenPage(pathname)
-  const workspace = useLastWorkspace(pathname)
   const sidebar = useSidebarHidden()
   const hub = useHasHub()
   const { state: startDialog } = useStartDialog()
   const navigate = useNavigate()
   const router = useRouter()
+  const settingsDialog = useSettings()
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   // The "Needs you" filter of the sidebar and of the sheet: one state, so
@@ -289,24 +254,7 @@ function ShellBody() {
   useOpenThread(open.thread)
   const fullList = useFullList()
   const { shrink: shrinkFullList } = fullList
-  const threadsTo = useLastThreadsPath(pathname)
-  // A Workspace screen swaps the thread list for the section sidebar (spec
-  // 5.12). The full list is the thread list, so it shows over any screen.
-  // `sheetThreads` shows the thread list in the sheet over a Workspace
-  // screen, until the sheet closes.
-  const [sheetThreads, setSheetThreads] = React.useState(false)
-  // Every close of the sheet goes through here, so the next open of the
-  // sheet on a Workspace screen shows the section sidebar again.
-  const closeSheet = React.useCallback(() => {
-    setSheetOpen(false)
-    setSheetThreads(false)
-  }, [])
-  const openSheetThreads = React.useCallback(() => {
-    setSheetThreads(true)
-    setSheetOpen(true)
-  }, [])
-  const section = workspaceOf(pathname) !== null && !fullList.mounted
-  const sheetSection = workspaceOf(pathname) !== null && !sheetThreads
+  const closeSheet = React.useCallback(() => setSheetOpen(false), [])
 
   // Another page shrinks the full list: the page opens under it.
   const shownPath = React.useRef(pathname)
@@ -321,13 +269,6 @@ function ShellBody() {
     [sidebar],
   )
 
-  // The last page that is not a Workspace screen, with its query: Esc on a
-  // Workspace screen goes back to it (spec 5.16).
-  const [lastPlace, setLastPlace] = React.useState<string>(newThreadPage.to)
-  if (workspaceOf(pathname) === null && href !== lastPlace) {
-    setLastPlace(href)
-  }
-
   const rowActions = useRowActions()
   const snapshot = useThreadListSnapshot()
   const openThread =
@@ -340,13 +281,9 @@ function ShellBody() {
   const showNeedsYou = React.useCallback(() => {
     setNeedsOnly(true)
     setArchivedOpen(false)
-    // A Workspace screen shows the section sidebar, which has no filter, so
-    // a wide window goes back to the threads.
-    if (window.matchMedia(WIDE_QUERY).matches) {
-      sidebar.set(false)
-      if (section) void navigate({ to: threadsTo })
-    } else openSheetThreads()
-  }, [sidebar, section, navigate, threadsTo, openSheetThreads])
+    if (window.matchMedia(WIDE_QUERY).matches) sidebar.set(false)
+    else openSheet()
+  }, [sidebar, openSheet])
 
   /**
    * The commands of the key table and of the menus of the main process: a
@@ -364,7 +301,8 @@ function ShellBody() {
           })
           return
         case "settings":
-          void navigate({ to: settingsScreen.to })
+          // The dialog opens over the page, at its last section.
+          settingsDialog.open()
           return
         case "sidebar":
           if (fullList.full) {
@@ -416,6 +354,7 @@ function ShellBody() {
     [
       navigate,
       router,
+      settingsDialog,
       open.agent,
       open.thread,
       fullList,
@@ -467,9 +406,6 @@ function ShellBody() {
         } else if (needsOnly) {
           event.preventDefault()
           setNeedsOnly(false)
-        } else if (workspaceOf(pathname) !== null) {
-          event.preventDefault()
-          void navigate({ href: lastPlace })
         }
         return
       }
@@ -494,9 +430,6 @@ function ShellBody() {
     runCommand,
     archivedOpen,
     needsOnly,
-    pathname,
-    lastPlace,
-    navigate,
     openThread,
     rowActions,
     closeSheet,
@@ -533,12 +466,9 @@ function ShellBody() {
   }, [shrinkFullList, closeSheet])
 
   const openMenu = React.useCallback(() => setMenuOpen(true), [])
-  // The phone home list: search opens the palette, and the Workspace button
-  // opens the last Workspace screen (thread screens issue 09).
-  const phoneHome = React.useMemo(
-    () => ({ openSearch: openMenu, workspace }),
-    [openMenu, workspace],
-  )
+  // The phone home list: search opens the palette (thread screens issue
+  // 09).
+  const phoneHome = React.useMemo(() => ({ openSearch: openMenu }), [openMenu])
   const setSidebarHidden = sidebar.set
   // "Open" on a repository row (spec 5.13): the full list on a wide window,
   // the thread list in the sheet on a narrow one, then a flash on the group.
@@ -551,10 +481,10 @@ function ShellBody() {
       if (window.matchMedia(WIDE_QUERY).matches) {
         setSidebarHidden(false)
         growFullList()
-      } else openSheetThreads()
+      } else openSheet()
       setFlash({ key })
     },
-    [growFullList, setSidebarHidden, openSheetThreads],
+    [growFullList, setSidebarHidden, openSheet],
   )
   React.useEffect(() => {
     if (flash === null) return
@@ -577,6 +507,10 @@ function ShellBody() {
       "full-list": () => {
         if (!fullList.full) runCommand("full-list")
       },
+      settings: () => settingsDialog.open(),
+      machines: () => settingsDialog.open("machines"),
+      usage: () => settingsDialog.open("usage"),
+      repositories: () => settingsDialog.open("repositories"),
       archived: () => {
         fullList.shrink()
         setArchivedOpen(true)
@@ -592,7 +526,7 @@ function ShellBody() {
           ].find((button) => button.checkVisibility()) ?? null
       },
     }),
-    [showNeedsYou, fullList, runCommand, sidebar],
+    [showNeedsYou, fullList, runCommand, sidebar, settingsDialog],
   )
   // The runner states (desktop shell spec 5.5). The browser build shows none.
   const runnerSlots = useRunnerSlots()
@@ -601,23 +535,17 @@ function ShellBody() {
     onNeedsOnly: setNeedsOnly,
     selectedThread: open.thread,
     agent: open.agent,
-    workspace,
-    workspaceActive: workspaceOf(pathname) !== null,
     onSearch: openMenu,
     // The runner states (spec 5.5) and the update row of the app (spec
     // 5.21).
     slots: {
       ...runnerSlots,
       foot: <UpdateRow />,
-      // The quota of the plan week (spec 5.12). Nothing with no hub.
-      workspaceMeta: <QuotaMeta />,
+      // The quota of the plan week, beside Settings (settings dialog spec
+      // 5.2). Nothing with no sample.
+      quota: <QuotaButton />,
       rowActions: rowMenuOf,
     },
-  }
-  const sectionProps = {
-    threadsTo,
-    agent: open.agent,
-    onSearch: openMenu,
   }
   return (
     <MarkHubContext.Provider value={hub}>
@@ -650,8 +578,6 @@ function ShellBody() {
                     onBack={() => setArchivedOpen(false)}
                     className="w-full"
                   />
-                ) : section ? (
-                  <SectionSidebar {...sectionProps} className="w-full" />
                 ) : (
                   <ThinSidebar
                     {...sidebarProps}
@@ -686,7 +612,7 @@ function ShellBody() {
               >
                 <SheetTitle className="sr-only">Menu</SheetTitle>
                 <SheetDescription className="sr-only">
-                  The threads by repository, and the Workspace.
+                  The threads by repository, and Settings.
                 </SheetDescription>
                 {archivedOpen ? (
                   <ArchivedView
@@ -695,19 +621,13 @@ function ShellBody() {
                     onNavigate={closeSheet}
                     className="h-full"
                   />
-                ) : sheetSection ? (
-                  <SectionSidebar
-                    {...sectionProps}
-                    onSearch={() => {
-                      closeSheet()
-                      openMenu()
-                    }}
-                    onNavigate={closeSheet}
-                    className="h-full"
-                  />
                 ) : (
                   <ThinSidebar
                     {...sidebarProps}
+                    slots={{
+                      ...sidebarProps.slots,
+                      quota: <QuotaButton onOpen={closeSheet} />,
+                    }}
                     onSearch={() => {
                       closeSheet()
                       openMenu()
@@ -726,6 +646,7 @@ function ShellBody() {
             <KeyList open={keysOpen} onOpenChange={setKeysOpen} />
             <StartDialog />
             <HandoffDialog />
+            <SettingsDialog />
           </SidebarHiddenContext.Provider>
         </SidebarSheetContext.Provider>
       </OpenGroupContext.Provider>

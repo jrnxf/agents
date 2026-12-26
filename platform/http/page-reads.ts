@@ -62,16 +62,67 @@ const shellReads = [
 // sidebar no longer shows. A miss there costs an unused preload, never a
 // late read.
 const marksRead = "/api/repository-marks"
-// The first segment of each Workspace screen, with the old links of
-// /agents and /machines.
-const workspaceScreens = new Set([
-  "agents",
-  "overview",
+// The first segment of each Workspace screen, with the old link of /agents.
+const workspaceScreens = new Set(["agents", "overview"])
+
+// The machine of the host, the paired runners (runnersAccessQuery of
+// web/src/api/access.ts) and the removed runners (hubRunnersQuery there).
+const machinesReads = ["/api/machine", "/v1/runners/access", "/v1/runners"]
+
+// The reads of each section of the settings dialog, which opens over any
+// page at `?settings=<section>` (settings dialog spec 5.1). The other
+// sections read nothing past the shell.
+const settingsSectionReads: Record<string, readonly string[]> = {
+  machines: machinesReads,
+  // The image of each repository (repositoryImagesQuery of
+  // web/src/api/queries.ts) and the marks of the host.
+  repositories: ["/api/repository-marks?images=1", marksRead],
+  usage: ["/api/usage"],
+  // The Devices group: devicesQuery of web/src/api/access.ts.
+  devices: ["/v1/devices"],
+}
+
+// The reads of a detail, by its section. A detail not named here reads
+// nothing past the shell (a repository detail, This Mac, a machine over
+// SSH).
+const settingsDetailReads: Record<string, Record<string, readonly string[]>> = {
+  machines: { host: ["/api/machine"] },
+}
+
+/** The reads of a `settings` search value: its section, or its detail. */
+function settingsReadsOf(search: string): readonly string[] {
+  const value = new URLSearchParams(search).get("settings")
+  if (value === null) return []
+  const slash = value.indexOf("/")
+  const section = slash === -1 ? value : value.slice(0, slash)
+  // An unknown section opens General (web/src/components/settings).
+  if (!knownSections.has(section)) return []
+  if (slash === -1) return settingsSectionReads[section] ?? []
+  return settingsDetailReads[section]?.[value.slice(slash + 1)] ?? []
+}
+
+// The old paths of the screens that moved into the settings dialog, and the
+// place each opens (web/src/router.tsx).
+const movedToSettings: Record<string, string> = {
+  settings: "general",
+  machines: "machines",
+  machine: "machines",
+  usage: "usage",
+  repositories: "repositories",
+}
+
+// The sections of web/src/components/nav.ts (settingsSections).
+const knownSections = new Set([
+  "general",
+  "notifications",
+  "approvals",
+  "shortcut",
   "machines",
-  "machine",
-  "usage",
   "repositories",
-  "settings",
+  "providers",
+  "automations",
+  "usage",
+  "devices",
 ])
 
 // The first page of the thread feed with the default display of
@@ -90,6 +141,7 @@ const runPath = (id: string) => `/api/runs/${encodeURIComponent(id)}`
 export async function pageReads(
   deps: PageReadDeps,
   pathname: string,
+  search = "",
 ): Promise<string[]> {
   const segments = pathname.split("/").filter((part) => part !== "")
   const [first, second, ...rest] = segments.map((part) => {
@@ -99,6 +151,23 @@ export async function pageReads(
       return part
     }
   })
+  // An old path of a screen that moved into the settings dialog sends the
+  // owner to the dialog over the new thread page, so it reads what those
+  // read.
+  const moved = first === undefined ? undefined : movedToSettings[first]
+  if (moved !== undefined && second === undefined) {
+    return pageReads(deps, "/", `?${new URLSearchParams({ settings: moved })}`)
+  }
+  if (
+    first === "repositories" &&
+    second !== undefined &&
+    rest.length === 2 &&
+    rest[1] === "settings"
+  ) {
+    const place = `repositories/${second}/${rest[0] ?? ""}`
+    return pageReads(deps, "/", `?${new URLSearchParams({ settings: place })}`)
+  }
+  const dialog = settingsReadsOf(search)
   // The phone approval page has no shell and loads its own data.
   if (first === "approve") return []
   const marks =
@@ -115,7 +184,14 @@ export async function pageReads(
       : readsOf(deps, first, second, rest.length),
     marks,
   ])
-  return [...new Set([...page, ...shellReads, ...(named ? [marksRead] : [])])]
+  return [
+    ...new Set([
+      ...page,
+      ...dialog,
+      ...shellReads,
+      ...(named ? [marksRead] : []),
+    ]),
+  ]
 }
 
 async function readsOf(
@@ -173,16 +249,7 @@ async function readsOf(
       runs: [feedReads],
       tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
-      usage: ["/api/usage"],
-      // The paired runners: runnersAccessQuery of web/src/api/access.ts. The
-      // removed runners: hubRunnersQuery there.
-      machines: ["/api/machine", "/v1/runners/access", "/v1/runners"],
-      // The old link of the Machines screen.
-      machine: ["/api/machine", "/v1/runners/access", "/v1/runners"],
-      repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
-      // The Devices group: devicesQuery of web/src/api/access.ts.
-      settings: ["/v1/devices"],
     }
     return fixed[first] ?? []
   }

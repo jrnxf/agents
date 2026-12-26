@@ -12,7 +12,7 @@ test.use({ baseURL, storageState: sharedState() })
 //
 // The bug: "a host screen in the shell sends a request to the host"
 // (desktop shell issue 09, test 3).
-test("a Workspace screen in the shell reads no host path", async ({ page }) => {
+test("a settings section in the shell reads no host path", async ({ page }) => {
   test.setTimeout(60_000)
   // The preload of the shell puts `agentsShell` on the window before the
   // app script runs. This stub answers each call with nothing.
@@ -21,6 +21,7 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
       version: "0.0.0",
       getUpdate: { state: "none" },
       getRunnerUpdate: { state: "none" },
+      remoteMachines: [],
     }
     const shell = new Proxy(
       {},
@@ -59,10 +60,10 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
 
   const paths = [
     "/agents",
-    "/machines",
-    "/usage",
-    "/repositories",
-    "/settings",
+    "/?settings=machines",
+    "/?settings=usage",
+    "/?settings=repositories",
+    "/?settings=general",
     "/runs",
     "/tickets",
     "/schedule",
@@ -72,10 +73,12 @@ test("a Workspace screen in the shell reads no host path", async ({ page }) => {
   for (const path of paths) {
     reads.length = 0
     await page.goto(path)
-    // The screen shows, with no skeleton.
-    await expect(
-      page.getByRole("main").getByRole("heading").first(),
-    ).toBeVisible()
+    // The screen shows, with no skeleton. Settings open in a dialog over the
+    // page (settings dialog spec 5.1).
+    const screen = path.includes("settings=")
+      ? page.getByRole("dialog")
+      : page.getByRole("main")
+    await expect(screen.getByRole("heading").first()).toBeVisible()
     await expect(page.locator("[aria-busy]")).toHaveCount(0)
     if (reads.length > 0) byPath[path] = [...new Set(reads)]
   }

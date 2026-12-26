@@ -1,6 +1,6 @@
 // The phone home list (thread screens spec 5.12, issue 09): the header row
 // "Threads" with search and more, the usage line, then "Needs you",
-// "Working" and "Recent", and the bottom bar with Workspace and compose. It
+// "Working" and "Recent", and the bottom bar with Settings and compose. It
 // reads the shared thread list, and passes the ids of its cards in view to
 // it, so a card that scrolls into view gets its tail stream and answers in
 // place. The phone has a push stack: each screen above this one has a back
@@ -44,21 +44,19 @@ import { OwnerButtons, useRowCommands } from "@/components/full-list"
 import { SidebarSheetContext } from "@/components/page"
 import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
+import { useSettings } from "@/components/settings/use-settings"
 import { TaskMark } from "@/components/task-mark"
 import { RowStatus } from "@/components/thin-sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
+import { QuotaMeta, useQuota } from "@/components/workspace/parts"
 import { useClock } from "@/lib/clock"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 
-/**
- * What the shell gives the home list: the palette for search, and the
- * Workspace screen that the Workspace button opens (the last one used).
- */
+/** What the shell gives the home list: the palette for search. */
 export const PhoneHomeContext = React.createContext<{
   openSearch: () => void
-  workspace: string
-}>({ openSearch: () => undefined, workspace: "/agents" })
+}>({ openSearch: () => undefined })
 
 /** The share of a window from which the usage line shows (question 7.1). */
 const USAGE_LINE_AT = 0.8
@@ -69,6 +67,7 @@ const USAGE_LINE_AT = 0.8
  * so the line reads the host week only. With no hub, it does not show.
  */
 function UsageLine() {
+  const settings = useSettings()
   const { data } = useUsage(readsHost)
   if (!readsHost || data === undefined) return null
   const week = planWindow(data, "seven_day")
@@ -76,10 +75,11 @@ function UsageLine() {
   const resets =
     week.resetsAt === null ? "" : ` · resets ${resetLabel(week.resetsAt)}`
   return (
-    <Link
-      to="/usage"
+    <button
+      type="button"
       data-slot="phone-usage"
-      className="mt-1 flex h-9 shrink-0 items-center gap-2 rounded-lg bg-attn-soft px-3 text-sm text-attn outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      onClick={() => settings.open("usage")}
+      className="mt-1 flex h-9 shrink-0 items-center gap-2 rounded-lg bg-attn-soft px-3 text-left text-sm text-attn outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <GaugeIcon aria-hidden className="size-4 shrink-0" />
       <span className="min-w-0 truncate">
@@ -87,7 +87,7 @@ function UsageLine() {
         {wholePercent(week.utilization)} used
         {resets}
       </span>
-    </Link>
+    </button>
   )
 }
 
@@ -388,33 +388,39 @@ function HomeHeader({ scrolled = false }: { scrolled?: boolean }) {
 }
 
 /**
- * The bottom bar: "Workspace" with a live mark while a thread runs, and the
- * compose button. The count of the agents that run waits on the gap of the
- * agent of a thread (spec 5.14), so it does not show.
+ * The bottom bar: "Settings" with a live mark while a thread runs, the
+ * quota beside it, and the compose button (settings dialog spec 5.2).
+ * "Settings" opens the section list, and the quota opens Usage. The count
+ * of the agents that run waits on the gap of the agent of a thread (spec
+ * 5.14), so it does not show.
  */
 function BottomBar({ live }: { live: boolean }) {
-  const { workspace } = React.use(PhoneHomeContext)
+  const settings = useSettings()
   return (
     <nav
       data-slot="phone-bottom"
-      aria-label="Workspace and new thread"
+      aria-label="Settings and new thread"
       className="absolute inset-x-0 bottom-0 z-10 flex items-center gap-2 border-t bg-background/95 px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-lg"
     >
-      <Link
-        to={workspace}
-        data-slot="phone-workspace"
-        className="inline-flex h-10 items-center gap-2 rounded-full bg-muted px-3.5 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        <Settings2Icon aria-hidden className="size-4 text-muted-foreground" />
-        Workspace
-        {live && (
-          <span
-            data-slot="phone-live"
-            aria-label="A thread runs"
-            className="size-1.5 rounded-full bg-live-dot"
-          />
-        )}
-      </Link>
+      <div className="inline-flex h-10 items-center rounded-full bg-muted">
+        <button
+          type="button"
+          data-slot="phone-settings"
+          onClick={() => settings.go({ kind: "list" })}
+          className="inline-flex h-10 items-center gap-2 rounded-full px-3.5 text-sm font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <Settings2Icon aria-hidden className="size-4 text-muted-foreground" />
+          Settings
+          {live && (
+            <span
+              data-slot="phone-live"
+              aria-label="A thread runs"
+              className="size-1.5 rounded-full bg-live-dot"
+            />
+          )}
+        </button>
+        <PhoneQuota />
+      </div>
       <Link
         to="/threads/new"
         aria-label="New thread"
@@ -424,6 +430,24 @@ function BottomBar({ live }: { live: boolean }) {
         <SquarePenIcon aria-hidden className="size-5" />
       </Link>
     </nav>
+  )
+}
+
+/** The quota in the bottom bar: a tap opens Usage. Nothing with no sample. */
+function PhoneQuota() {
+  const settings = useSettings()
+  const quota = useQuota()
+  if (quota === null) return null
+  return (
+    <button
+      type="button"
+      data-slot="phone-quota"
+      aria-label={`Usage: ${quota.label}`}
+      onClick={() => settings.open("usage")}
+      className="-ml-1 inline-flex h-10 items-center rounded-full pr-3.5 pl-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <QuotaMeta />
+    </button>
   )
 }
 

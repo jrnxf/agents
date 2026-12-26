@@ -1,4 +1,4 @@
-// The Agents screen of the Workspace (desktop shell spec 5.13): the agents
+// The Agents screen (desktop shell spec 5.13): the agents
 // in the groups Running, Idle and Not set up yet, the cost of the week, and
 // "Start a run". It reads the host API of today, so the shell shows "Pair a
 // hub to see this." in its place (spec 5.4).

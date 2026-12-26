@@ -41,6 +41,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
 import { useNow } from "@/hooks/use-now"
+import { cn } from "@/lib/utils"
 
 /** The sheet reads the pairing this often, so "Paired" shows within 2s. */
 export const PAIRING_POLL_MS = 1_000
@@ -219,7 +220,16 @@ function endQuietly(id: string): void {
  * Makes a pairing when it mounts, reads it each second, and ends it when the
  * sheet closes while it is open (`active` turns false), or on unmount.
  */
-function PairingBody({ kind, active }: { kind: AccessKind; active: boolean }) {
+function PairingBody({
+  kind,
+  active,
+  inPane = false,
+}: {
+  kind: AccessKind
+  active: boolean
+  /** In the pane of the settings dialog, which gives its own padding. */
+  inPane?: boolean
+}) {
   const client = useQueryClient()
   const [phase, setPhase] = React.useState<Phase>({ kind: "making" })
   // The id of the pairing that this sheet holds open, for the end on close.
@@ -342,7 +352,10 @@ function PairingBody({ kind, active }: { kind: AccessKind; active: boolean }) {
   )
 
   return (
-    <div data-slot="pairing-body" className="flex flex-col gap-4 px-4 pb-4">
+    <div
+      data-slot="pairing-body"
+      className={cn("flex flex-col gap-4", !inPane && "px-4 pb-4")}
+    >
       {shown.kind === "making" && <MakingPairing />}
       {shown.kind === "open" && <OpenPairing pairing={shown.pairing} />}
       {shown.kind === "used" && (
@@ -388,6 +401,31 @@ function PairingBody({ kind, active }: { kind: AccessKind; active: boolean }) {
       )}
     </div>
   )
+}
+
+/**
+ * Pair a machine as a step in the pane of the settings dialog (settings
+ * dialog spec 5.3): its line, then the code. A move away ends the pairing,
+ * as a close of the sheet does.
+ */
+export function PairingStep({ kind }: { kind: AccessKind }) {
+  return (
+    <div
+      data-slot="pairing-step"
+      data-kind={kind}
+      className="flex flex-col gap-4"
+    >
+      <p className="text-ui leading-5 text-muted-foreground">
+        {copy[kind].description}
+      </p>
+      <PairingBody kind={kind} active inPane />
+    </div>
+  )
+}
+
+/** The title of the pairing of a device or a runner. */
+export function pairingTitle(kind: AccessKind): string {
+  return copy[kind].title
 }
 
 /** The pairing sheet, for a device (Settings) or a runner (Machines). */

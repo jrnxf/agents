@@ -66,7 +66,7 @@ test.beforeAll(async () => {
   })
   ;({ app, page } = hidden)
   await page.setViewportSize({ width: 1512, height: 945 })
-  await page.goto("app://app/settings")
+  await page.goto("app://app/?settings=general")
 })
 
 test.afterAll(async () => {
@@ -103,6 +103,6 @@ test("Menu bar in Settings shows the item with the count, and a thread of its me
   })
   await page.waitForURL(`app://app/threads/${threads[1]?.id ?? ""}`)
 
-  await page.goto("app://app/settings")
+  await page.goto("app://app/?settings=general")
   await expect(row.getByRole("radio", { name: "Menu bar" })).toBeChecked()
 })
