@@ -1,6 +1,6 @@
 # The Repositories count shows 0 while a repository waits
 
-Status: built in PR <N>. Reproduced on main 28ed344b1: with one repository that only a waiting profile names, and one that only an image names, the Workspace row said 6 and the screen listed 8 (6 thread groups of the dev source). Now both read `useRepositoryRows`. Found in the repro of PR 835.
+Status: built in PR 1007. Reproduced on main 28ed344b1: with one repository that only a waiting profile names, and one that only an image names, the Workspace row said 6 and the screen listed 8 (6 thread groups of the dev source). Now both read `useRepositoryRows`. Found in the repro of PR 835.
 
 Spec: [the desktop shell](../spec.md), section 5.12. The Workspace group shows "Repositories a count" at the right of the row.
 
