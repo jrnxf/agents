@@ -32,7 +32,7 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { protocolClient } from "@/api/protocol-source"
+import { sourceClient } from "@/api/protocol-source"
 import { ShownText } from "@/components/shown-text"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -655,7 +655,9 @@ export function useRowCommands(
     void rowCommands.once(rowCommandKey(id, command), async () => {
       setSent({ key: shownKey, state: "pending" })
       try {
-        const client = await protocolClient()
+        // The source of the row takes its command: the runner of this
+        // Mac, or the mailbox of the hub for a thread of the copy.
+        const client = await sourceClient(thread.sourceKind)
         if (client === null) {
           setSent(null)
           onOpen()

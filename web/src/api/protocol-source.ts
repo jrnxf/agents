@@ -1,13 +1,19 @@
-// The thread source of the page that speaks the thread protocol. The desktop
+// The thread sources of the page that speak the thread protocol. The desktop
 // shell reads its runner through the bridge. A dev or test build serves the
-// fake source in the page (`./thread-sources.ts` picks, for the list too). A
-// production build in the browser has none yet. Without a source, each
-// thread opens on the run page (thread screens spec 6.3, item 8).
+// fake source in the page as the runner (`./thread-sources.ts` picks, for
+// the list too). A production build in the browser has no runner. The hub
+// source reads the copy of the hub (hub copy spec 5.12): the browser at its
+// own origin with the cookie, the shell through `app://app/hub` once it is
+// paired. Without a source that holds the id, a thread opens on the run page
+// (thread screens spec 6.3, item 8).
 import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
+import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../../../desktop/contract"
 import { shell } from "../lib/shell"
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
-import { fakeSource, toBridge } from "./thread-sources"
+import { appThreadList, fakeSource, sendTo, toBridge } from "./thread-sources"
+
+import type { SourceKind } from "@jrnxf/tiller/chat/client"
 
 let loading: Promise<ProtocolClient | null> | null = null
 
@@ -101,6 +107,17 @@ export async function isProtocolThread(
   queries: QueryClient,
   threadId: string,
 ): Promise<boolean> {
+  return (await runnerHolds(queries, threadId)) !== "missing"
+}
+
+/**
+ * Whether the runner source holds a thread: `held`, `missing`, or `down`
+ * when its list does not answer. The shell counts `down` as held.
+ */
+async function runnerHolds(
+  queries: QueryClient,
+  threadId: string,
+): Promise<"held" | "missing" | "down"> {
   try {
     // A fresh list, so a thread that started since the last list counts.
     // In the browser, a source that fails does not hold the thread: the run
@@ -110,18 +127,133 @@ export async function isProtocolThread(
       ...protocolThreadsQuery,
       ...fresh,
     })
-    if (threads.some((thread) => thread.id === threadId)) return true
+    if (threads.some((thread) => thread.id === threadId)) return "held"
     // The list leaves archived threads out: the Archived view opens them.
     const archived = await queries.fetchQuery({
       ...protocolArchivedThreadsQuery,
       ...fresh,
     })
     return archived.some((thread) => thread.id === threadId)
+      ? "held"
+      : "missing"
   } catch {
     // In the shell, each thread is a thread of the runner: it has no host
     // threads (desktop shell spec 5.4). A runner that is down shows its
     // state in the thread view, which reads the thread again when it
     // answers, not "No thread has this id." (spec 5.5).
-    return Boolean(shell)
+    return shell ? "down" : "missing"
   }
+}
+
+/**
+ * The base URL of the hub source, or null in a shell with no pairing. The
+ * same base as the hub source of the thread list (`./thread-sources.ts`).
+ */
+async function hubBase(): Promise<string | null> {
+  if (shell === undefined) return window.location.origin
+  const hub = await shell.getHub().catch(() => undefined)
+  return hub?.state === "paired" ? `${APP_ORIGIN}${HUB_BRIDGE_PATH}` : null
+}
+
+const hubClients = new Map<string, ProtocolClient>()
+
+/**
+ * The client of the hub source: the copy of each runner on the hub (hub
+ * copy spec 5.7), or null in a shell with no pairing. A thread of the hub
+ * reads its tail and its history pages here, and sends its commands to the
+ * mailbox of the hub.
+ */
+export async function hubClient(): Promise<ProtocolClient | null> {
+  const base = await hubBase()
+  if (base === null) return null
+  const held = hubClients.get(base)
+  if (held !== undefined) return held
+  const client = makeProtocolClient(sendTo(base))
+  hubClients.set(base, client)
+  return client
+}
+
+/** The client of a source of the thread list, or null for the host. */
+export function sourceClient(kind: SourceKind): Promise<ProtocolClient | null> {
+  if (kind === "hub") return hubClient()
+  if (kind === "runner") return protocolClient()
+  return Promise.resolve(null)
+}
+
+/** The summaries of the copy of the hub, as the route reads them. */
+export const hubThreadsQuery = queryOptions({
+  queryKey: ["hub", "threads"],
+  queryFn: async () => {
+    const client = await hubClient()
+    return client === null ? [] : client.threads()
+  },
+})
+
+/** The archived summaries of the copy of the hub (`archived=only`). */
+export const hubArchivedThreadsQuery = queryOptions({
+  queryKey: ["hub", "threads", "archived"],
+  queryFn: async () => {
+    const client = await hubClient()
+    return client === null ? [] : client.threads("only")
+  },
+})
+
+/** Whether the copy of the hub holds a thread. A hub that fails holds none. */
+async function hubHolds(
+  queries: QueryClient,
+  threadId: string,
+): Promise<boolean> {
+  try {
+    const fresh = { staleTime: 0, retry: false } as const
+    const threads = await queries.fetchQuery({ ...hubThreadsQuery, ...fresh })
+    if (threads.some((thread) => thread.id === threadId)) return true
+    const archived = await queries.fetchQuery({
+      ...hubArchivedThreadsQuery,
+      ...fresh,
+    })
+    return archived.some((thread) => thread.id === threadId)
+  } catch {
+    return false
+  }
+}
+
+/** The source that opens a thread in the thread view. */
+export type ThreadSource = { kind: "runner" | "hub"; client: ProtocolClient }
+
+/**
+ * The source of a thread for the thread route, or null for the run page.
+ * The runner of this Mac wins for a thread that it holds, as in the list
+ * (`chat/client/threads/join.ts`). Else the copy of the hub opens it: a
+ * thread of another Mac, or of a Mac that is off (hub copy issue 15). In
+ * the shell, a runner that is down keeps each thread that the hub does not
+ * hold, so the thread view shows the state of the runner.
+ */
+export async function threadSourceOf(
+  queries: QueryClient,
+  threadId: string,
+): Promise<ThreadSource | null> {
+  // A row of the thread list already names its source: a tap opens it with
+  // no read of the lists.
+  const { all, archived } = appThreadList().snapshot()
+  const row = [...all, ...archived].find(
+    (thread) => thread.summary.id === threadId,
+  )
+  if (row !== undefined) {
+    if (row.sourceKind === "host") return null
+    const client = await sourceClient(row.sourceKind)
+    if (client !== null) return { kind: row.sourceKind, client }
+  }
+  const [runner, hub] = await Promise.all([
+    runnerHolds(queries, threadId),
+    hubHolds(queries, threadId),
+  ])
+  if (runner === "held" || (runner === "down" && !hub)) {
+    const client = await protocolClient()
+    if (client !== null) return { kind: "runner", client }
+  }
+  if (hub) {
+    const client = await hubClient()
+    if (client !== null) return { kind: "hub", client }
+  }
+  return null
 }
