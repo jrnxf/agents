@@ -1044,6 +1044,7 @@ export const sessionInfoSchema = z.looseObject({
   queued: z.array(queuedDraftSchema),
   changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
   commands: z.array(slashCommandSchema).optional(),
+  commandsKept: z.literal(true).optional(),
   gitDraft: gitDraftSchema.optional().catch(undefined),
 })
 

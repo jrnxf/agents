@@ -191,6 +191,20 @@ export function RowStatus({
   // in the full sidebar, where `row-status` fades out: part 1 holds the
   // state, but no part holds the count.
   const waiting = thread.summary.mailboxWaiting ?? 0
+  // The owner removed the Mac of the thread from the hub (hub copy spec
+  // 5.9): the copy stays readable, and the row says so in place of a state
+  // that no Mac moves any more.
+  if (thread.summary.owner?.removed === true) {
+    return (
+      <span
+        data-slot="row-status"
+        data-state="removed"
+        className="ml-auto flex shrink-0 items-center meta-size text-muted-foreground"
+      >
+        Removed
+      </span>
+    )
+  }
   if (status === null && waiting === 0) return null
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1.5 meta-size num">

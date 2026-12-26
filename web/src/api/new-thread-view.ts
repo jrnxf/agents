@@ -3,11 +3,7 @@
 // repository of each agent.
 import { Cron } from "croner"
 
-import {
-  type EffortFace,
-  effortShown,
-  modelShown,
-} from "@/components/new-thread/pickers"
+import { type EffortFace, effortShown, modelShown } from "@/lib/picker-faces"
 import { AUTO, openingEffort, openingModel } from "@/lib/thread-defaults"
 
 import type {
