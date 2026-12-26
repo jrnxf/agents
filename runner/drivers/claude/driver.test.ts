@@ -1025,6 +1025,12 @@ describe("the Claude driver", () => {
       `${head}[redacted]${tail}`,
     ],
     [
+      // Only this row reads a closing text that is not after the head.
+      "the closing text before the head only",
+      `${failed}x${tail} Invalid proxy URL in HTTPS_PROXY: "http://user:fixture/secret@proxy.example.com:8080`,
+      `${failed}x${tail} Invalid proxy URL in HTTPS_PROXY: "[redacted]`,
+    ],
+    [
       "a line that ends in the quotes",
       `${head}http://user:fixture-secret`,
       `${head}[redacted]`,
