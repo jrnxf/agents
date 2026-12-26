@@ -86,6 +86,7 @@ import type {
   PullRequestAccess,
   ShowAccess,
   ThreadMode,
+  ToolRunner,
 } from "../tools/tool"
 
 export type RunnerOptions = {
@@ -304,6 +305,8 @@ export type Runner = {
   readonly shows: ShowAccess
   /** The automations for their tools, or null with no hub client. */
   readonly automations: AutomationAccess | null
+  /** Writes the note of a run for the next one (automations spec 5.8). */
+  readonly recordNote: ToolRunner["recordNote"]
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
   /** The ACP agents of the owner, and their commands (spec 5.10). */
@@ -1323,6 +1326,11 @@ export function startRunner(options: RunnerOptions): Runner {
     repositories,
     shows,
     automations,
+    async recordNote(thread, turn, event) {
+      const host = hosts.get(thread)
+      if (host === undefined || host.closed || host.deleting) return false
+      return host.note(turn, event)
+    },
     attachments,
     acpAgents,
     drafts,

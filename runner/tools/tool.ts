@@ -6,6 +6,7 @@
 import type {
   AutomationFrom,
   AutomationLinkEvent,
+  AutomationNoteEvent,
   ChatShowEvent,
   Command,
   Entry,
@@ -216,6 +217,15 @@ export type ToolRunner = {
   shows: ShowAccess
   /** The automations, or null for a runner that can have no hub. */
   automations: AutomationAccess | null
+  /**
+   * Writes the `automation.note` entry of a run (automations spec 5.8).
+   * False when the run ended or the thread is gone.
+   */
+  recordNote(
+    thread: string,
+    turn: string,
+    event: AutomationNoteEvent,
+  ): Promise<boolean>
   /** The folders of the Mac that the runner knows. */
   repositories: Pick<Repositories, "list" | "trusted">
 }

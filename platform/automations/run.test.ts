@@ -388,13 +388,15 @@ const noteOf = ({ id }: { id: string }, text: string): Event => ({
 
 // Bug: the note stays in the log of its thread, so each run of a fresh
 // session reports everything again. A run that failed leaves its note too: it
-// says how far the work came. The text can hold what Postgres refuses, and it
-// can try to leave its block.
+// says how far the work came. The fire of the next run can be the first to
+// see that the run ended. The text can hold what Postgres refuses, and it can
+// try to leave its block.
 test("the next run does not see the note", async () => {
   const mac = await setUp()
   const first = await mac.fire()
   const create = await mac.take(first)
   const at = Date.now()
+  await tracker.stop()
   await mac.write(create, [
     { turn: "t1", event: message(create) },
     { turn: "t1", event: noteOf(mac, "Nothing read yet."), at },
@@ -405,10 +407,12 @@ test("the next run does not see the note", async () => {
     },
     { turn: "t1", event: failed("error_max_turns", "Too many turns.") },
   ])
-  expect((await mac.ended(first)).outcome).toBe("failed")
+  const next = words(await mac.take(await mac.fire()))
+  tracker = track()
+  expect((await mac.read(first))?.outcome).toBe("failed")
 
   const written = (await getAutomation(db, mac.id))?.noteAt?.toISOString()
-  expect(words(await mac.take(await mac.fire()))).toBe(
+  expect(next).toBe(
     [
       "Check that the last deploy is healthy.",
       "",

@@ -4,6 +4,7 @@
 
 import { automationTools } from "./automations"
 import { chatTools } from "./chat"
+import { runNote } from "./note"
 import { prTools } from "./pr"
 import { readTools } from "./read"
 import { driveTools } from "./thread"
@@ -15,7 +16,7 @@ export const threadTools: Record<ToolServerName, readonly ThreadTool[]> = {
   pr: prTools,
   chat: chatTools,
   automations: automationTools,
-  run: [],
+  run: [runNote],
 }
 
 export const toolInstructions: Partial<Record<ToolServerName, string>> = {
