@@ -189,7 +189,7 @@ test("a file that a proxy refuses waits behind the others, for a few tries", asy
 test("a long code of a refused file logs 64 characters", async () => {
   const files = openFiles()
   const file = await files.put(bytesOf("a photo"), "a.png")
-  const code = `file_unnamed\nThe runner was removed. ${"x".repeat(3_000)}`
+  const code = `file_unnamed\nThe runner\u202e was removed. ${"x".repeat(3_000)}`
   const logs: string[] = []
   const sender = createFileSender({
     store: files,
@@ -203,9 +203,7 @@ test("a long code of a refused file logs 64 characters", async () => {
   await sender.idle()
 
   expect(logs).toEqual([
-    `The hub refused the file ${file.id}: ${JSON.stringify(
-      code.slice(0, 64).replace("\n", ""),
-    )}.`,
+    `The hub refused the file ${file.id}: "file_unnamedThe runner was removed. xxxxxxxxxxxxxxxxxxxxxxxxxxxx".`,
   ])
 })
 

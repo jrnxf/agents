@@ -158,18 +158,21 @@ const ANSWER_LIMIT = 64 * 1024
 
 /**
  * The JSON body of an answer, or null when it is not JSON, cannot be read,
- * or holds more than `limit` bytes. The owner types the URL, so it can name
- * any server: the runner never reads an answer of any size.
+ * or holds more than `limit` bytes, which calls `cut`. The owner types the
+ * URL, so it can name any server: the runner never reads an answer of any
+ * size.
  */
 async function jsonOf(
   response: Response,
   limit = ANSWER_LIMIT,
+  cut?: () => void,
 ): Promise<unknown> {
   const reader = response.body?.getReader()
   if (reader === undefined) return null
   // The header can say the size first, but only the read counts the bytes.
   if (Number(response.headers.get("content-length")) > limit) {
     await reader.cancel().catch(() => {})
+    cut?.()
     return null
   }
   const chunks: Uint8Array[] = []
@@ -181,6 +184,7 @@ async function jsonOf(
       size += value.byteLength
       if (size > limit) {
         await reader.cancel().catch(() => {})
+        cut?.()
         return null
       }
       chunks.push(value)
@@ -303,17 +307,18 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
   }
 }
 
-/** The code of an error answer of the hub, `{ error: { code } }`. */
 /**
- * The code of the error of an answer of the hub, or null. It reads at most
- * `limit` bytes of the body, and cancels the rest.
+ * The code of an error answer of the hub, `{ error: { code } }`, or null.
+ * It reads at most `limit` bytes of the body, cancels the rest, and calls
+ * `cut` then.
  */
 export async function hubCodeOf(
   response: Response,
   limit = ANSWER_LIMIT,
+  cut?: () => void,
 ): Promise<string | null> {
   try {
-    const body = (await jsonOf(response, limit)) as {
+    const body = (await jsonOf(response, limit, cut)) as {
       error?: { code?: unknown }
     } | null
     const code = body?.error?.code
@@ -324,12 +329,20 @@ export async function hubCodeOf(
 }
 
 /**
- * A code that a server chose, for a log line: 64 characters at most, with no
- * control character (C0, DEL and C1), and quoted. So a long code or a line
- * break cannot fill the log or fake a line of it.
+ * A code that a server chose, for a log line: quoted, with no control or
+ * format character (C0, DEL, C1, the bidi controls) and no line or
+ * paragraph separator, then 64 characters at most. So a long code, a line
+ * break or a bidi control cannot fill the log, fake a line of it, or turn
+ * its text around.
  */
 export function shownCode(code: string | null): string {
-  return JSON.stringify(code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null)
+  return JSON.stringify(
+    code === null
+      ? null
+      : Array.from(code.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ""))
+          .slice(0, 64)
+          .join(""),
+  )
 }
 
 export function openHubPairing(options: HubPairingOptions): HubPairing {

@@ -102,6 +102,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // Grows at each `forget`, so a put that was in flight then leaves the new
   // queue and its holds alone.
   let generation = 0
+  // The log of a body over `CODE_LIMIT` comes once in each run.
+  let cutLogged = false
 
   function kick() {
     if (running !== null || stopped || paused || queue.length === 0) return
@@ -193,7 +195,10 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     } catch {
       return "retry"
     }
-    const code = await hubCodeOf(response, CODE_LIMIT)
+    let cut = false
+    const code = await hubCodeOf(response, CODE_LIMIT, () => {
+      cut = true
+    })
     if (response.status === 200 || response.status === 201) return "sent"
     // The credential is gone or another kind: the line stops too, and a new
     // line resumes.
@@ -207,6 +212,14 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     if ([400, 409, 413].includes(response.status) && code !== null) {
       log(`The hub refused the file ${id}: ${shownCode(code)}.`)
       return "dropped"
+    }
+    // The error bodies of the hub are far under `CODE_LIMIT`: a body over
+    // it is one of a proxy, but the log says so once, in case it is not.
+    if ([400, 409, 413].includes(response.status) && cut && !cutLogged) {
+      cutLogged = true
+      log(
+        `An answer ${response.status} to the put of the file ${id} had a body over ${CODE_LIMIT} bytes. The runner read no code in it, and tries the file again later.`,
+      )
     }
     // The same status with no code of the hub: a proxy in front of it, whose
     // cap may change. The file stays, and goes after the others, up to
