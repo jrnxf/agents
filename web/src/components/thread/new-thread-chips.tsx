@@ -7,7 +7,7 @@ import {
   ChevronDownIcon,
   FolderOpenIcon,
   LaptopIcon,
-  MessageCircleIcon,
+  SquareDashedIcon,
   ServerIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -55,9 +55,9 @@ const GROUP_LABELS: Record<MenuGroup["value"], string> = {
   choose: "Other folder",
 }
 
-/** The mark of a thread with no folder: a chat. */
-function ChatMark() {
-  return <MessageCircleIcon aria-hidden className="size-4 shrink-0" />
+/** The mark of a thread with no folder: a dashed square, as T3 Code. */
+function NoFolderMark() {
+  return <SquareDashedIcon aria-hidden className="size-4 shrink-0" />
 }
 
 const CHOOSE: MenuItem = { folder: "", label: "Choose a folder", choose: true }
@@ -181,7 +181,7 @@ export function RepositoryChip({
         {value === null ? (
           <FolderOpenIcon aria-hidden />
         ) : value.none === true ? (
-          <MessageCircleIcon aria-hidden />
+          <SquareDashedIcon aria-hidden />
         ) : (
           <RepoMark label={value.label} repository={value.repository} />
         )}
@@ -212,7 +212,7 @@ export function RepositoryChip({
                       className="items-start"
                     >
                       <span className="flex h-5 items-center text-muted-foreground">
-                        <ChatMark />
+                        <NoFolderMark />
                       </span>
                       <span className="flex min-w-0 flex-col">
                         <span>No folder</span>
