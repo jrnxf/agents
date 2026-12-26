@@ -59,6 +59,7 @@ import {
   type SummaryFacts,
   type SummaryFold,
 } from "@jrnxf/tiller/chat/protocol"
+import { existsSync } from "node:fs"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
@@ -924,6 +925,11 @@ function worktreeResult(line: string): ResultEvent {
   }
 }
 
+/** The cause of a start whose worktree folder was removed after a run. */
+function worktreeGone(row: Pick<NewWorktree, "folder">): string {
+  return `the folder ${row.folder} is gone. Start a new thread to work on its branch again.`
+}
+
 /** The files that a thread takes when its driver takes files (spec 5.9). */
 const attachmentsCan: AttachmentCapability = {
   kinds: ["image", "file"],
@@ -1067,6 +1073,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let worktreeView: ThreadWorktree | null = null
   /** A read of the changes of the worktree runs. */
   let readingWorktree = false
+  /** A read was asked for while one ran. */
+  let worktreeAgain = false
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
@@ -1230,6 +1238,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   async function placeWorktree(): Promise<string | null> {
     const folder = facts.place.folder
     if (ownWorktree === null || folder === undefined) return null
+    // Only the first run makes the worktree. Later, a missing folder was
+    // removed, and a new branch from the old base would hide that.
+    if (facts.lastRunStart !== undefined) {
+      return existsSync(ownWorktree.folder) ? null : worktreeGone(ownWorktree)
+    }
     try {
       return await makeWorktree(ownWorktree, folder)
     } catch (error) {
@@ -1245,8 +1258,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function readWorktreeChanges() {
     const folder = facts.place.folder
     if (facts.place.worktree === undefined || folder === undefined) return
-    if (readingWorktree) return
+    if (readingWorktree) {
+      // A turn ended while a read ran: read once more after it.
+      worktreeAgain = true
+      return
+    }
     readingWorktree = true
+    worktreeAgain = false
     void readWorktree(folder)
       .then((read) => {
         if (closed || read === null) return
@@ -1264,6 +1282,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       .catch(() => undefined)
       .finally(() => {
         readingWorktree = false
+        if (worktreeAgain && !closed) readWorktreeChanges()
       })
   }
 
@@ -1338,6 +1357,9 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         if (closed) throw new HostStopped(thread)
         const reason = untrusted()
         if (reason !== null) throw new Error(reason.message)
+        if (ownWorktree !== null && !existsSync(ownWorktree.folder)) {
+          throw new Error(worktreeGone(ownWorktree))
+        }
         return needDriver().resume(turn, data, note)
       },
       steer: async (turn, message) =>

@@ -122,27 +122,43 @@ async function defaultBranch(main: string): Promise<string | null> {
 async function defaultBase(main: string): Promise<string | null> {
   const branch = await defaultBranch(main)
   if (branch === null) return commitOf(main, "HEAD")
-  const origin = await read(main, ["config", "--get", "remote.origin.url"])
-  if (origin !== null) {
-    const fetched = await run(
-      main,
-      [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "origin",
-        `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
-      ],
-      { limitMs: FETCH_LIMIT_MS },
-    )
-    if (fetched.code === 0) {
-      const remote = await commitOf(main, `refs/remotes/origin/${branch}`)
-      if (remote !== null) return remote
-    }
+  if (await fetchBranch(main, branch)) {
+    const remote = await commitOf(main, `refs/remotes/origin/${branch}`)
+    if (remote !== null) return remote
   }
   return (
     (await commitOf(main, `refs/heads/${branch}`)) ?? commitOf(main, "HEAD")
   )
+}
+
+/**
+ * Fetches `branch` of `origin` into its remote ref, with a limit of 30s.
+ * False with no `origin`, when the fetch fails, or when origin has no such
+ * branch.
+ */
+async function fetchBranch(main: string, branch: string): Promise<boolean> {
+  const origin = await read(main, ["config", "--get", "remote.origin.url"])
+  if (origin === null) return false
+  const fetched = await run(
+    main,
+    [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "origin",
+      `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    ],
+    { limitMs: FETCH_LIMIT_MS },
+  )
+  return fetched.code === 0
+}
+
+/** True when a worktree of the repository has `branch` checked out. */
+async function checkedOut(main: string, branch: string): Promise<boolean> {
+  const list = await read(main, ["worktree", "list", "--porcelain"])
+  return (list ?? "")
+    .split("\n")
+    .some((line) => line === `branch refs/heads/${branch}`)
 }
 
 /** A branch that exists here or on `origin`, with its commit, or null. */
@@ -187,7 +203,14 @@ export async function planWorktree(input: {
   if (top === undefined || common === undefined) return notRepository
   // The main checkout holds the common git folder. A worktree of a bare
   // repository has no main checkout to take settings from.
-  if (basename(common) !== ".git") return notRepository
+  if (basename(common) !== ".git") {
+    return {
+      refusal: {
+        code: REFUSAL.notARepository,
+        message: `${folder} is in a git repository with no main checkout (a bare repository, a submodule or a separate git folder), so it cannot have a worktree.`,
+      },
+    }
+  }
   const main = realFolder(dirname(common))
   const realTop = realFolder(top)
   const real = realFolder(folder)
@@ -202,6 +225,12 @@ export async function planWorktree(input: {
       return failed(`${ask.branch} is not a valid branch name.`)
     }
     branch = ask.branch
+    if (await checkedOut(main, branch)) {
+      return failed(`${branch} is checked out in another folder already.`)
+    }
+    // A branch that a teammate pushed since the last fetch is checked out
+    // as it is, not started again from the base.
+    await fetchBranch(main, branch)
     const existing = await existingBranch(main, branch)
     if (existing !== null) {
       base = existing.commit

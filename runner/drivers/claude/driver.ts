@@ -1340,13 +1340,17 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // starts. Each query awaits it. It rejects only for a git config that the
   // runner cannot read, and then each turn ends with the reason.
   // A worktree that the thread host makes before the first turn does not
-  // exist yet as the driver starts: its read waits for the first query.
+  // exist yet as the driver starts: its read waits for the first query, and
+  // a read of a folder that is missing is not kept, so the next query reads
+  // the git folders of the worktree once it exists.
   let checkoutDeny: Promise<string[]> | null = null
   function readDeny(): Promise<string[]> {
-    checkoutDeny ??= readCheckoutDeny(config.cwd)
+    if (checkoutDeny !== null) return checkoutDeny
+    const read = readCheckoutDeny(config.cwd)
     // A rejection before the first query is not an unhandled one.
-    checkoutDeny.catch(() => undefined)
-    return checkoutDeny
+    read.catch(() => undefined)
+    if (existsSync(config.cwd)) checkoutDeny = read
+    return read
   }
   if (existsSync(config.cwd)) void readDeny()
 
