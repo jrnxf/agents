@@ -292,7 +292,9 @@ export function ThreadComposer({
   // so a Remove keeps the refused line until its `DELETE` answers. Set in
   // the render when the listed states change, as one string, so a new
   // frame with the same states does not render again. A command that left
-  // the mailbox keeps its reason only while its `DELETE` waits.
+  // the mailbox keeps its reason while its `DELETE` waits, and then until
+  // the next change of the listed states. Nothing reads a kept reason
+  // after the `DELETE`: `deliveryOf` reads it only while it waits.
   const listedKey = JSON.stringify(
     mailbox.map((m) => [m.command.id, m.state === "refused" ? m.reason : null]),
   )

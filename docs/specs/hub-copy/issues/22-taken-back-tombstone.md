@@ -15,7 +15,7 @@ The guess fails in four cases:
 
 1. **A take back seen with the line open.** The line is open but held for backpressure (`isOpen` is true while the line is held, `platform/hub/line.ts`), or the device resumes after the Mac woke. The device shows "Sent to the Mac" for good, with no Retry or Remove, until a reload.
 2. **A receipt before the copy.** The Mac takes the command, and its receipt deletes the row before the copy of the `user.message` reaches the hub. If the line closes right after, the device shows "Taken back on another device" with Retry. A Retry press sends the message twice. Not measured.
-3. **A refused take back, in a tab that stays on the thread.** The hub marks the command sent, and Take back gets `mailbox_sent`. The `sent` frame folds away, the line drops, and another device takes the command back. The tab listed it as waiting the whole time, so it never counts it as waiting again (`before.get(id)` wins over the stored `handed` mark, `chat/client/delivery.ts`). It shows "Sent to the Mac" for good, with no Retry or Remove. Measured in the re-review of PR 945: "Sent to the Mac" 345..1034ms, 0 frames "taken back". A reload or a new tab shows it right.
+3. **A refused take back, in a tab that stays on the thread.** The hub marks the command sent, and Take back gets `mailbox_sent`. The `sent` frame folds away, the line drops, and another device takes the command back. The tab listed it as waiting the whole time, so it never counts it as waiting again (`before.get(id)` wins over the stored `handed` mark, `chat/client/delivery.ts`). It shows "Sent to the Mac" for good, with no Retry or Remove. Measured in the re-review of PR 945: "Sent to the Mac" 345..1034ms, 0 frames "taken back". A reload or a new tab before the take back shows it right. A reload after the take back loses the message, as in case 4.
 4. **A tab that comes back after both the drop and the take back.** The tab left the thread, the line dropped, and another device took the command back. When the tab comes back, the message is gone from the page: no "Taken back", no text, no Retry. The stored command stays (`handed`). Measured in the re-review of PR 945: 0 frames "taken back", 0 frames "Sent".
 
 ## What to do
@@ -23,6 +23,7 @@ The guess fails in four cases:
 1. When `takeBack` of the mailbox (`platform/hub/mailbox.ts`) deletes a row, keep its command id for a short time, per thread: a tombstone.
 2. Add the ids to the `session` frame of the hub, for example `takenBack: string[]`, beside `mailbox`.
 3. In `deliveryOf`, show "Taken back on another device" only for a command in `takenBack`. Drop the `owner.open` and copy-mark rules: a command that leaves with no tombstone was sent.
+4. Keep the draft text with the sent command (`SentCommand`, `web/src/components/thread/sent-commands.ts`), so a tab that comes back to the thread can show the message and Retry it. Today the text lives only in the `Outgoing` list, which is component state, so it leaves with the thread screen.
 
 ## Acceptance check
 
