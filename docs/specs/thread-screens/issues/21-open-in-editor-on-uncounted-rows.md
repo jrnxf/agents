@@ -4,7 +4,15 @@ Status: fixed. Found in the security re-check of PR 826 (fix round 1).
 
 `FileRow` hides the button on a row that is `uncounted` and not `new`, and keeps the empty slot of the same size. Measured in the hidden Electron shell (a probe spec, not committed, with a counted row and an uncounted row "locked/run.sh"): before, the uncounted row showed the button on hover; after, it shows none, and the counted row keeps it.
 
-The case that breaks the rule, an untracked file over 8MB that the index lost (`git rm --cached`), now hides its button too. This is accepted: it is rare, and the file still opens from the folder. Issue 22 can give it back with a mark for a row in a closed folder, which needs a protocol field.
+The rule hides the button on some rows whose file opens. A review of the PR found these cases, each from reading `runner/thread/changes.ts`, none measured:
+
+- An untracked file that the index lost (`git rm --cached`), when it is over 8MB, over the 32MB budget of one read, or after a count that failed once. The last two get their counts on a later read, so the button can come back then.
+- In the branch view, a committed file that the work tree put back to the content at the merge base.
+- A changed file in the fallback read when the first diff fails and the third one is skipped (over 1000 names, or E2BIG).
+
+Each one is rare, and its file still opens from its folder. A hidden button on a file that opens costs less than a button that fails. The clean fix is a mark from the runner for a row that cannot open, the protocol field of issue 22, which needs the owner's grant. Then `FileRow` reads that mark in place of `uncounted && !isNew`.
+
+One case is not fixed: a new file at mode 000 is uncounted with the `new` mark, so it keeps a button that fails. It was the same before this change.
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The button comes from desktop shell [issue 17](../../desktop-shell/issues/17-open-in-editor.md).
 
