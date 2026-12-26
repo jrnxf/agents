@@ -45,6 +45,12 @@ function kill(pid: number) {
   }
 }
 
+/** Whether pid 1 runs as the user of the test, as in some containers. */
+function pidOneIsOurs(): boolean {
+  const ps = Bun.spawnSync(["/bin/ps", "-o", "uid=", "-p", "1"])
+  return ps.stdout.toString().trim() === String(process.getuid?.())
+}
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -607,6 +613,31 @@ test("a runner that ignores the signal keeps its run file when ps fails after th
   }
   expect(alive(runner.pid)).toBe(true)
 }, 20_000)
+
+// Runner issue 38: the binary of a process of another user is hidden, and a
+// hidden binary counted as "may be the runner", so a stale run file whose
+// pid the system gave to such a process got start-changed on every stop,
+// and the remove refused too. Pid 1 belongs to root, except as root or in a
+// container whose pid 1 is the test user.
+test.skipIf(process.getuid?.() === 0 || pidOneIsOurs())(
+  "a stale run file whose pid belongs to another user is removed by a stop",
+  async () => {
+    const folder = mkdtempSync(join(tmpdir(), "rs-"))
+    cleanups.push(() => rmSync(folder, { recursive: true, force: true }))
+    writeRunFile(folder, {
+      pid: 1,
+      startedAt: Date.now(),
+      build: "source",
+      binary: process.execPath,
+      socket: join(folder, SOCKET_FILE),
+    })
+    expect(
+      await stopRunner({ folder, command: [], execPath: process.execPath }),
+    ).toMatchObject({ ok: true, action: "stop", stopped: false })
+    expect(existsSync(join(folder, RUN_FILE))).toBe(false)
+  },
+  20_000,
+)
 
 // Signal 0 to a live pid of another user gives EPERM. That pid lives, so a
 // ps that fails must not make it gone. Root gets no EPERM, so it skips.

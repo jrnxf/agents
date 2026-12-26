@@ -261,6 +261,18 @@ export async function processStart(pid: number): Promise<number | null> {
   return parseStart(text)
 }
 
+/** The uid of a process, by `ps -o uid=`, or null when ps gives none. */
+async function processUid(pid: number): Promise<number | null> {
+  const ps = Bun.spawn([systemTool("ps"), "-o", "uid=", "-p", String(pid)], {
+    stdout: "pipe",
+    stderr: "ignore",
+    env: psEnv(),
+  })
+  const text = (await new Response(ps.stdout).text()).trim()
+  if ((await ps.exited) !== 0 || !/^\d+$/.test(text)) return null
+  return Number(text)
+}
+
 function realPath(path: string): string | null {
   try {
     return realpathSync(path)
@@ -328,6 +340,12 @@ export async function runState(
  * no binary (such as a failed `lsof`), the run file stays. When `ps` gives
  * no start time, signal 0 tells whether the pid lives: only ESRCH means that
  * it is gone. EPERM is a live process of another user.
+ *
+ * A process of another user is never the runner: `start` runs it as the
+ * user of the command. Its binary is hidden (EACCES on `/proc/<pid>/exe`, no
+ * text file from `lsof` on macOS), so without the uid check a stale run file
+ * whose pid the system gave to such a process would block each stop
+ * (runner issue 38).
  */
 async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
   if ((await processStart(run.pid)) === null) {
@@ -337,6 +355,8 @@ async function mayRunRunner(run: RunFile, execPath: string): Promise<boolean> {
       if ((error as NodeJS.ErrnoException).code === "ESRCH") return false
     }
   }
+  const uid = await processUid(run.pid)
+  if (uid !== null && uid !== process.getuid?.()) return false
   const binary = await processBinary(run.pid)
   return (
     binary === null ||
