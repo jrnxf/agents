@@ -1,6 +1,6 @@
 # The thread list groups by repository
 
-Status: built in the branch t3/pick-repo-group-order. The owner picked "Drag to set the order" on 2026-12-26 (question 6.6): a drag of a group header, or "Move up" and "Move down" in its menu, sets the order on this device. The rest was built by the desktop shell (PR 466).
+Status: built in PR 1019. Changed from the plan: the group menu is new (a ⋯ button and a right click), and the dragged header stays in place at 40% so that no other row moves before the drop. The owner picked "Drag to set the order" on 2026-12-26 (question 6.6). The rest was built by the desktop shell (PR 466).
 The desktop shell spec (section 5.15) replaced it: the thin sidebar groups threads by repository from the summary of the place (PR 466), not from a new `ApiThread` field.
 
 Wave 4. Spec: [threads and the dashboard](../spec.md), question 6.6.
