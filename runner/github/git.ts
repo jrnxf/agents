@@ -331,7 +331,7 @@ async function gitOnce(
     }
     if (error instanceof MissingTool) throw new GitError(error.message)
     // The off keys of hooks or filter drivers passed the room that an exec
-    // gives: about 2 MiB in all on Linux, 1 MiB on macOS.
+    // gives: 1 MiB on macOS, a quarter of the stack limit on Linux (6 MiB at most).
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
       throw new GitError(offKeysRefusal(env))
     }

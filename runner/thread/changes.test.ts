@@ -1378,9 +1378,15 @@ describe("the commands of the place", () => {
   // owner removes `hook.*` keys that are not the cause.
   test("an E2BIG from long filter driver names names the filter keys", async () => {
     const folder = repository()
-    // 600 drivers of 1000 bytes: 2400 off keys, about 2.4 MiB.
+    // Each driver of 1000 bytes adds four off keys of about 1 KiB. The room
+    // of an exec is 1 MiB on macOS. On Linux it is a quarter of the stack
+    // limit, and never more than 6 MiB, though `getconf` can say more for
+    // an unlimited stack. Fill it twice over, so the exec fails on each host.
+    const said = Number(Bun.spawnSync(["getconf", "ARG_MAX"]).stdout.toString())
+    expect(said).toBeGreaterThan(0)
+    const room = Math.min(said, 6 * 1024 * 1024)
     let drivers = ""
-    for (let i = 0; i < 600; i += 1) {
+    for (let i = 0; i < Math.ceil((2 * room) / 4096); i += 1) {
       drivers += `[filter "${String(i).padStart(1000, "f")}"]\n\tclean = cat\n`
     }
     appendFileSync(join(folder, ".git/config"), drivers)
