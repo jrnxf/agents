@@ -1,6 +1,8 @@
 # A valid name that starts with a quote shows "name not readable"
 
-Status: open. Found in a review after PR 850.
+Status: fixed. Found in a review after PR 850.
+
+The mark and its rule stay. The label is now "quoted by git", in the panel and in section 5.7 of the spec. It is true for each case: the row shows the name as git quotes it. No data exists on what comparable products show: VS Code and GitHub Desktop likely read git with `-z` and show the name as it is (from memory, not checked in their source).
 
 Spec: [the screens of a thread](../spec.md), section 5.7, the Changes part of the thread panel. The mark is in [the thread protocol](../../thread-protocol/spec.md), section 5.3, the `unreadable` row.
 

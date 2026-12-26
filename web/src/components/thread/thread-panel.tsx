@@ -614,7 +614,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       )}
       {file.unreadable && (
         <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail">name not readable</FileMark>
+          <FileMark tone="fail">quoted by git</FileMark>
         </span>
       )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
