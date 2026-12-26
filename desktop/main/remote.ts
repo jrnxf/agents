@@ -251,12 +251,20 @@ function machineOf(
     cpu: string
     agents: string[]
     stopsAtLogout: boolean
+    logoutScope: RemoteMachine["logoutScope"]
   },
   result: SshResult,
   failed: RemoteFault | null,
 ): RemoteMachine {
-  const start = parseScript(result.stdout).start
+  const output = parseScript(result.stdout)
+  const start = output.start
   const up = failed === null && start?.status === "up"
+  if (output.scope === "none") {
+    // Linger is on, but the runner started in the session scope.
+    console.warn(
+      `${base.host}: the user manager did not answer, so the runner is not in a user scope: ${output.scopeError ?? "it printed no error"}`,
+    )
+  }
   const down = start?.status === "down" ? start : null
   const stale = up && start.stale
   const staleVersion =
@@ -267,6 +275,14 @@ function machineOf(
     ...base,
     version: staleVersion ?? version,
     runnerId: up ? start.id : null,
+    // Only a start that started the runner says where it runs. A runner that
+    // ran already stays where an earlier start put it.
+    logoutScope:
+      start?.status !== "up" || !start.started
+        ? base.logoutScope
+        : output.scope === "kept" || output.scope === "no-linger"
+          ? output.scope
+          : null,
     state: up ? "up" : "down",
     managed,
     fault:
@@ -337,6 +353,7 @@ export async function addMachine(
       cpu: probed.probe.cpu,
       agents: probed.probe.agents,
       stopsAtLogout: probed.probe.stopsAtLogout,
+      logoutScope: known?.logoutScope ?? null,
     },
     result,
     failed,
