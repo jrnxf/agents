@@ -984,6 +984,80 @@ function RetryIn({ at, offsetMs }: { at: number; offsetMs: number }) {
 }
 
 /**
+ * The cause of a failed read, opened in full by a tap, a hover, or Enter
+ * on focus: the text it holds can be cut to fit (`children`).
+ */
+function FailureCause({
+  reason,
+  label,
+  className,
+  children,
+}: {
+  reason: string
+  /** The name of the control for a screen reader. */
+  label: string
+  className?: string
+  children: React.ReactNode
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={300}
+        render={
+          <button
+            type="button"
+            data-slot="thread-panel-changes-cause"
+            aria-label={label}
+            className={cn(
+              "cursor-default rounded text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+              className,
+            )}
+          />
+        }
+      >
+        {children}
+      </PopoverTrigger>
+      <PopoverContent
+        fit
+        side="top"
+        aria-label="Why the read failed"
+        className="max-w-[min(18rem,calc(100vw-2rem))]"
+      >
+        <p className="meta-size break-words">{reason}</p>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/**
+ * What a screen reader says when a read fails. It sits above the parts
+ * that remount, and it fills in after it mounts, so a reader says the cause
+ * when the panel opens on a failed read too.
+ */
+function ChangesStatus({
+  error,
+  reading,
+}: {
+  error: ChangesError | null
+  reading: boolean
+}) {
+  const text =
+    error === null
+      ? ""
+      : reading
+        ? `Can’t read changes. ${error.reason}`
+        : `Could not read the changes. The list may be old. ${error.reason}`
+  // The region mounts empty and gets its text after, as a reader says only
+  // a change of a live region.
+  const region = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (region.current !== null) region.current.textContent = text
+  }, [text])
+  return <div ref={region} role="status" className="sr-only" />
+}
+
+/**
  * Reserve the switch and three rows until the first read succeeds. A read
  * that failed says what git refused in the same room, so nothing moves
  * (spec 5.7). A runner from before `changesError` sends no cause: after
@@ -1022,10 +1096,8 @@ function PendingChanges({
       data-slot="thread-panel-changes-skeleton"
       className="flex h-[118px] flex-col"
     >
-      {/* One live region that stays mounted: its text changes, so a
-          screen reader says the label and the cause once, and not the
-          count. */}
-      <div role="status" className="flex min-h-0 flex-col">
+      {/* `ChangesStatus` says the label and the cause to a screen reader. */}
+      <div className="flex min-h-0 flex-col">
         {failed ? (
           <>
             <p
@@ -1035,12 +1107,17 @@ function PendingChanges({
               <FailedMark />
               Can’t read changes.
             </p>
-            <p
-              title={error.reason}
-              className="line-clamp-3 text-pretty break-words text-muted-foreground"
+            {/* Three lines at most, so nothing below moves. A tap or Enter
+                opens the whole cause. */}
+            <FailureCause
+              reason={error.reason}
+              label={error.reason}
+              className="min-h-0"
             >
-              {error.reason}
-            </p>
+              <span className="line-clamp-3 text-pretty break-words text-muted-foreground">
+                {error.reason}
+              </span>
+            </FailureCause>
           </>
         ) : delayed ? (
           <p className="mb-1.5 flex h-7 items-center text-muted-foreground">
@@ -1158,6 +1235,7 @@ function Changes({
           {line}
         </p>
       )}
+      <ChangesStatus error={error} reading={panel.reading} />
       {panel.reading ? (
         <PendingChanges
           key={changes === null ? "waiting" : "reading"}
@@ -1174,22 +1252,22 @@ function Changes({
               onPick={setPicked}
             />
           )}
-          {/* The rows move down once, when the error comes (spec 5.7). */}
-          {/* A live region that stays mounted, so its line is heard. */}
-          <div role="status">
-            {error !== null && (
-              <p
-                data-slot="thread-panel-changes-old"
-                title={error.reason}
-                // 11px with tight lines: one line in a 300px panel, two in
-                // the phone sheet at 195px, and 28px in both.
-                className="flex min-h-7 items-center gap-1.5 meta-size leading-tight text-muted-foreground"
-              >
-                <FailedMark />
+          {/* The rows move down once, when the error comes (spec 5.7). A
+              tap or Enter on the line opens the cause. */}
+          {error !== null && (
+            <FailureCause
+              reason={error.reason}
+              label="Could not read the changes. The list may be old. Show why."
+              // 11px with tight lines: one line in a 300px panel, two in
+              // the phone sheet at 195px, and 28px in both.
+              className="flex min-h-7 w-full items-center gap-1.5 meta-size leading-tight text-muted-foreground"
+            >
+              <FailedMark />
+              <span data-slot="thread-panel-changes-old">
                 Could not read the changes. The list may be old.
-              </p>
-            )}
-          </div>
+              </span>
+            </FailureCause>
+          )}
           {panel.list.files.length === 0 ? (
             <p className="py-0.5 text-muted-foreground">{panel.empty}</p>
           ) : (
