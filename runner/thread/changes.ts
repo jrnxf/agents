@@ -577,7 +577,7 @@ const C_ESCAPES: Record<number, string> = {
  * `unreadable`. So a quoted path on the wire always starts with `"`, a
  * plain one never does, and two names never share a row.
  */
-function wirePath(raw: string): { path: string; unreadable?: true } {
+export function wirePath(raw: string): { path: string; unreadable?: true } {
   const text = utf8Of(raw)
   const control = Buffer.from(raw, "latin1").some((b) => b < 0x20 || b === 0x7f)
   if (text !== null && !text.startsWith('"') && !control) return { path: text }

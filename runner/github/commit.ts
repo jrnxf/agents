@@ -52,6 +52,7 @@ import {
   noFilters,
   ownBranch,
   refsOf,
+  wirePath,
 } from "../thread/changes"
 import { git, GitError, objectStore } from "./git"
 
@@ -142,7 +143,8 @@ const UPDATE_INDEX_FAILED =
 
 /**
  * The first folder above the ticked name `bytes` (one char for each byte)
- * in the work tree `top` for which `test` holds, as a shown path, or null.
+ * in the work tree `top` for which `test` holds, as the changes list shows
+ * it, or null.
  */
 async function firstAbove(
   top: string,
@@ -156,7 +158,7 @@ async function firstAbove(
       Buffer.from(`${top}/`),
       Buffer.from(above, "latin1"),
     ])
-    if (await test(at)) return shown(Buffer.from(above, "latin1").toString())
+    if (await test(at)) return shown(wirePath(above).path)
   }
   return null
 }
@@ -164,7 +166,10 @@ async function firstAbove(
 /**
  * The sentence for a failed `update-index`, from its stderr (git 2.54, in
  * the C locale). Git names the path that it could not take in its last
- * line. A cause that matches no known stderr keeps the text of before.
+ * line, and the cause in an `error:` line that holds the same path. Only
+ * those whole lines count, so a name that holds the words of another cause
+ * cannot pick it. A cause that matches no known line keeps the text of
+ * before.
  */
 async function updateIndexProblem(
   top: string,
@@ -172,16 +177,23 @@ async function updateIndexProblem(
   named: ReadonlyMap<string, string>,
 ): Promise<string> {
   const raw = /^fatal: Unable to process path (.*)$/m.exec(err)?.[1]
-  // Git prints the bytes of the name, and the stderr is UTF-8 text.
-  const bytes = [...named.keys()].find(
+  // Git prints the bytes of the name, and the stderr is UTF-8 text, so two
+  // names that are not UTF-8 can give the same text: then none is named.
+  const matches = [...named.keys()].filter(
     (name) => Buffer.from(name, "latin1").toString() === raw,
   )
-  if (bytes === undefined) return UPDATE_INDEX_FAILED
+  const [bytes] = matches
+  if (raw === undefined || bytes === undefined || matches.length > 1) {
+    return UPDATE_INDEX_FAILED
+  }
+  const lines = err.split("\n")
   const path = shown(named.get(bytes) ?? bytes)
-  if (err.includes(": is a directory - add files inside instead")) {
+  if (
+    lines.includes(`error: ${raw}: is a directory - add files inside instead`)
+  ) {
     return `${path} is a folder. Tick the files in it.`
   }
-  if (err.includes("is beyond a symbolic link")) {
+  if (lines.includes(`error: '${raw}' is beyond a symbolic link`)) {
     const link = await firstAbove(top, bytes, async (at) =>
       lstat(at).then(
         (stat) => stat.isSymbolicLink(),
@@ -189,22 +201,25 @@ async function updateIndexProblem(
       ),
     )
     return link === null
-      ? `${path} is beyond a link to a folder. Commit it from a terminal.`
-      : `${path} is beyond ${link}, a link to a folder. Commit it from a terminal.`
+      ? `${path} is beyond a link. Commit it from a terminal.`
+      : `${path} is beyond ${link}, a link. Commit it from a terminal.`
   }
-  if (err.includes("appears as both a file and as a directory")) {
-    // A folder with its own `.git` is a submodule.
+  if (
+    lines.includes(`error: '${raw}' appears as both a file and as a directory`)
+  ) {
+    // A folder with its own `.git` is a submodule. Else a folder above the
+    // path is a file in the commit that the temp index reads.
     const submodule = await firstAbove(top, bytes, async (at) =>
       lstat(Buffer.concat([at, Buffer.from("/.git")])).then(
         () => true,
         () => false,
       ),
     )
-    if (submodule !== null) {
-      return `${path} is in the submodule ${submodule}. Commit it in the submodule from a terminal.`
-    }
+    return submodule === null
+      ? `${path} is under a path that is a file in the last commit. Commit it from a terminal.`
+      : `${path} is in the submodule ${submodule}. Commit it in the submodule from a terminal.`
   }
-  if (/^error: open\(.*\): /m.test(err)) {
+  if (lines.some((line) => line.startsWith(`error: open("${raw}"): `))) {
     return `git cannot read ${path}. Make it readable, then commit again.`
   }
   return UPDATE_INDEX_FAILED

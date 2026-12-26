@@ -475,7 +475,7 @@ describe("the owner commit", () => {
 
   // The bug: each failed `update-index` said "is a folder, or git cannot
   // read it", so a path beyond a link or in a submodule named no cause.
-  test("a ticked path beyond a linked folder says it is a folder", async () => {
+  test("a failed update-index names its cause: a link, a submodule, a folder", async () => {
     const folder = repository()
     mkdirSync(join(folder, "real"))
     writeFileSync(join(folder, "real", "r.txt"), "r\n")
@@ -491,12 +491,18 @@ describe("the owner commit", () => {
     writeFileSync(join(sub, "new.txt"), "new\n")
     mkdirSync(join(folder, "dir"))
     writeFileSync(join(folder, "dir", "f.txt"), "f\n")
+    rmSync(join(folder, "c.txt"))
+    mkdirSync(join(folder, "c.txt"))
+    writeFileSync(join(folder, "c.txt", "x"), "x\n")
+    // An unreadable file whose name holds the words of another cause.
+    const tricky = "x is beyond a symbolic link"
+    writeFileSync(join(folder, tricky), "x\n")
+    chmodSync(join(folder, tricky), 0o000)
     const before = head(folder)
 
     expect(await commit(folder, ["b.txt", "link/r.txt"])).toEqual({
       code: "git_failed",
-      message:
-        "link/r.txt is beyond link, a link to a folder. Commit it from a terminal.",
+      message: "link/r.txt is beyond link, a link. Commit it from a terminal.",
     })
     expect(await commit(folder, ["sub/new.txt"])).toEqual({
       code: "git_failed",
@@ -506,6 +512,15 @@ describe("the owner commit", () => {
     expect(await commit(folder, ["dir"])).toEqual({
       code: "git_failed",
       message: "dir is a folder. Tick the files in it.",
+    })
+    expect(await commit(folder, ["c.txt/x"])).toEqual({
+      code: "git_failed",
+      message:
+        "c.txt/x is under a path that is a file in the last commit. Commit it from a terminal.",
+    })
+    expect(await commit(folder, [tricky])).toEqual({
+      code: "git_failed",
+      message: `git cannot read ${tricky}. Make it readable, then commit again.`,
     })
     expect(head(folder)).toBe(before)
   })
