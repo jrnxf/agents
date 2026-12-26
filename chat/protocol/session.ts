@@ -557,6 +557,11 @@ export type PlaceChanges = {
   filtered?: string[]
   head?: string
   current?: string
+  /**
+   * The last read failed after a good one: the lists are those of the last
+   * good read, and may be old. The next good read leaves it out.
+   */
+  readFailed?: true
 }
 
 /** The most files of one view of `PlaceChanges`. */

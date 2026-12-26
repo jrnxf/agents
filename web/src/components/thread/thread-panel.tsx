@@ -985,7 +985,11 @@ function Changes({
   const shown = step.kind === "step" ? step : null
   const line = step.kind === "filtered" ? step.line : (shown?.waits ?? null)
   return (
-    <section aria-label="Changes" className="@container/changes flex flex-col">
+    <section
+      aria-label="Changes"
+      data-panel="changes"
+      className="@container/changes flex flex-col"
+    >
       <SectionLabel
         end={
           !hasFiles && reviewUrl === null && shown === null ? undefined : (
@@ -1045,6 +1049,15 @@ function Changes({
           className="mb-1 text-xs text-muted-foreground"
         >
           {line}
+        </p>
+      )}
+      {!panel.reading && panel.readFailed && (
+        <p
+          role="status"
+          data-slot="thread-panel-changes-failed"
+          className="mb-1 text-xs text-balance text-muted-foreground"
+        >
+          Could not read the changes. The list may be old.
         </p>
       )}
       {panel.reading ? (

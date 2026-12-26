@@ -1939,7 +1939,13 @@ export function makeChangesWatch(options: {
       if (error instanceof ChangesTimeout) {
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
-      // Keep the last list, or "reading" until the first successful read.
+      // "reading" until the first successful read. After one, the last
+      // list stays with the `readFailed` mark, so the owner never takes an
+      // old list for the current one. The next good read clears the mark.
+      if (!landed || current === null || current.readFailed === true) return
+      current = { ...current, readFailed: true }
+      shown = JSON.stringify(current)
+      options.changed()
       return
     }
     if (!active() || own !== generation) return
