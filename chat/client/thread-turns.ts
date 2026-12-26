@@ -189,8 +189,9 @@ export type ThreadTurn = {
   /**
    * The line at the top of the work of the turn: "Working 12s" while `live`,
    * then "Worked for 13s · 2 child threads" in the same place, so the end of
-   * the turn moves nothing (the T3 Code model of the streaming survey). Null
-   * until the turn has its first step, so a turn of text alone has no fold.
+   * the turn moves nothing (the T3 Code model of the streaming survey). It
+   * shows from the send. A turn of text alone loses it at its first word,
+   * so it has no fold once it ends.
    * `children` counts the `thread.start` calls of the turn.
    */
   fold: {
@@ -1155,12 +1156,21 @@ export function threadTurns(
     // A stop ends the work at its `run.cancel`. The `result` comes later:
     // after the driver ends, and after the next message for "Send now".
     const stopAt = entries.find((e) => e.event.type === "run.cancel")?.at
+    // The work of a turn counts from the message that started it, as Claude
+    // Code and Codex count from the send. The `run.start` of the agent
+    // comes up to about 3s later, while its process starts, so the header
+    // and the "Working" line counted 2s behind the thread list.
+    const askedAt =
+      entries.find((e) => isUserMessage(e.event) && e.at !== null)?.at ?? null
+    const ranAt = view?.startedAt ?? null
+    const startedAt =
+      askedAt !== null && (ranAt === null || askedAt < ranAt) ? askedAt : ranAt
     const calls = buildTurns(
       {
         view: {
           steps: main,
           waits,
-          startedAt: view?.startedAt ?? null,
+          startedAt,
           endedAt: stopAt ?? view?.endedAt ?? null,
         },
         subagentOf,
@@ -1170,11 +1180,17 @@ export function threadTurns(
       },
       callsCache,
     )
-    const workMs = workedMs(
-      calls.map((turn) => ({ turn, failedStep: null })),
-      now,
-      running,
-    )
+    // A turn with no step yet has no call to time, but it works from its
+    // start: the header and the "Working" line stood at 0s until the first
+    // step, about 3s with Claude.
+    const workMs =
+      calls.length === 0 && running && startedAt !== null
+        ? activeMs(startedAt, now, waits)
+        : workedMs(
+            calls.map((turn) => ({ turn, failedStep: null })),
+            now,
+            running,
+          )
     const folder = placeFolder ?? workFolder(main)
     const cut = cutLineOf(
       entries.map((e) => e.event),
@@ -1353,11 +1369,14 @@ export function threadTurns(
       running,
       waiting,
       workMs,
-      // No fold until the first step: a turn of text alone has nothing to
-      // open, and a turn that shows no fold while it runs moves nothing at
-      // its end.
+      // The line says "Working" from the send, so the turn has a live mark
+      // before its first step (the streaming survey: 8 of 10 show a word at
+      // once). The first step takes the line in place. A turn of text alone
+      // has nothing to open: its first word takes the place of the line,
+      // and it has no fold once it ends.
       fold:
-        steps.length === 0
+        steps.length === 0 &&
+        !(running && answerStep === null && notes.length === 0)
           ? null
           : {
               workMs,

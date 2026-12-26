@@ -34,6 +34,7 @@ import * as React from "react"
 
 import { ThreadComposerSkeleton } from "./composer-frame"
 import { OpenInEditor } from "./open-in-editor"
+import { dropPrimedLog, primedLogOf } from "./thread-composer"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -484,9 +485,10 @@ function TopBar({
 
 /**
  * The column of the conversation: --chat-width (the chat width setting), with 28px
- * between two turns. A turn keeps 12px between its own parts.
+ * between two turns. A turn keeps 12px between its own parts. The turns sit
+ * 8px inside the edges of the composer.
  */
-const COLUMN = "max-w-(--chat-width) gap-7 pt-5 pb-5 md:pt-6"
+const COLUMN = "max-w-(--chat-width) gap-7 px-2 pt-5 pb-5 md:pt-6"
 
 /** A short thread sits at the bottom, by the composer, as in round 12. */
 const AT_END = "justify-end"
@@ -678,7 +680,7 @@ function EarlierTurnsSkeleton({
       aria-label={`${earlier.count} earlier turns`}
       // The column of the turns. The bottom space and the top space of the
       // turns make the gap between two turns.
-      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 pt-5 pb-2 md:pt-6"
+      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 px-2 pt-5 pb-2 md:pt-6"
     >
       {failed ? (
         <div className="flex items-center justify-center gap-2 text-ui text-muted-foreground">
@@ -1530,7 +1532,17 @@ export function ThreadView({
   /** The entry to open at, from a hit of the log search, with its history key. */
   openAt?: { seq: number; key: string }
 }) {
-  const { log, connection, earlier } = useThreadLog(source, history)
+  // A thread that the new thread page just started comes with its log,
+  // read up to `live`, so the first frame shows the thread and its state.
+  // Read in the initializer, which Strict Mode runs twice, and dropped in
+  // an effect.
+  const [primed] = React.useState(() =>
+    threadId === undefined ? null : primedLogOf(threadId),
+  )
+  React.useEffect(() => {
+    if (threadId !== undefined) dropPrimedLog(threadId)
+  }, [threadId])
+  const { log, connection, earlier } = useThreadLog(source, history, primed)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   // A limit line goes at its reset time, also in a thread with no turn
@@ -1548,7 +1560,18 @@ export function ThreadView({
     () => threadTurns({ log, now, placeFolder }, turnsCache),
     [log, now, placeFolder, turnsCache],
   )
-  const [panelOpen, togglePanel] = usePanelOpen(threadId)
+  // With no pick of the owner, the panel opens once a turn has ended with
+  // something to show: a file it changed or a pull request. Never while the
+  // turn runs, so the reply does not get narrower as it streams.
+  const panelHasWork = turns.some(
+    (turn) =>
+      !turn.running &&
+      (turn.pullRequests.length > 0 ||
+        turn.steps.some(
+          (step) => step.verb === "Edit" || step.verb === "Delete",
+        )),
+  )
+  const [panelOpen, togglePanel] = usePanelOpen(threadId, panelHasWork)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)

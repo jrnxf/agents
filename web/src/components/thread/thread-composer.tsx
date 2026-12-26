@@ -41,6 +41,7 @@ import {
   type WaitingMessage,
   type Outgoing,
   type PickView,
+  type ThreadLog,
 } from "@jrnxf/tiller/chat/client"
 import {
   MAILBOX_REFUSAL,
@@ -154,6 +155,27 @@ const started = new Map<string, Outgoing>()
 /** Hands the first message of a new thread to its composer. */
 export function handOffFirstMessage(threadId: string, message: Outgoing) {
   started.set(threadId, message)
+}
+
+/**
+ * The log of a new thread, read up to `live` by the new thread page, by
+ * thread id. The view takes it once, so its first frame shows the thread.
+ */
+const primedLogs = new Map<string, ThreadLog>()
+
+/** Hands the log that the new thread page read to the view of its thread. */
+export function handOffPrimedLog(threadId: string, log: ThreadLog) {
+  primedLogs.set(threadId, log)
+}
+
+/** The log that the new thread page read for this thread, if any. */
+export function primedLogOf(threadId: string): ThreadLog | null {
+  return primedLogs.get(threadId) ?? null
+}
+
+/** Drops the log once the view holds it. */
+export function dropPrimedLog(threadId: string) {
+  primedLogs.delete(threadId)
 }
 
 const PLACEHOLDER = "Message, or select text in an answer to add a note"

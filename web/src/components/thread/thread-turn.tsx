@@ -134,6 +134,7 @@ function StepRow({
   argument,
   ms,
   live = false,
+  quiet = false,
   source,
   toggle,
 }: {
@@ -141,6 +142,8 @@ function StepRow({
   argument: string
   ms: number
   live?: boolean
+  /** A live row whose step ended: no shimmer and no clock. */
+  quiet?: boolean
   /**
    * The parts of the argument with their places in the stored text of its
    * step, for a text note on a thought. Unset when they have no place.
@@ -192,7 +195,9 @@ function StepRow({
           </span>
         ))}
       <span className="min-w-0 truncate text-left text-muted-foreground">
-        {live ? (
+        {live && quiet ? (
+          <b className="mr-1 font-medium text-muted-foreground">{verb}</b>
+        ) : live ? (
           <Shimmer
             as="b"
             duration={1.5}
@@ -209,7 +214,7 @@ function StepRow({
         {argument !== "" && (
           <span
             className={cn(
-              "text-foreground/80",
+              quiet ? "text-muted-foreground" : "text-foreground/80",
               prose.has(verb) ? "text-ui" : "font-mono meta-size",
             )}
           >
@@ -233,12 +238,14 @@ function StepRow({
       </span>
       <span className="flex items-center gap-2.5 meta-size whitespace-nowrap text-muted-foreground num">
         {toggle?.counts}
-        {live
-          ? formatLiveDuration(ms)
-          : // Tenths under 1s, as round 12 ("0.1s"). Whole seconds from 1s.
-            ms < 950
-            ? formatStepDuration(ms)
-            : formatDuration(ms / 1000)}
+        {live && quiet
+          ? null
+          : live
+            ? formatLiveDuration(ms)
+            : // Tenths under 1s, as round 12 ("0.1s"). Whole seconds from 1s.
+              ms < 950
+              ? formatStepDuration(ms)
+              : formatDuration(ms / 1000)}
       </span>
     </Row>
   )
@@ -593,18 +600,16 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
         closing ? "-mt-2 grid-rows-[0fr] opacity-0" : "grid-rows-[1fr]",
       )}
     >
-      <div
-        className={cn(
-          "min-h-0 overflow-hidden",
-          (mode === "slot" || closing === "slot") &&
-            "opacity-0 transition-opacity duration-180 ease-out-strong motion-reduce:transition-none",
-        )}
-      >
+      <div className="min-h-0 overflow-hidden">
         <StepRow
           verb={shown.verb}
           argument={shown.argument}
           ms={shown.ms}
           live
+          // In a gap the call that ended stays in its slot, still and with
+          // no clock, as Codex keeps a call that ran. The "Working" line
+          // above it keeps the shimmer and the clock of the turn.
+          quiet={mode === "slot" || closing === "slot"}
         />
       </div>
     </div>
