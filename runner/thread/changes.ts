@@ -50,6 +50,8 @@ import {
   offKeysRefusal,
   hooksOff,
   NO_TRACE,
+  onPush,
+  pushedHead,
   SAFE_CONFIG,
 } from "../github/git"
 import { ownerTool, trustedPath } from "../system/tools"
@@ -137,7 +139,7 @@ export type ChangesMemo = {
     place: GitPlace
     base: Base | null
     current: string | null
-    remote: { ref: string; exists: boolean } | null
+    remote: { ref: string; sha: string | null } | null
   } | null
   counts: Map<string, { size: number; mtimeMs: number; count: Count }>
   /** The copy of the index that the diffs read (`indexCopy`), or null. */
@@ -509,7 +511,7 @@ export async function refsOf(
 ): Promise<{
   base: Base | null
   current: string | null
-  remote: { ref: string; exists: boolean } | null
+  remote: { ref: string; sha: string | null } | null
 }> {
   const [refs, head] = await Promise.all([
     git(
@@ -543,21 +545,25 @@ export async function refsOf(
     base = { ref, name: ref.replace(/^refs\/(heads|remotes)\//, "") }
     break
   }
-  // The remote branch of the current branch, as the last fetch saw it. A
-  // push of the runner writes no ref (`setUpstream` of git.ts), so until
-  // the next fetch the count uses the merge base. A pattern of
-  // `for-each-ref` matches a prefix, so only the exact line counts.
-  let remote: { ref: string; exists: boolean } | null = null
+  // The remote branch of the current branch, as the last fetch saw it, with
+  // its commit or null. A push of the runner writes no ref (`setUpstream`
+  // of git.ts): `pushedHead` gives the pushed commit until a fetch moves
+  // this ref. A pattern of `for-each-ref` matches a prefix, so only the
+  // exact line counts.
+  let remote: { ref: string; sha: string | null } | null = null
   if (current !== null) {
     const ref = current.replace(/^refs\/heads\//, "refs/remotes/origin/")
     const has = await git(
       top,
-      ["for-each-ref", "--format=%(refname)", ref],
+      ["for-each-ref", "--format=%(refname)%09%(objectname)", ref],
       signal,
       undefined,
       pin,
     )
-    remote = { ref, exists: ok(has, "for-each-ref").split("\n").includes(ref) }
+    const line = ok(has, "for-each-ref")
+      .split("\n")
+      .find((entry) => entry.startsWith(`${ref}\t`))
+    remote = { ref, sha: line?.slice(ref.length + 1) ?? null }
   }
   return { base, current, remote }
 }
@@ -576,6 +582,39 @@ export function ownBranch(
     base === null ||
     current !== `refs/heads/${base.name.replace(/^origin\//, "")}`
   )
+}
+
+/**
+ * Where the count of the commits ahead starts: the last push of the runner
+ * while the remote ref is still where it was at that push, and while
+ * `HEAD` still holds the pushed commit, else the remote ref, else the merge
+ * base. A branch made again with the same name does not hold it.
+ */
+async function aheadSince(
+  known: {
+    place: GitPlace
+    current: string | null
+    remote: { ref: string; sha: string | null } | null
+  },
+  mergeBase: string | null,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const { place, current, remote } = known
+  if (current === null || remote === null) return mergeBase
+  const fallback = remote.sha === null ? mergeBase : remote.ref
+  const pushed = pushedHead(
+    place.commonDir,
+    current.replace(/^refs\/heads\//, ""),
+    remote.sha,
+  )
+  if (pushed === null) return fallback
+  const holds = await git(
+    place.top,
+    ["merge-base", "--is-ancestor", pushed, "HEAD"],
+    signal,
+  )
+  // 1: not an ancestor. Above 1: git does not have the commit (pruned).
+  return holds.code === 0 ? pushed : fallback
 }
 
 /** The commits of `HEAD` that `since` lacks, or all of them with none. */
@@ -1552,7 +1591,7 @@ async function readWith(
     if (memo.keepRefs && memo.epoch === epoch) memo.refs = known
   }
   const { top } = known.place
-  const { base, current, remote } = known
+  const { base, current } = known
   const head = await git(
     top,
     ["rev-parse", "-q", "--verify", "HEAD^{commit}"],
@@ -1592,7 +1631,9 @@ async function readWith(
       { bytes: true },
     ),
     own
-      ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
+      ? aheadSince(known, mergeBase, signal).then((since) =>
+          aheadOf(top, since, signal),
+        )
       : null,
   ])
 
@@ -1799,6 +1840,8 @@ export function makeChangesWatch(options: {
   /** Counts each start and stop, so work that one overtook does nothing. */
   let generation = 0
   let watchers: FSWatcher[] = []
+  /** The stops of the push listeners of the watch session (`onPush`). */
+  let pushStops: (() => void)[] = []
   let safety: ReturnType<typeof setTimeout> | null = null
   let safetyMs = timing.safetyMs
   /** A read was asked for, by other than the safety timer, since one began. */
@@ -1911,6 +1954,8 @@ export function makeChangesWatch(options: {
     const closed = watchers.length > 0
     for (const watcher of watchers) watcher.close()
     watchers = []
+    for (const stop of pushStops) stop()
+    pushStops = []
     clearTimers()
     // A read that still runs can make a copy of the index in the old memo.
     const old = memo
@@ -2099,6 +2144,12 @@ export function makeChangesWatch(options: {
       })
       data.on("error", ignoreError)
       watchers.push(data)
+      // A runner push writes no ref: it moves only the ahead count.
+      pushStops.push(
+        onPush((pushed) => {
+          if (pushed === commonDir) changedPath(top, null)
+        }),
+      )
       if (commonDir !== gitDir) {
         const shared = watch(commonDir, (_event, name) => {
           if (name === null || String(name) === "packed-refs") refsMoved(top)

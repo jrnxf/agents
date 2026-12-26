@@ -635,6 +635,42 @@ async function copyObjects(
   }
 }
 
+/**
+ * The last push of the runner of each branch, by the git common dir and the
+ * branch: the pushed commit, and the commit of `refs/remotes/origin/<branch>`
+ * before the push, or null. A push by URL writes no remote ref (see
+ * `setUpstream`), so the changes read counts the commits ahead from the
+ * pushed commit until a fetch moves the remote ref. A runner that restarts
+ * forgets each push, and counts from the remote ref again.
+ */
+const pushedHeads = new Map<string, { sha: string; remote: string | null }>()
+
+/**
+ * The commit of the last push of `branch` by the runner, while the remote
+ * ref is still at `remote` (its commit, or null with no ref), else null.
+ */
+export function pushedHead(
+  commonDir: string,
+  branch: string,
+  remote: string | null,
+): string | null {
+  const pushed = pushedHeads.get(`${commonDir}\0${branch}`)
+  return pushed !== undefined && pushed.remote === remote ? pushed.sha : null
+}
+
+/** Each listener of a runner push, with the common git folder it pushed from. */
+const pushListeners = new Set<(commonDir: string) => void>()
+
+/**
+ * Calls `listener` after each runner push, with its common git folder. A
+ * push writes no ref, so no watcher of the git folder sees it, and the
+ * changes view reads its new ahead count through this. Returns the stop.
+ */
+export function onPush(listener: (commonDir: string) => void): () => void {
+  pushListeners.add(listener)
+  return () => pushListeners.delete(listener)
+}
+
 export async function pushBranch(request: Push) {
   const { folder, branch, signal } = request
   if (!isBranchName(branch)) {
@@ -699,7 +735,31 @@ export async function pushBranch(request: Push) {
         `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then try again.`,
       )
     }
+    // The remote ref as the last fetch left it: a fetch that moves it
+    // later ends the use of the pushed commit for the count.
+    const tracking = await git(
+      folder,
+      [
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)",
+        `refs/remotes/origin/${branch}`,
+      ],
+      { signal },
+    )
     await push(bare, request, sha)
+    const commonDir = paths.out.split("\n")[1] ?? ""
+    if (tracking.code === 0 && commonDir !== "") {
+      // The pattern matches the refs below the name too, as the read of
+      // the changes does (`refsOf`): only the exact ref counts.
+      const exact = tracking.out
+        .split("\n")
+        .find((line) => line.startsWith(`refs/remotes/origin/${branch}\t`))
+      pushedHeads.set(`${commonDir}\0${branch}`, {
+        sha,
+        remote: exact?.split("\t")[1] ?? null,
+      })
+      for (const listener of pushListeners) listener(commonDir)
+    }
   } finally {
     // Cleanup must not hide a push error or strand a successful push.
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
