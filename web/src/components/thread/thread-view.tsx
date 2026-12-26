@@ -33,6 +33,7 @@ import * as React from "react"
 
 import { ThreadComposerSkeleton } from "./composer-frame"
 import { OpenInEditor } from "./open-in-editor"
+import { TerminalDrawerSkeleton } from "./terminal-drawer"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -703,6 +704,9 @@ export function ThreadViewSkeleton({ threadId }: { threadId?: string }) {
             <ThreadTurnsSkeleton />
           </div>
           <ThreadComposerSkeleton />
+          {shell !== undefined && threadId !== undefined && (
+            <TerminalDrawerSkeleton threadId={threadId} />
+          )}
         </div>
         {panelOpen && <ThreadPanelSkeleton />}
       </div>

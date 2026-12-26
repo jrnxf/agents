@@ -1,6 +1,8 @@
 # The composer may jump on a return to a thread with an open drawer
 
-Status: open. Found in the review of PR 789. Measure first. Not built.
+Status: fixed. Found in the review of PR 789.
+
+Measured in the hidden Electron app, 20 returns to a thread with an open drawer each, by a sample of the composer top in each animation frame. On origin/main 28ed344b1, the first frame drew the page with no drawer and the composer moved up 280px in the next frame in 5 of 20 returns. With `useTerminalHost` in `useLayoutEffect`: 0 of 20. A screencast showed one more move: the thread skeleton on a cold return drew its composer at the bottom with no space for the drawer. The skeleton now keeps that space (`TerminalDrawerSkeleton`).
 
 Spec: [the screens of a thread](../spec.md), section 5.16, the terminal drawer, and section 4, rule 3 (no layout shift).
 

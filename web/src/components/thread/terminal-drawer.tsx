@@ -301,6 +301,27 @@ class TerminalBoundary extends React.Component<
 }
 
 /** The shape of the drawer while its shells and xterm load. */
+/**
+ * The place of the drawer in the skeleton of a thread whose drawer shows,
+ * at the height of the drawer, so the composer of the skeleton sits where
+ * the composer of the view will be. The drawer shows only in the shell.
+ */
+export function TerminalDrawerSkeleton({ threadId }: { threadId: string }) {
+  const open = useTerminalOpen(threadId)
+  if (!open) return null
+  return (
+    <div
+      aria-hidden
+      className="flex h-(--terminal-height) max-h-[75%] shrink-0 flex-col border-t bg-background"
+      style={
+        { "--terminal-height": `${readHeight()}px` } as React.CSSProperties
+      }
+    >
+      <DrawerSkeleton />
+    </div>
+  )
+}
+
 function DrawerSkeleton() {
   return (
     <div
