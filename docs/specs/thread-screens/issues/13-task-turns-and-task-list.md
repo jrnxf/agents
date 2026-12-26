@@ -1,6 +1,6 @@
 # The task turn, the task list and its stop
 
-Status: open. The runner side is built in PR 600 (runner issue 16).
+Status: built in PR 929. The "1 task" chip sits beside the status of the row in the thread lists, as Claude Code puts its count of background work in a status area, and the pending option shows as one line under the composer, not one line under each control.
 
 Later wave. Spec: [the screens of a thread](../spec.md), sections 5.3, 5.7 and 5.14. Runner spec sections 5.13 and 5.15.
 
