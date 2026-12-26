@@ -1,6 +1,6 @@
 # Machines reads the runners from the hub
 
-Status: built in PR <N> (stacked on PR 967).
+Status: built in PR 991 (stacked on PR 967).
 
 Wave 5. Spec: [the hub copy and the mailbox](../spec.md), sections 5.4 ("Update this Mac"), 5.8 (Machines), 5.12 and 5.13 (the `machine` frame).
 
