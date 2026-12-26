@@ -6,6 +6,7 @@
 // file draws it and runs its actions.
 import {
   resetClockTime,
+  shortAge,
   type CutLine,
   type Delivery,
   type FailedLine,
@@ -24,6 +25,7 @@ import * as React from "react"
 import { useThreadActions } from "./thread-actions"
 import { useConversationFollow } from "@/components/ai/conversation"
 import { Button } from "@/components/ui/button"
+import { useClockValue } from "@/lib/clock"
 import { isTextTarget } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
 
@@ -186,6 +188,16 @@ const deliveryIcons: Record<Delivery["kind"], LucideIcon> = {
   refused: CircleAlertIcon,
 }
 
+/** "· 3h": how long a command waits at the hub (hub copy spec 5.8). */
+function WaitAge({ since }: { since: number }) {
+  const age = useClockValue((now) => shortAge(now - since))
+  return (
+    <span data-slot="thread-delivery-age" className="num">
+      · {age}
+    </span>
+  )
+}
+
 /** "Take back" of a waiting command, or "Remove" of a refused one. */
 export type DeliveryAction = {
   label: string
@@ -221,6 +233,9 @@ export function DeliveryLine({
     >
       <Icon aria-hidden className="size-2.75 shrink-0" />
       <span className="min-w-0">{delivery.text}</span>
+      {delivery.kind === "waiting" && delivery.since !== null && (
+        <WaitAge since={delivery.since} />
+      )}
       {delivery.kind === "taken" && delivery.at !== null && (
         <span className="num">{resetClockTime(delivery.at / 1000)}</span>
       )}

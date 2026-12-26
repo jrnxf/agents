@@ -15,6 +15,7 @@ import {
   fileDraft,
   largeDraft,
   mailboxOf,
+  othersWaiting,
   MESSAGE_FILE,
   modelPick,
   modePick,
@@ -29,6 +30,7 @@ import {
   sendHowOf,
   uniqueNotes,
   type Delivery,
+  type WaitingMessage,
   type Outgoing,
   type PickView,
 } from "@jrnxf/tiller/chat/client"
@@ -264,6 +266,9 @@ export function ThreadComposer({
     ...restored,
     ...outgoing.filter((o) => !landed.includes(o)),
   ].filter((o) => !outgoingLanded(o, log.entries, state))
+  // The messages that another device sent and that wait at the hub (hub
+  // copy spec 5.8): pending, with "From your phone" and "Take back".
+  const others = othersWaiting(mailbox, sentCommands, log.clockOffsetMs)
   const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
@@ -580,6 +585,29 @@ export function ThreadComposer({
     }
   }
 
+  /**
+   * Takes back a message of another device: the hub deletes it, and the
+   * next frame drops it. Its draft stays on the device that wrote it.
+   */
+  async function takeBackOther(command: string) {
+    setTakingBack(command)
+    setError(null)
+    try {
+      await client.takeBack(threadId, command)
+    } catch (failure) {
+      // Sent or taken in the meantime: the next frame shows where it is.
+      if (!(
+        failure instanceof ProtocolError &&
+        (failure.code === MAILBOX_REFUSAL.sent ||
+          failure.code === MAILBOX_REFUSAL.unknown)
+      )) {
+        setError(reasonOf(failure))
+      }
+    } finally {
+      setTakingBack(null)
+    }
+  }
+
   async function cancel() {
     if (turn === null) return
     setCancelling(true)
@@ -686,6 +714,7 @@ export function ThreadComposer({
                   mailbox,
                   queued: state?.queued ?? [],
                   entries: log.entries,
+                  clockOffsetMs: log.clockOffsetMs,
                 })}
               />
             ),
@@ -725,6 +754,17 @@ export function ThreadComposer({
       className={cn(COMPOSER_COLUMN, phone && PHONE_COMPOSER)}
     >
       <div className="mx-auto flex max-w-(--chat-width) flex-col gap-2">
+        {others.map((waiting) => (
+          <OtherWaitingMessage
+            key={waiting.command}
+            waiting={waiting}
+            takeBack={{
+              label: "Take back",
+              pending: takingBack === waiting.command,
+              run: () => void takeBackOther(waiting.command),
+            }}
+          />
+        ))}
         {shown.map((message) => {
           const own = sentCommands.find((s) => s.command === message.command.id)
           const delivery =
@@ -733,6 +773,7 @@ export function ThreadComposer({
                   mailbox,
                   queued: state?.queued ?? [],
                   entries: log.entries,
+                  clockOffsetMs: log.clockOffsetMs,
                 })
               : null
           return (
@@ -1002,6 +1043,47 @@ export function Pick({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/**
+ * A message that another device sent and that waits at the hub: faded, as
+ * a message on its way, with "From your phone" over it (hub copy spec 5.8).
+ */
+function OtherWaitingMessage({
+  waiting,
+  takeBack,
+}: {
+  waiting: WaitingMessage
+  takeBack: DeliveryAction
+}) {
+  const { draft } = waiting
+  return (
+    <div
+      data-slot="thread-pending-message"
+      data-state="held"
+      data-from="device"
+      className="flex flex-col items-end gap-1"
+    >
+      <span
+        data-slot="thread-message-from"
+        className="meta-size text-muted-foreground"
+      >
+        {waiting.from}
+      </span>
+      <p
+        // oxlint-disable-next-line shadcn/no-arbitrary-values -- the size of a message of the thread view (round 12), between two steps of the scale
+        className="max-w-[84%] rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap opacity-60"
+      >
+        <ThreadMessage text={draft.text} />
+        {draft.attachments !== undefined && draft.attachments.length > 0 && (
+          <span className="block text-xs text-muted-foreground">
+            {draft.attachments.map((a) => a.name).join(", ")}
+          </span>
+        )}
+      </p>
+      <DeliveryLine delivery={waiting.delivery} action={takeBack} />
+    </div>
   )
 }
 

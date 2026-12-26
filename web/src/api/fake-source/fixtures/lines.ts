@@ -3,6 +3,7 @@
 // running step has run for a known time when the page opens.
 import type {
   Capabilities,
+  MailboxCommand,
   PlaceChanges,
   ThreadState,
 } from "@jrnxf/tiller/chat/protocol"
@@ -42,6 +43,11 @@ export type FakeFixture = {
   reason?: string
   /** The changes of the place, as the runner reads them from git. */
   changes?: PlaceChanges
+  /**
+   * The commands that wait at the fake hub when the source starts, as a
+   * hub lists them in the state (hub copy spec 5.8). Times are ms.
+   */
+  mailbox?: (now: number) => MailboxCommand[]
   /** Files that the source holds, as the file of a cut entry. */
   files?: { id: string; name: string; text: string }[]
 }

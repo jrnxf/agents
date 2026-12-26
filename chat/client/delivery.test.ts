@@ -47,11 +47,11 @@ const message: ThreadEntry = {
 
 test("a message that waits for the Mac shows as sent", () => {
   const none = { mailbox: [], queued: [], entries: [] }
-  // At the hub: "Waiting for the Mac", which "Take back" can take back.
-  expect(deliveryOf(sent, { ...none, mailbox: held("waiting") })).toEqual({
-    kind: "waiting",
-    text: "Waiting for the Mac",
-  })
+  // At the hub: "Waiting for the Mac", which "Take back" can take back,
+  // with its age on the clock of this device.
+  expect(
+    deliveryOf(sent, { ...none, mailbox: held("waiting"), clockOffsetMs: -4 }),
+  ).toEqual({ kind: "waiting", text: "Waiting for the Mac", since: 5 })
   // The hub answered `waiting`, and no frame lists it yet: it waits still.
   expect(deliveryOf({ ...sent, listed: false }, none).kind).toBe("waiting")
   // Sent down the line: no "Take back", as the hub refuses it.

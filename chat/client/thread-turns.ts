@@ -27,6 +27,7 @@ import {
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
+import { deviceOf } from "./delivery"
 import { failedLineOf, type FailedLine } from "./failed-line"
 import {
   isApprovalEvent,
@@ -283,12 +284,13 @@ function isUserMessage(event: SessionEvent): event is UserMessageEvent {
 }
 
 /**
- * Who sent a message, or null for the owner. A message with any `from` is
- * a notice: a kind that this app does not know never reads as the owner's.
+ * Who sent a message, or null for the owner. A message with any other
+ * `from` is a notice: a kind that this app does not know never reads as the
+ * owner's. A `device` is another device of the owner (hub copy spec 6.1.4).
  */
 export function noticeFromOf(message: UserMessageEvent): NoticeFrom | null {
   const from = message.from
-  if (from === undefined) return null
+  if (from === undefined || deviceOf(message) !== null) return null
   if (from.kind === "thread" && "thread" in from) {
     return { kind: "thread", thread: String(from.thread) }
   }
