@@ -18,6 +18,25 @@ export const fileLimits = {
   fileBytes: 50 * MIB,
 } as const
 
+/**
+ * The time that a put of a file to the hub has for its whole body: a grace
+ * for the start, then its length at the slowest rate that the hub waits
+ * for. The hub ends a body after it (408 `timeout`), and the runner ends
+ * its own put after it too. A put counts its length against the free disk
+ * of the hub until it ends, so a body that trickles must end. The rate is
+ * 32 KiB/s (262 Kbps), under the 400 Kbps upload of the slowest network
+ * preset of Chrome DevTools ("3G"). A file of 50 MiB takes about 17.5m at
+ * 400 Kbps, and gets 60s + 1600s, about 27.7m.
+ */
+export const FILE_BODY = { graceMs: 60_000, minBytesPerSecond: 32 * 1024 }
+
+/** The time limit of the body of a put of `length` bytes (`FILE_BODY`). */
+export function fileBodyDeadlineMs(length: number): number {
+  return (
+    FILE_BODY.graceMs + Math.ceil((length / FILE_BODY.minBytesPerSecond) * 1000)
+  )
+}
+
 const FILE_ID = /^[0-9a-f]{64}$/
 
 /** Whether `value` is the id of a file: 64 lowercase hex characters. */

@@ -90,16 +90,118 @@ test("the phone list shows a thread of a Mac that sleeps", async ({
   }
 })
 
+// Value 85: the phone reads a thread of a Mac that is off from the copy of
+// the hub (decision 0007, item 7, hub copy issue 15). Only a page on the
+// real hub, with a copy that a runner filled over the real line, proves the
+// route picks the hub source, reads the tail of the copy and a history page
+// before it, and says that the Mac is off.
+//
+// The bug: "a tap on a hub row opens its thread from the copy" fails: the
+// tap opened the run page, which said that no thread has this id.
+test("a tap on a hub row opens its thread from the copy", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(60_000)
+  const runner = `mac-${crypto.randomUUID()}`
+  const thread = failedThread(runner, { earlierTurn: true })
+  const db = createDb(process.env.E2E_DATABASE_URL ?? "")
+  const credential = await signIn(db, { runner })
+  const lineUrl = `${baseURL.replace(/^http/, "ws")}${LINE_PATH}`
+  const hello = {
+    type: "hello",
+    version: PROTOCOL_VERSION,
+    runner,
+    name: "Studio Mac",
+  }
+  try {
+    const line = await openLine(
+      lineUrl,
+      credential.authorization,
+      hello,
+      thread,
+    )
+    const last = thread.log.entries.length
+    await line.next(
+      (frame) =>
+        frame.type === "ack" &&
+        frame.thread === thread.summary.id &&
+        frame.seq === last,
+    )
+    // The Mac goes off: its line closes, and the hub keeps the copy.
+    await line.close()
+    await expect
+      .poll(async () => (await listed(request, thread.summary.id))?.owner)
+      .toMatchObject({ runner, open: false })
+
+    await page.goto("/")
+    const card = page.locator(
+      `[data-slot="phone-card"][data-thread="${thread.summary.id}"]`,
+    )
+    const path = `/v1/threads/${thread.summary.id}`
+    // The view opens on the tail of one turn, and the turn before it comes
+    // from a history page. Two short turns fit the screen, so the page loads
+    // at once, with no scroll.
+    const tail = page.waitForRequest(
+      (sent) => new URL(sent.url()).pathname === `${path}/events`,
+      { timeout: 15_000 },
+    )
+    const history = page.waitForResponse(
+      (answer) => new URL(answer.url()).pathname === `${path}/history`,
+      { timeout: 15_000 },
+    )
+    await card.locator('[data-slot="phone-card-title"]').click()
+    await expect(page).toHaveURL(new RegExp(`/threads/${thread.summary.id}$`))
+    const view = page.locator('[data-slot="thread-view"]')
+    expect(new URL((await tail).url()).searchParams.get("tail")).toBe("1")
+    expect((await history).status()).toBe(200)
+    await expect(view.locator('[data-slot="hub-line"]')).toHaveAttribute(
+      "data-state",
+      "off",
+    )
+    await expect(view.locator('[data-slot="thread-message"]')).toHaveText([
+      "Find the flaky upload test",
+      "Fix the flaky upload test",
+    ])
+  } finally {
+    const line = await openLine(lineUrl, credential.authorization, hello)
+    line.send({ type: "gone", thread: thread.summary.id })
+    await expect
+      .poll(async () => await listed(request, thread.summary.id))
+      .toBeUndefined()
+    await line.close()
+    await db.close()
+  }
+})
+
 /**
  * A thread whose last turn failed. Its summary has no last result, so only
  * the fold of the hub gives the failed result.
  */
-function failedThread(runner: string): { log: Log; summary: ThreadSummary } {
+function failedThread(
+  runner: string,
+  options: { earlierTurn?: boolean } = {},
+): { log: Log; summary: ThreadSummary } {
   const id = crypto.randomUUID()
   const at = Date.now() - 60_000
+  // A turn before the last one, so the tail of one turn leaves a history
+  // page before it.
+  const earlier: Omit<Entry, "seq">[] = options.earlierTurn
+    ? [
+        {
+          at: at + 500,
+          turn: "turn-0",
+          event: { type: "user.message", text: "Find the flaky upload test" },
+        },
+        {
+          at: at + 600,
+          turn: "turn-0",
+          event: resultEvent("success"),
+        },
+      ]
+    : []
   const entries: Entry[] = [
     {
-      seq: 1,
       at,
       event: {
         type: "thread.start",
@@ -110,23 +212,18 @@ function failedThread(runner: string): { log: Log; summary: ThreadSummary } {
         permissionMode: "default",
       },
     },
+    ...earlier,
     {
-      seq: 2,
       at: at + 1000,
       turn: "turn-1",
       event: { type: "user.message", text: "Fix the flaky upload test" },
     },
     {
-      seq: 3,
       at: at + 2000,
       turn: "turn-1",
-      event: {
-        type: "result",
-        status: "error",
-        subtype: "error_during_execution",
-      },
+      event: resultEvent("error"),
     },
-  ]
+  ].map((entry, index) => ({ ...entry, seq: index + 1 }) as Entry)
   return {
     log: { id: `log-${id}`, entries },
     summary: {
@@ -140,10 +237,33 @@ function failedThread(runner: string): { log: Log; summary: ThreadSummary } {
       model: "claude-opus-5-5",
       firstAt: at,
       lastAt: at + 2000,
-      seq: 3,
+      seq: entries.length,
       archived: false,
       lastResult: null,
     },
+  }
+}
+
+/** A whole `result` event, as a runner writes it, so the thread view folds it. */
+function resultEvent(status: "success" | "error"): Entry["event"] {
+  return {
+    type: "result",
+    status,
+    subtype: status === "success" ? "success" : "error_during_execution",
+    stopReason: null,
+    terminalReason: null,
+    totalCostUsd: null,
+    costIsEstimate: true,
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      thinkingTokens: 0,
+    },
+    text: null,
+    structuredOutput: null,
+    errors: [],
   }
 }
 

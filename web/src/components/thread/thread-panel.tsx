@@ -14,8 +14,12 @@ import {
   contextUse,
   fixBox,
   formatDuration,
+  gitMailbox,
+  gitStep,
+  STEP_HELD,
   formatTokens,
   formatUsd,
+  keptStops,
   pullRequestPanel,
   pullRequestAction,
   pullRequestRowWord,
@@ -24,37 +28,53 @@ import {
   shortAge,
   splitPath,
   stepsText,
+  taskRows,
   threadSpent,
   threadStartOf,
   threadStatus,
   type ChangedFile,
   type ChangesView,
+  type GitStep,
+  type GitStepId,
   type PullRequestCheck,
   type PullRequestItem,
   type PullRequestPanel,
   type PullRequestPanelState,
+  type TaskRow,
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
   modelLabelOf,
   type TonedPart,
 } from "@jrnxf/tiller/chat/client"
-import { githubSignInOf } from "@jrnxf/tiller/chat/protocol"
+import {
+  githubSignInOf,
+  TASK_STOP_WAIT_MS,
+  taskStoppedEventSchema,
+} from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  CircleDashedIcon,
   CircleCheckIcon,
   CircleXIcon,
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  MinusIcon,
+  PlusIcon,
+  QuoteIcon,
+  TerminalIcon,
 } from "lucide-react"
 import * as React from "react"
 
 import { ChildMark, childStateWords } from "./child-mark"
+import { CommitDialog, PullRequestDialog, type SentState } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
+import { ownerOfState } from "@/api/hub-owner"
 import { Counts } from "@/components/review/parts"
 import { ChoiceControl } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
@@ -63,6 +83,11 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { OpenPathContext } from "@/lib/editor"
@@ -72,6 +97,7 @@ import type {
   Command,
   PlaceChanges,
   SourceInfo,
+  TaskStoppedEvent,
 } from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -99,13 +125,13 @@ function SectionLabel({
   end?: React.ReactNode
 }) {
   return (
-    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium text-muted-foreground">
+    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium whitespace-nowrap text-muted-foreground">
       {children}
       {count !== undefined && (
         <span className="meta-size font-normal num">{count}</span>
       )}
       {end !== undefined && (
-        <span className="ml-auto flex items-center gap-2 font-normal">
+        <span className="ml-auto flex min-w-0 items-center gap-2 font-normal">
           {end}
         </span>
       )}
@@ -202,6 +228,28 @@ function Toned({ parts }: { parts: readonly TonedPart[] }) {
   ))
 }
 
+/**
+ * A sum of a section head on one line. A part that has no room wraps whole
+ * to a second line that the box clips, with each part after it, so the
+ * head shows the first parts and a screen reader still reads them all. The
+ * empty first item, one line high, lets the first part wrap too.
+ */
+function WrappedSum({ parts }: { parts: readonly TonedPart[] }) {
+  return (
+    <span className="flex h-lh min-w-0 flex-wrap content-start justify-end overflow-hidden meta-size">
+      <span aria-hidden className="h-lh" />
+      {parts.map((part, index) => (
+        <span key={part.text} className="whitespace-pre">
+          {index > 0 && " · "}
+          <span className={part.tone === null ? undefined : TONES[part.tone]}>
+            {part.text}
+          </span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function OpenCard({
   item: { pr, state, fixTurn },
   repository,
@@ -223,6 +271,15 @@ function OpenCard({
   const box = fixBox(pr, state)
   const url = pullRequestUrl(pr.repository ?? repository, pr.number)
   const action = pullRequestAction({ pr, state })
+  const word = pr.draft
+    ? "Draft"
+    : pr.merge === "conflicts"
+      ? "Conflicts"
+      : state === "running"
+        ? "Checks run"
+        : failed !== undefined
+          ? `${failed.name} failed`
+          : "Ready"
   // Auto-fix of this pull request (tools for threads issue 07). A source that
   // sends no `autoFix` has none, so the card shows no switch.
   const fix =
@@ -234,28 +291,32 @@ function OpenCard({
       data-slot="thread-panel-card"
       className="my-1 flex flex-col gap-2 rounded-lg border bg-card px-3.25 py-3"
     >
-      <div className="flex h-5 items-center gap-1.5 text-muted-foreground">
-        <PrIcon state={state} muted />
-        <b className="font-semibold text-foreground num">#{pr.number}</b>
-        <span
-          className={cn(
-            "ml-0.5 inline-flex items-center gap-1.5 text-xs font-medium",
-            state === "running"
-              ? "text-live"
-              : failed
-                ? "text-fail"
-                : "text-pass",
-          )}
-        >
-          {pr.draft
-            ? "Draft"
-            : pr.merge === "conflicts"
-              ? "Conflicts"
-              : state === "running"
-                ? "Checks run"
-                : failed !== undefined
-                  ? `${failed.name} failed`
-                  : "Ready"}
+      <div className="flex items-start gap-1.5 text-muted-foreground">
+        <span className="flex h-5 shrink-0 items-center">
+          <PrIcon state={state} muted />
+        </span>
+        {/* The state word is the key fact, so it never gives way to the
+            number. When the line has no room for it whole (a long check
+            name at a phone width), it wraps to its own line under the
+            number. Only a word wider than the card ends in an ellipsis,
+            and its title gives it whole. */}
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          <b className="flex h-5 shrink-0 items-center font-semibold text-foreground num">
+            #{pr.number}
+          </b>
+          <span
+            className={cn(
+              "min-w-0 truncate text-xs leading-5 font-medium",
+              state === "running"
+                ? "text-live"
+                : failed
+                  ? "text-fail"
+                  : "text-pass",
+            )}
+            title={word}
+          >
+            {word}
+          </span>
         </span>
         {url !== null && (
           <a
@@ -263,7 +324,7 @@ function OpenCard({
             target="_blank"
             rel="noreferrer"
             aria-label={`Open #${pr.number} on GitHub`}
-            className="ml-auto inline-flex rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="mt-px inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <ExternalLinkIcon className="size-3.5" />
           </a>
@@ -373,6 +434,11 @@ function OpenCard({
       {action && (
         <Button
           size="sm"
+          // A label longer than the card ("Merges when green on this Mac" at
+          // a phone width) wraps inside the button, never past the card. One
+          // line keeps the 28px of the sm size.
+          // oxlint-disable-next-line shadcn/no-restyle -- the sm size cannot wrap: a 20px line and 3px padding give its 28px at one line and grow with a second
+          className="h-auto min-h-7 py-0.75 text-center leading-5 whitespace-normal"
           variant={
             action.type === "pr.merge" && action.when === "off"
               ? "outline"
@@ -384,12 +450,14 @@ function OpenCard({
           {action.type === "pr.ready" ? (
             "Ready for review"
           ) : action.when === "off" ? (
-            <>
-              <CheckIcon />
+            // One inline run, so a wrapped label takes the whole width of
+            // the button and not the column beside the icon.
+            <span>
+              <CheckIcon className="mr-0.5 inline size-3.5 align-middle" />
               {pr.mergeWhenGreenBy === "runner"
                 ? "Merges when green on this Mac"
                 : "Merges when green"}
-            </>
+            </span>
           ) : action.when === "green" ? (
             "Merge when green"
           ) : (
@@ -505,13 +573,7 @@ function PullRequests({
     <section aria-label="Pull requests" className="flex flex-col gap-0.5">
       <SectionLabel
         count={panel.count}
-        end={
-          sum.length === 0 ? undefined : (
-            <span className="meta-size">
-              <Toned parts={sum} />
-            </span>
-          )
-        }
+        end={sum.length === 0 ? undefined : <WrappedSum parts={sum} />}
       >
         Pull requests
       </SectionLabel>
@@ -566,23 +628,153 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-/** A small mark after the name of a file: "new" or "deleted". */
+/**
+ * A small mark after the name of a file: "new" or "deleted". In a quoted
+ * name row it takes the room of that row: under it, the words become a
+ * 24px icon pill with the same words as its name and title, as the
+ * "quoted name" mark does.
+ */
 function FileMark({
   tone,
-  children,
+  word,
+  room,
 }: {
   tone: "pass" | "fail"
-  children: string
+  word: "new" | "deleted"
+  room?: { text: string; icon: string }
 }) {
+  const color =
+    tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail"
+  const Icon = word === "new" ? PlusIcon : MinusIcon
   return (
-    <span
-      className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
-        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+    <>
+      <span
+        className={cn(
+          "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+          color,
+          room?.text,
+        )}
+      >
+        {word}
+      </span>
+      {room && (
+        <span
+          role="img"
+          aria-label={word}
+          title={word}
+          className={cn(
+            "hidden h-4 w-6 shrink-0 items-center justify-center rounded",
+            color,
+            room.icon,
+          )}
+        >
+          <Icon aria-hidden className="size-3" />
+        </span>
       )}
-    >
-      {children}
-    </span>
+    </>
+  )
+}
+
+/**
+ * The room that a quoted name row needs for its marks in words: the 40px
+ * floor of the name, the 74px "quoted name" mark, and the dot and the
+ * "new" or "deleted" mark of the row, with their gaps, plus 2px. Each sum
+ * is rounded up to the 0.25rem grid, so the slack is 2px to 4px: do not
+ * take it off. Under it, every mark of the row is a 24px icon pill. The
+ * name is the only part of the box that shrinks, so it gets the rest of
+ * the box: 40px or more while the box holds the floor and the pills, less
+ * when wide counts or "folder not readable" take the room. The marks do
+ * not paint over the next part while the box holds them: 30px plain, 42px
+ * with the dot, 60px with a "new" or "deleted" pill, 72px with both. Every
+ * row that the runner makes has that room in a 195px sheet. The class
+ * names are whole, so Tailwind finds them.
+ */
+const QUOTED_ROOM = {
+  plain: {
+    text: "@max-[7.75rem]/marks:hidden",
+    icon: "@max-[7.75rem]/marks:flex",
+  },
+  dot: {
+    text: "@max-[8.5rem]/marks:hidden",
+    icon: "@max-[8.5rem]/marks:flex",
+  },
+  new: {
+    text: "@max-[10rem]/marks:hidden",
+    icon: "@max-[10rem]/marks:flex",
+  },
+  dotNew: {
+    text: "@max-[10.75rem]/marks:hidden",
+    icon: "@max-[10.75rem]/marks:flex",
+  },
+  deleted: {
+    text: "@max-[11rem]/marks:hidden",
+    icon: "@max-[11rem]/marks:flex",
+  },
+  dotDeleted: {
+    text: "@max-[11.75rem]/marks:hidden",
+    icon: "@max-[11.75rem]/marks:flex",
+  },
+} as const
+
+function quotedRoom(dot: boolean, file: ChangedFile) {
+  if (file.isDeleted) return QUOTED_ROOM[dot ? "dotDeleted" : "deleted"]
+  if (file.isNew) return QUOTED_ROOM[dot ? "dotNew" : "new"]
+  return QUOTED_ROOM[dot ? "dot" : "plain"]
+}
+
+/**
+ * The "quoted name" mark: the words, or a 24px quote pill when the name
+ * box of the row has no room for them (a container query, so the mark is
+ * never cut). The mark is a 24px high button: a tap, a hover, or Enter on
+ * focus opens its meaning.
+ */
+function QuotedMark({ room }: { room: { text: string; icon: string } }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={300}
+        render={
+          // The empty title hides the title of the row (the path), so a
+          // hover shows one tooltip: the popover.
+          <button
+            type="button"
+            aria-label="quoted name"
+            title=""
+            className="group/mark flex h-6 min-w-6 shrink-0 cursor-default items-center justify-center outline-none"
+          />
+        }
+      >
+        <span
+          className={cn(
+            "h-4 rounded bg-fail/12 px-1 meta-size leading-4 whitespace-nowrap text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.text,
+          )}
+        >
+          quoted name
+        </span>
+        <span
+          aria-hidden
+          className={cn(
+            "hidden h-4 w-6 items-center justify-center rounded bg-fail/12 text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.icon,
+          )}
+        >
+          <QuoteIcon className="size-3" />
+        </span>
+      </PopoverTrigger>
+      <PopoverContent
+        fit
+        side="top"
+        aria-label="Quoted name"
+        className="max-w-[min(18rem,calc(100vw-2rem))]"
+      >
+        <p className="meta-size">
+          The name as git quotes it: it is not valid UTF-8, starts with a quote
+          or holds a control character.
+        </p>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -591,46 +783,95 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = file.unreadable
     ? { name: file.path, folder: "" }
     : splitPath(file.path)
+  // The runner leaves the mark off a row of a closed folder whose file the
+  // index holds as in HEAD. A staged removal or edit there keeps it.
   const open = view === "branch" && file.uncommitted
+  // The editor cannot open a file that is gone, a quoted name, or a file
+  // in a folder that the runner cannot search.
+  const shut = file.isDeleted || file.unreadable || file.unsearchable
   // "Open in" (desktop shell issue 17): in the shell, for a thread of this
   // Mac. The path is relative to the top of the repository. A click on the
   // row stays free for the full-screen review.
   const openPath = React.useContext(OpenPathContext)
+  const dot = open && (
+    <span
+      role="img"
+      aria-label="not committed"
+      data-slot="thread-panel-uncommitted"
+      className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+    />
+  )
+  // A quoted name row swaps all its marks to pills at one width.
+  const room = file.unreadable ? quotedRoom(open, file) : undefined
+  const marks = (
+    <>
+      {file.isNew && <FileMark tone="pass" word="new" room={room} />}
+      {file.isDeleted && <FileMark tone="fail" word="deleted" room={room} />}
+    </>
+  )
   return (
     <li
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
-        {name}
-      </span>
-      {open && (
-        <span
-          role="img"
-          aria-label="not committed"
-          data-slot="thread-panel-uncommitted"
-          className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
-        />
-      )}
-      {file.unreadable && (
-        <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail">name not readable</FileMark>
-        </span>
-      )}
-      {file.isNew && <FileMark tone="pass">new</FileMark>}
-      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
-      <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
-        {folder}
-      </span>
-      {file.binary || file.uncounted ? (
-        <span className="shrink-0 meta-size text-muted-foreground">
-          {file.binary ? "binary" : "not counted"}
+      {file.unreadable ? (
+        /* A quoted name has no folder. Its name box is a container, so the
+           marks show whole or as pills (QUOTED_ROOM). The name is the only
+           part that shrinks, so it gets what the marks leave. No clip: it
+           would cut the pills. */
+        <span className="@container/marks flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate font-mono text-xs">{name}</span>
+          {dot}
+          <span data-slot="thread-panel-unreadable" className="contents">
+            {room && <QuotedMark room={room} />}
+          </span>
+          {marks}
         </span>
       ) : (
-        <Counts added={file.added} removed={file.removed} className={COUNTS} />
+        <>
+          {/* A name with its marks can be wider than a phone row. The name
+              gives way, never the counts. It takes at most 62%. */}
+          <span className="max-w-[62%] min-w-0 truncate font-mono text-xs">
+            {name}
+          </span>
+          {dot}
+          {marks}
+        </>
+      )}
+      {/* No empty folder, so its gap goes to the name and the marks. The
+          folder shows a stub of at least 28px with an ellipsis, or none:
+          under 28px it wraps to a second line that the box clips, so a
+          screen reader still reads it. The empty first item, one line
+          high, lets it wrap, and the negative margin gives its gap back to
+          the name. */}
+      {folder !== "" && (
+        <span className="-ml-1.5 flex h-lh min-w-0 flex-1 flex-wrap content-start overflow-hidden meta-size text-muted-foreground">
+          <span aria-hidden className="h-lh" />
+          <span className="ml-1.5 grow basis-7 truncate">{folder}</span>
+        </span>
+      )}
+      {file.binary || file.uncounted ? (
+        <span
+          data-slot={
+            file.unsearchable ? "thread-panel-unsearchable" : undefined
+          }
+          className="ml-auto shrink-0 meta-size text-muted-foreground"
+        >
+          {file.binary
+            ? "binary"
+            : file.unsearchable
+              ? "folder not readable"
+              : "not counted"}
+        </span>
+      ) : (
+        <Counts
+          added={file.added}
+          removed={file.removed}
+          className={cn(COUNTS, "ml-auto")}
+        />
       )}
       {openPath !== null &&
-        (file.isDeleted || file.unreadable ? (
+        (shut ? (
           <span aria-hidden className="size-6 shrink-0" />
         ) : (
           <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
@@ -659,8 +900,11 @@ function ViewSwitch({
   base: string
   onPick: (view: ChangesView) => void
 }) {
+  // Under 12rem (a 195px phone sheet) the switch is wider than the panel,
+  // and a tap scrolled the sheet sideways to show the item. There the items
+  // take the desktop text size and a narrower pad.
   return (
-    <div className="mb-1.5">
+    <div className="@container mb-1.5 [&_[data-choice]]:@max-[12rem]:px-1 [&_[data-choice]]:@max-[12rem]:text-sm">
       <ChoiceControl
         label="Changes to show"
         value={view}
@@ -721,27 +965,61 @@ function PendingChanges({ reading }: { reading: boolean }) {
 function Changes({
   changes,
   reviewUrl,
+  step,
+  stepPending,
+  onStep,
 }: {
   changes: PlaceChanges | "reading" | undefined | null
   reviewUrl: string | null
+  /** The owner's next git step (owner git spec 5.1). */
+  step: GitStep
+  /** A step command is on its way. */
+  stepPending: boolean
+  onStep: (id: GitStepId) => void
 }) {
   const [picked, setPicked] = React.useState<ChangesView | null>(null)
   const panel = changesPanel(changes === null ? "reading" : changes, picked)
   const list = panel.reading ? null : panel.list
   const sum = list === null ? null : changesSum(list)
   const hasFiles = list !== null && list.files.length > 0
+  const shown = step.kind === "step" ? step : null
+  const line = step.kind === "filtered" ? step.line : (shown?.waits ?? null)
   return (
-    <section aria-label="Changes" className="flex flex-col">
+    <section aria-label="Changes" className="@container/changes flex flex-col">
       <SectionLabel
         end={
-          !hasFiles && reviewUrl === null ? undefined : (
+          !hasFiles && reviewUrl === null && shown === null ? undefined : (
             <>
+              {/* Under 15rem (a 195px phone sheet) the sum and "Open PR"
+                  do not fit on the one line: the sum gives way, as each
+                  row has its counts. */}
               {hasFiles && sum !== null && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
-                  className={COUNTS}
+                  className={cn(
+                    COUNTS,
+                    reviewUrl !== null && "@max-[15rem]/changes:hidden",
+                  )}
                 />
+              )}
+              {shown !== null && (
+                <button
+                  type="button"
+                  data-slot="thread-panel-git-step"
+                  data-step={shown.id}
+                  aria-disabled={shown.waits !== null || stepPending}
+                  onClick={() => {
+                    if (shown.waits === null && !stepPending) onStep(shown.id)
+                  }}
+                  className={cn(
+                    "-mr-1.5 inline-flex h-5 items-center rounded px-1.5 font-medium text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                    (shown.waits !== null || stepPending) &&
+                      "cursor-default opacity-50 hover:bg-transparent",
+                  )}
+                >
+                  {shown.label}
+                </button>
               )}
               {reviewUrl !== null && (
                 <a
@@ -749,7 +1027,7 @@ function Changes({
                   target="_blank"
                   rel="noreferrer"
                   data-slot="thread-panel-review"
-                  className="-mr-1.5 inline-flex h-5 items-center gap-1 rounded px-1.5 font-medium text-foreground hover:bg-muted"
+                  className="-mr-1.5 inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-foreground hover:bg-muted"
                 >
                   Open PR
                   <ExternalLinkIcon className="size-3" />
@@ -761,6 +1039,14 @@ function Changes({
       >
         Changes
       </SectionLabel>
+      {line !== null && (
+        <p
+          data-slot="thread-panel-git-line"
+          className="mb-1 text-xs text-muted-foreground"
+        >
+          {line}
+        </p>
+      )}
       {panel.reading ? (
         <PendingChanges
           key={changes === null ? "waiting" : "reading"}
@@ -798,6 +1084,190 @@ function Changes({
         </>
       )}
     </section>
+  )
+}
+
+/**
+ * The Changes section with the owner's git step and its dialogs (owner git
+ * spec 5.1 to 5.5). "Push" sends its command at once. "Commit" and "Create
+ * PR" open a dialog. The result shows as the next step and the emptied
+ * list: no toast, because the receipt holds no commit id and no number.
+ */
+function GitChanges({
+  client,
+  threadId,
+  session,
+  openPullRequest,
+  mergedHeads,
+  branch,
+  reviewUrl,
+}: {
+  client: ProtocolClient
+  threadId: string
+  session: ThreadLog["state"]
+  openPullRequest: boolean
+  mergedHeads: readonly string[]
+  branch: string | null
+  reviewUrl: string | null
+}) {
+  // null until the first session frame, undefined for a non-git folder.
+  const changes = session === null ? null : session.changes
+  const busy = session?.state === "running" || session?.state === "waiting"
+  const found = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const foundAt = found.kind === "step" ? `${found.id} ${found.head}` : null
+  // The step that went: it stays off until the next changes frame moves the
+  // step or the head, so a second press sends nothing stale.
+  const [sent, setSent] = React.useState<{
+    at: string
+    command: string
+    waiting: boolean
+  } | null>(null)
+  // The mailbox of the hub holds a command while the Mac sleeps. It is in
+  // the session state, so the hold shows on each device and after a reload.
+  const mailbox = React.useMemo(() => gitMailbox(session), [session])
+  const sentRefused = sent !== null && mailbox.refused?.command === sent.command
+  const holding =
+    mailbox.held !== null ||
+    (sent !== null && sent.at === foundAt && !sentRefused)
+  // Until the first frame lists it, a command that waits holds by its answer.
+  const heldId =
+    mailbox.held ??
+    (holding && sent?.waiting === true && found.kind === "step"
+      ? found.id
+      : null)
+  const step: GitStep =
+    heldId !== null && found.kind === "step"
+      ? { ...found, waits: STEP_HELD[heldId] }
+      : found
+  const [dialog, setDialog] = React.useState<"commit" | "pr" | null>(null)
+  const [pushing, setPushing] = React.useState(false)
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const send = React.useCallback(
+    (command: Command) => client.command(command),
+    [client],
+  )
+  const head = step.kind === "step" ? step.head : null
+  const at = foundAt
+  const went = (state: SentState, command: string) => {
+    if (at !== null) setSent({ at, command, waiting: state === "waiting" })
+  }
+  // A failure line belongs to one step at one head.
+  const [failedAt, setFailedAt] = React.useState<string | null>(null)
+  if (failure !== null && failedAt !== at) {
+    setFailure(null)
+    setFailedAt(null)
+  }
+  const fail = (text: string) => {
+    setFailure(text)
+    setFailedAt(at)
+  }
+  const onStep = (id: GitStepId) => {
+    setFailure(null)
+    if (id === "git-commit") setDialog("commit")
+    else if (id === "pr-create") setDialog("pr")
+    else if (head !== null) {
+      setPushing(true)
+      const command = crypto.randomUUID()
+      send({ id: command, thread: threadId, type: "git.push", head })
+        .then(
+          (answer) => {
+            if (answer.state === "refused") fail(answer.reason.message)
+            else went(answer.state, command)
+          },
+          (error: unknown) =>
+            fail(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setPushing(false))
+    }
+  }
+  const place = typeof changes === "object" && changes !== null ? changes : null
+  const view = place === null ? null : changesPanel(place, "uncommitted")
+  const uncommitted = view === null || view.reading ? [] : view.list.files
+  // A turn that starts while a dialog is open turns its button off.
+  const waits = busy
+    ? found.kind === "step" && found.waits !== null
+      ? found.waits
+      : "The agent is working. Wait for the turn to end."
+    : null
+  const [removing, setRemoving] = React.useState(false)
+  const refused = mailbox.refused
+  const remove = () => {
+    if (refused === null) return
+    setRemoving(true)
+    client
+      .takeBack(threadId, refused.command)
+      .catch((error: unknown) =>
+        fail(error instanceof Error ? error.message : String(error)),
+      )
+      .finally(() => setRemoving(false))
+  }
+  const takeBack = React.useCallback(
+    (command: string) => client.takeBack(threadId, command),
+    [client, threadId],
+  )
+  return (
+    <>
+      <Changes
+        changes={changes}
+        reviewUrl={reviewUrl}
+        step={step}
+        stepPending={pushing || holding}
+        onStep={onStep}
+      />
+      {failure !== null && (
+        <p role="alert" className="-mt-3 text-xs text-fail">
+          {failure}
+        </p>
+      )}
+      {refused !== null && (
+        <div
+          data-slot="thread-panel-git-refused"
+          className="-mt-3 flex items-center gap-2 text-xs"
+        >
+          <p role="alert" className="min-w-0 flex-1 text-fail">
+            {refused.line}
+          </p>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={remove}
+            disabled={removing}
+          >
+            Dismiss
+          </Button>
+        </div>
+      )}
+      {place !== null && place.head !== undefined && (
+        <>
+          <CommitDialog
+            open={dialog === "commit"}
+            onOpenChange={(open) => setDialog(open ? "commit" : null)}
+            thread={threadId}
+            files={uncommitted}
+            more={place.uncommitted.more}
+            head={place.head}
+            draft={session?.gitDraft}
+            waits={waits}
+            send={send}
+            takeBack={takeBack}
+            onSent={went}
+          />
+          <PullRequestDialog
+            open={dialog === "pr"}
+            onOpenChange={(open) => setDialog(open ? "pr" : null)}
+            thread={threadId}
+            head={place.head}
+            base={place.branch?.base ?? null}
+            branch={place.current ?? branch}
+            draft={session?.gitDraft}
+            waits={waits}
+            send={send}
+            takeBack={takeBack}
+            onSent={went}
+          />
+        </>
+      )}
+    </>
   )
 }
 
@@ -877,6 +1347,205 @@ function ChildThreads({
                 Stop
               </Button>
             )}
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+// --- Background tasks ---------------------------------------------------------
+
+const TASK_ICONS = {
+  shell: TerminalIcon,
+  agent: BotIcon,
+} as const
+
+const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
+
+/** A stop that did not take in its wait: the words, and the lines then. */
+type LateStop = { text: string; lines: number }
+
+/** What the stop lines need of a log entry. */
+type LogLine = { event: { type: string } }
+
+/**
+ * The stop lines of a log. The type comes first, so a long log costs one
+ * compare for each other entry.
+ */
+function stopLinesIn(entries: readonly LogLine[]): TaskStoppedEvent[] {
+  return entries.flatMap((entry) => {
+    if (entry.event.type !== "task.stopped") return []
+    const parsed = taskStoppedEventSchema.safeParse(entry.event)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+function stopLinesOf(entries: readonly LogLine[], task: string): number {
+  return stopLinesIn(entries).filter((line) => line.task === task).length
+}
+
+/**
+ * The waits that still hold: the task is listed and got no stop line
+ * since. The same map when none went, so a render sets no state.
+ */
+function keptLate(
+  late: ReadonlyMap<string, LateStop>,
+  tasks: readonly { id: string }[] | undefined,
+  lines: readonly TaskStoppedEvent[],
+): ReadonlyMap<string, LateStop> {
+  if (late.size === 0) return late
+  const kept = new Map(
+    [...late].filter(
+      ([task, wait]) =>
+        tasks?.some((one) => one.id === task) === true &&
+        lines.filter((line) => line.task === task).length === wait.lines,
+    ),
+  )
+  return kept.size === late.size ? late : kept
+}
+
+function withoutLate(
+  late: ReadonlyMap<string, LateStop>,
+  task: string,
+): ReadonlyMap<string, LateStop> {
+  if (!late.has(task)) return late
+  const kept = new Map(late)
+  kept.delete(task)
+  return kept
+}
+
+/**
+ * The live tasks of the agent in the background (thread screens issue 13),
+ * from `tasks` of the summary: the kind, the description and the age. Stop
+ * sends `task.stop`, and the row stays pending until the summary drops the
+ * task. With no live task, the section does not show.
+ *
+ * The button keeps one width for "Stop" and "Stopping", so a click moves
+ * nothing in the row. It stays focusable while it waits (`focusableWhenDisabled`),
+ * so focus does not fall to the page; the panel moves it on when the row
+ * leaves.
+ */
+function BackgroundTasks({
+  rows,
+  waiting,
+  onStop,
+  buttons,
+  onFocusStop,
+}: {
+  rows: readonly TaskRow[]
+  /** The tasks whose stop did not take in its wait. */
+  waiting: ReadonlyMap<string, LateStop>
+  onStop: (row: TaskRow) => void
+  /** The Stop button of each row, by task id, for the focus move. */
+  buttons: React.RefObject<Map<string, HTMLButtonElement>>
+  /** The task whose Stop button has focus, or null. */
+  onFocusStop: (task: string | null) => void
+}) {
+  if (rows.length === 0) return null
+  return (
+    <section
+      aria-label="Background tasks"
+      data-panel="background-tasks"
+      className="flex flex-col"
+    >
+      <SectionLabel count={rows.length}>Background tasks</SectionLabel>
+      {rows.map((row) => {
+        const Icon = row.kind === null ? CircleDashedIcon : TASK_ICONS[row.kind]
+        return (
+          <div
+            key={row.id}
+            data-slot="task-row"
+            data-kind={row.kind ?? undefined}
+            data-stopping={row.stopping || undefined}
+            aria-busy={row.stopping || undefined}
+            className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5"
+          >
+            <Icon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span
+              title={row.description}
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                row.kind === "shell" && "font-mono meta-size",
+                row.stopping && "text-muted-foreground",
+              )}
+            >
+              {row.kind !== null && (
+                <span className="sr-only">{TASK_KIND_WORDS[row.kind]}: </span>
+              )}
+              {row.description}
+            </span>
+            {/* The stop may still take: the row says the task runs, not
+                that the stop failed. Both words take the same cell, so its
+                width fits "Running" and the description never moves. */}
+            <span
+              data-slot="task-age"
+              className="grid shrink-0 justify-items-end meta-size text-muted-foreground num"
+            >
+              <span
+                className={cn(
+                  "col-start-1 row-start-1",
+                  waiting.has(row.id) && "invisible",
+                )}
+              >
+                {row.age}
+              </span>
+              <span
+                aria-hidden
+                className={cn(
+                  "col-start-1 row-start-1",
+                  !waiting.has(row.id) && "invisible",
+                )}
+              >
+                Running
+              </span>
+            </span>
+            <Button
+              ref={(button) => {
+                if (button === null) buttons.current.delete(row.id)
+                else buttons.current.set(row.id, button)
+              }}
+              variant="outline"
+              size="xs"
+              data-command="stop-task"
+              aria-label={`${row.stopping ? "Stopping" : "Stop"} ${row.description}`}
+              // Base UI keeps a disabled button in the tab order, and the
+              // pointer reaches it no more while it waits.
+              disabled={row.stopping}
+              focusableWhenDisabled
+              className="shrink-0 data-disabled:pointer-events-none"
+              onFocus={() => onFocusStop(row.id)}
+              onBlur={(event) => {
+                // A blur of a button that leaves the page keeps the mark,
+                // so the panel can move the focus on.
+                if (event.currentTarget.isConnected) onFocusStop(null)
+              }}
+              onClick={() => onStop(row)}
+            >
+              {/* Both words take the same cell, so the width fits "Stopping". */}
+              <span className="grid">
+                <span
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    row.stopping && "invisible",
+                  )}
+                >
+                  Stop
+                </span>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    !row.stopping && "invisible",
+                  )}
+                >
+                  Stopping
+                </span>
+              </span>
+            </Button>
           </div>
         )
       })}
@@ -999,6 +1668,7 @@ function noPullRequestWhy(
   log: ThreadLog,
   turns: readonly ThreadTurn[],
   info: SourceInfo | null,
+  hasGitStep: boolean,
 ) {
   const github = info === null ? "unknown" : githubSignInOf(info)
   if (github === "signed_out")
@@ -1012,7 +1682,10 @@ function noPullRequestWhy(
     case "working":
       return "It opens one when the work is done."
     default:
-      return "Nothing to ship."
+      // The owner's git step of the Changes head leads to one.
+      return hasGitStep
+        ? "Commit, push and open one under Changes."
+        : "Nothing to ship."
   }
 }
 
@@ -1054,6 +1727,35 @@ export function ThreadPanel({
   const [failure, setFailure] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [stopping, setStopping] = React.useState<string | null>(null)
+  // The tasks whose `task.stop` went. A row stays pending until the
+  // summary drops its task, so a second click sends nothing.
+  const [taskStops, setTaskStops] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  // The tasks that this panel stopped, for the live region.
+  const [asked, setAsked] = React.useState<ReadonlySet<string>>(() => new Set())
+  // The stops that the summary did not take in their wait, by task id: the
+  // words, and the count of stop lines of the task then. The runner may
+  // still take a stop, so the words say a wait, and they go when the line
+  // of the task comes or its row leaves. Each task keeps its own, so a stop
+  // of one task leaves the wait of another.
+  const [late, setLate] = React.useState<ReadonlyMap<string, LateStop>>(
+    () => new Map(),
+  )
+  // The deadline of each stop that is out, by task id.
+  const stopTimers = React.useRef(
+    new Map<string, ReturnType<typeof setTimeout>>(),
+  )
+  React.useEffect(() => {
+    const timers = stopTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  const stopButtons = React.useRef(new Map<string, HTMLButtonElement>())
+  const focusedStop = React.useRef<string | null>(null)
+  const asideRef = React.useRef<HTMLElement>(null)
   // The state turns the buttons off on the next render. The ref stops a
   // second click that comes before it, so a double click sends one command.
   const inFlight = React.useRef(false)
@@ -1069,9 +1771,68 @@ export function ThreadPanel({
   const turn = running?.id ?? null
   const toEnd = view?.toEnd
   const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
+  const tasks = summaries.find((summary) => summary.id === threadId)?.tasks
+  // A stop whose task left the summary is done: it leaves the set.
+  const liveStops = keptStops(taskStops, tasks)
+  if (liveStops !== taskStops) setTaskStops(liveStops)
+  // The stop lines of the log, once this panel stopped a task. The type
+  // comes first, so a long log costs one compare for each other entry.
+  const stopLines = React.useMemo(
+    () =>
+      asked.size === 0 || entries === undefined ? [] : stopLinesIn(entries),
+    [asked, entries],
+  )
+  const lateShown = keptLate(late, tasks, stopLines)
+  if (lateShown !== late) setLate(lateShown)
+  // What the stop deadline reads, as of the last render.
+  const latest = React.useRef({ tasks, stops: liveStops, lines: stopLines })
+  React.useLayoutEffect(() => {
+    latest.current = { tasks, stops: liveStops, lines: stopLines }
+  })
+  // The rows of the render before, for the focus of a row that leaves.
+  const shown = React.useRef<readonly { id: string }[]>([])
+  // The live region says a stop only at its stop line: the runner writes
+  // one only for a stop that took effect, so a task that ended by itself
+  // at the same time is not said to be stopped. The count of lines makes
+  // each one new, so a screen reader also says a second equal line.
+  const taskNews = React.useMemo(() => {
+    const said = stopLines.filter((line) => asked.has(line.task))
+    const last = said.at(-1)
+    if (last === undefined) return null
+    return { text: `Stopped ${last.description}.`, odd: said.length % 2 === 1 }
+  }, [asked, stopLines])
+  React.useLayoutEffect(() => {
+    const before = shown.current
+    const now = tasks ?? []
+    shown.current = now
+    const ids = new Set(now.map((task) => task.id))
+    // The focused Stop button left with its row: the focus goes to the
+    // next row, or the row before, or the panel.
+    const focused = focusedStop.current
+    if (focused === null || ids.has(focused)) return
+    focusedStop.current = null
+    const active = document.activeElement
+    if (active !== null && active !== document.body && active.isConnected) {
+      return
+    }
+    const at = before.findIndex((task) => task.id === focused)
+    const next =
+      before.slice(at + 1).find((task) => ids.has(task.id)) ??
+      before.slice(0, Math.max(at, 0)).findLast((task) => ids.has(task.id))
+    const target =
+      next === undefined ? asideRef.current : stopButtons.current.get(next.id)
+    target?.focus()
+  }, [tasks])
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
+  )
+  const mergedHeads = React.useMemo(
+    () =>
+      (prs ?? []).flatMap((pr) =>
+        pr.state === "merged" && pr.head !== undefined ? [pr.head] : [],
+      ),
+    [prs],
   )
   const children = React.useMemo(
     () => childThreadsOf(summaries, threadId),
@@ -1109,8 +1870,10 @@ export function ThreadPanel({
       setFailure(null)
       setPending(true)
       // "Ask to fix" is a send, so it shows at the end, as one from the
-      // composer does (spec 5.3).
-      if (command.type === "message.send") toEnd?.()
+      // composer does (spec 5.3). A refused or failed send gets no message
+      // there, so the place the owner read comes back (thread-screens 31).
+      // A send that waits at the hub keeps the end: the composer shows it.
+      const back = command.type === "message.send" ? toEnd?.() : undefined
       ;(fixOff === null ? Promise.resolve(null) : client.command(fixOff))
         // A refused turn-off shows as the refusal, and the fix turn runs
         // on: a cancel would only let the next fix turn start.
@@ -1119,7 +1882,10 @@ export function ThreadPanel({
         )
         .then(
           (answer) => {
-            if (answer.state === "refused") setFailure(answer.reason.message)
+            if (answer.state === "refused") {
+              setFailure(answer.reason.message)
+              back?.()
+            }
             // The hub holds the message for a Mac that sleeps. Keep its id,
             // so the composer shows it with its delivery line (spec 5.10).
             // Stop gets no line (spec 5.14).
@@ -1130,8 +1896,10 @@ export function ThreadPanel({
                 listed: false,
               })
           },
-          (error: unknown) =>
-            setFailure(error instanceof Error ? error.message : String(error)),
+          (error: unknown) => {
+            setFailure(error instanceof Error ? error.message : String(error))
+            back?.()
+          },
         )
         .finally(() => {
           inFlight.current = false
@@ -1162,6 +1930,67 @@ export function ThreadPanel({
     },
     [client],
   )
+  const stopTask = (row: TaskRow) => {
+    const task = row.id
+    if (liveStops.has(task)) return
+    setFailure(null)
+    setLate((waits) => withoutLate(waits, task))
+    // From the log itself: the memo of stop lines is empty until this
+    // panel stopped a task, and the log may hold a line of this task.
+    const linesBefore = entries === undefined ? 0 : stopLinesOf(entries, task)
+    setTaskStops((stops) => new Set([...stops, task]))
+    setAsked((tasks) => new Set([...tasks, task]))
+    const timers = stopTimers.current
+    clearTimeout(timers.get(task))
+    // Each stop has its own deadline, so the deadline of a stop before
+    // cannot end this one. At the deadline the owner can stop the task
+    // again, and the runner sends that stop on.
+    const timer = setTimeout(() => {
+      if (timers.get(task) !== timer) return
+      const { tasks: listed, stops, lines } = latest.current
+      const out = stops.has(task)
+      const linesNow = lines.filter((line) => line.task === task).length
+      forget()
+      if (
+        out &&
+        linesNow === linesBefore &&
+        listed?.some((one) => one.id === task) === true
+      ) {
+        setLate((waits) =>
+          new Map(waits).set(task, {
+            text: `${row.description} has not stopped yet.`,
+            lines: linesNow,
+          }),
+        )
+      }
+    }, TASK_STOP_WAIT_MS)
+    timers.set(task, timer)
+    // An answer to a stop before this one leaves this one alone.
+    function forget() {
+      if (timers.get(task) !== timer) return
+      clearTimeout(timer)
+      timers.delete(task)
+      setTaskStops((stops) => new Set([...stops].filter((id) => id !== task)))
+    }
+    client
+      .command({
+        id: crypto.randomUUID(),
+        thread: threadId,
+        type: "task.stop",
+        task,
+      })
+      .then(
+        (answer) => {
+          if (answer.state !== "refused") return
+          setFailure(answer.reason.message)
+          forget()
+        },
+        (error: unknown) => {
+          setFailure(error instanceof Error ? error.message : String(error))
+          forget()
+        },
+      )
+  }
   if (view === null) return null
   const { log, info, now, turns } = view
   // A tail (thread protocol 5.13) holds no `thread.start` until its first
@@ -1174,10 +2003,11 @@ export function ThreadPanel({
       ? optionModel.value
       : (start?.model ?? summary?.model ?? null)
   const runner = start?.runner ?? summary?.runner
+  // A copy of the hub names its Mac, as the place pill does.
   const place =
     runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
-      : "Mac"
+      : (summary?.owner?.name ?? ownerOfState(log.state)?.name ?? "Mac")
   // "Open PR" names the pull request of the open card, the one in view.
   const reviewPr = panel.open ?? panel.items[0] ?? panel.merged.at(-1) ?? null
   const reviewUrl =
@@ -1187,10 +2017,14 @@ export function ThreadPanel({
 
   return (
     <aside
+      ref={asideRef}
       data-slot="thread-side-panel"
       aria-label="Thread panel"
+      // The focus lands here when the last Stop button leaves.
+      tabIndex={-1}
       className={cn(
         PANEL_FRAME,
+        "outline-none",
         // The more sheet of the phone: the sheet scrolls, at its width.
         inSheet &&
           "-mx-4 -mt-1 w-auto overflow-visible border-l-0 bg-transparent pb-0 text-sm",
@@ -1204,17 +2038,30 @@ export function ThreadPanel({
         onCommand={send}
         canStop={turn !== null && log.state?.can.cancel === true}
         pending={pending}
-        why={noPullRequestWhy(log, turns, info)}
+        why={noPullRequestWhy(
+          log,
+          turns,
+          info,
+          gitStep(log.state?.changes, {
+            busy: false,
+            openPullRequest: panel.items.length > 0,
+            mergedHeads,
+          }).kind === "step",
+        )}
       />
       {failure !== null && (
         <p role="alert" className="-mt-3 text-xs text-fail">
           {failure}
         </p>
       )}
-      <Changes
+      <GitChanges
         key={threadId}
-        // null until the first session frame, undefined for a non-git folder.
-        changes={log.state === null ? null : log.state.changes}
+        client={client}
+        threadId={threadId}
+        session={log.state}
+        openPullRequest={panel.items.length > 0}
+        mergedHeads={mergedHeads}
+        branch={start?.place.branch ?? summary?.place.branch ?? null}
         reviewUrl={reviewUrl}
       />
       <ChildThreads
@@ -1224,6 +2071,29 @@ export function ThreadPanel({
         onStop={stopChild}
         stopping={stopping}
       />
+      <BackgroundTasks
+        rows={taskRows(tasks, liveStops, now)}
+        waiting={lateShown}
+        onStop={stopTask}
+        buttons={stopButtons}
+        onFocusStop={(task) => {
+          focusedStop.current = task
+        }}
+      />
+      <p
+        role="status"
+        aria-live="polite"
+        data-slot="task-news"
+        className="sr-only"
+      >
+        {taskNews?.text}
+        {/* A new line with the same words still changes the region. */}
+        {taskNews?.odd === true && "\u00a0"}
+      </p>
+      {/* The row shows the wait in its age cell, so nothing moves. */}
+      <p role="status" data-slot="task-wait" className="sr-only">
+        {[...lateShown.values()].map((wait) => wait.text).join(" ")}
+      </p>
       <Details
         log={log}
         turns={turns}
