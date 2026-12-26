@@ -373,6 +373,17 @@ export const limitStopSchema = z.looseObject({
 })
 export type LimitStop = z.infer<typeof limitStopSchema>
 
+/**
+ * What the whole thread spent (spec 5.17): the sum of `queryCostUsd` of
+ * each `cost`, and the count of steps that the folds of the turns show.
+ * `usd` is null when the log holds no `cost`.
+ */
+export const threadSpentSchema = z.looseObject({
+  usd: z.number().nullable(),
+  steps: z.number().int().nonnegative(),
+})
+export type ThreadSpent = z.infer<typeof threadSpentSchema>
+
 // --- The summary of a thread (spec 5.8) -------------------------------------
 
 /**
@@ -492,6 +503,12 @@ export const threadSummarySchema = z.looseObject({
   lastCardAnswer: cardAnswerSchema.nullable().optional(),
   /** The limit that stopped the turn of the last result, or null. */
   limit: limitStopSchema.nullable().optional(),
+  /**
+   * What the whole thread spent (spec 5.17), so a view that holds only a
+   * tail of the log shows the spend of each turn. A source that does not
+   * say leaves it out.
+   */
+  spent: threadSpentSchema.optional(),
   /** Hub only: the runner of the thread and whether its line is open now. */
   owner: threadOwnerSchema.optional(),
   /** Hub only: how many commands of the thread wait in the mailbox. */

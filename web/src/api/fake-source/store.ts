@@ -11,6 +11,7 @@ import {
   effortOption,
   firstLine,
   movesThread,
+  needsYouOf,
   summaryFactsOf,
   threadStateSchema,
   threadSummarySchema,
@@ -229,7 +230,7 @@ export function makeFakeStore(options: { runner: string }) {
     const waiting = (thread.state.mailbox ?? []).filter(
       (held) => held.state === "waiting",
     ).length
-    return threadSummarySchema.parse({
+    const summary = threadSummarySchema.parse({
       ...thread.gaps,
       ...(waiting === 0 ? {} : { mailboxWaiting: waiting }),
       ...logFacts,
@@ -237,7 +238,7 @@ export function makeFakeStore(options: { runner: string }) {
       runner: options.runner,
       ...titleOf(facts),
       state,
-      needsYou: state === "waiting" || state === "failed",
+      needsYou: false,
       place: facts.place,
       provider: facts.provider,
       model: facts.model,
@@ -250,6 +251,10 @@ export function makeFakeStore(options: { runner: string }) {
       seq: thread.entries.length,
       archived: facts.archived,
     })
+    // The mark of the runner (protocol 5.18), with the seen mark of the
+    // summary.
+    const seen = { seenSeq: summary.seenSeq ?? 0, now: Date.now() }
+    return { ...summary, needsYou: needsYouOf(summary, seen) }
   }
 
   /** Writes the summary of a thread on the list path when it changed. */

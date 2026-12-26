@@ -145,8 +145,9 @@ The `session` frame of a thread whose place has a folder has an optional `change
 | Left out | No list: the place has no folder or no git, or the source does not read changes | "No changes yet." |
 | `"reading"` | No read has succeeded since the first reader opened the stream | A skeleton of the switch and three rows. After 15s in `"reading"`, a retry notice fills the switch slot and the rows stay in place. |
 | An object | The lists below, possibly empty | The list |
+| An object with `readFailed: true` | The last read failed after a good one. The lists are those of the last good read, and may be old. The next good read leaves the mark out | The list, under the line "Could not read the changes. The list may be old." |
 
-An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A failed first read keeps `"reading"` through retries. Only a successful read that finds no git clears the field.
+An app tells "not read yet" (`"reading"`) from "read, and empty" (an object with empty lists) by the form. A failed first read keeps `"reading"` through retries. A failed read after a good one keeps the last lists and adds `readFailed`, so an old list never passes for a current one. Only a successful read that finds no git clears the field.
 
 The object has one field for each view:
 
@@ -166,6 +167,7 @@ Each list holds `files` and `more`. A list keeps at most 200 files, in path orde
 | `uncommitted` | `branch` only: `true` when the file also has a change against `HEAD` |
 | `unreadable` | `true` for a name that is not valid UTF-8, starts with `"` or holds a control byte (below 0x20, or 0x7f). `path` is then the name as git quotes it with `core.quotePath=true` (`"n\376"`) |
 | `unsearchable` | `true`, with `uncounted`, for a file in a folder that the runner cannot search (mode 000 or 644): the runner cannot compare the file or open it, and the work tree state is unknown. The row has no `deleted` mark. When the index holds the file as in `HEAD`, it is no known change: the `uncommitted` view has no row for it, and the `branch` view has a row only when a commit of the branch changes the file, with no `uncommitted` mark. When the index lacks it (a staged removal) or holds a staged edit, the next commit changes it, so the `branch` row keeps `uncommitted` |
+| `stagedRemoval` | `true`, with `unsearchable`, when `HEAD` holds the file and the index lacks it (a staged removal, such as the source of a `git mv` out of the folder). The next commit removes the file whatever the work tree holds, so an owner commit can take it |
 
 A mark that is not `true` is left out. A rename shows as a delete and a new file. An untracked file that the index lost (`git rm --cached`) is one row with no `new` and no `deleted` mark: git compares the work tree file with the old blob of each view. Appending one line counts as one addition and no removals. Identical contents count as zero additions and zero removals.
 
@@ -573,6 +575,7 @@ The owner picked six flat fields that the source works out (section 6, the picks
 | `lastCardAnswer` | `{ answer, toolName }`, or null | The last answer of the owner to an approval in the turn of the last `result`. It holds `approve` or `deny`, and the tool of the card |
 | `limit` | `{ window, resetsAt }`, or null | The last `rate_limit.sample` with the status `rejected` in the turn of the last `result` |
 | `reason` | A string, optional | Why a `failed` thread cannot run: its provider is gone. No turn failed. A thread that failed in a turn or by a host stop leaves it out |
+| `spent` | `{ usd, steps }`, optional | What the whole thread spent: the sum of `queryCostUsd` of each `cost`, and the count of steps. `usd` is null when the log holds no `cost` (see below) |
 
 - Null means that the log holds none. A missing field means that the source does not say. A reader treats a missing field as today: the fallback of desktop shell spec section 5.24.
 - An unfamiliar `answer` reads as absent, as the values of the pull request view do (section 5.8).
@@ -580,6 +583,14 @@ The owner picked six flat fields that the source works out (section 6, the picks
 - `stateSince` is not folded from entries. The runner sets it from the state change, on its own clock, when the state name changes. It keeps it in its own columns, `state_name` and `state_since` on the `threads` row, so a restart that keeps the state name keeps the time. The runner needs the stored name: the state is not an entry, so at a restart only the stored name tells whether the name changed. Until the restart rule ran, the runner gives the stored time: before it, a turn that the restart cut reads idle. A host that stopped shows `failed`, with the time that it stopped. The `state` frame of the line carries it as `since`, so the hub shows the time of the runner and not the time that the frame came. The hub refuses a `since` that is not a safe whole number (`copy_entry_time_invalid`) and keeps the line open, as for the `at` of an entry.
 - Five fields add about 300 bytes to a summary. `latestEvent` adds about 360 bytes for plain text, and at most about 1 KB. So the six fields add at most about 1.3 KB. A summary goes out again only when a field changes (`runner/core/list.ts`).
 - The worktree fields (`worktree: { changed, ahead, removed }`) are the runner spec second round (its section 5.15).
+
+**`spent` is the spend of the whole log** (issue 16). A view that holds a tail (section 5.13) holds only its last turns, so a sum of the log in the view is not the spend of the thread.
+
+- The same fold, `summaryFacts`, counts it, so the runner, the hub copy and the panel agree. The runner folds each log at load in any case (version 8 of its store), so it needs no column and no new schema version.
+- `usd` sums `cost.queryCostUsd`. The `totalCostUsd` of a `result` is a running total of the session (`chat/server/mapper.ts`), so a sum of it counts each cost again. A driver that writes no `cost` (the ACP and Codex drivers today) gives null.
+- A step counts as the fold of a turn shows it (`threadTurns` of `chat/client`): each call of the agent but the call of a question card, and each thinking step with text. A text is the answer or a note, and a step of a subagent belongs to its call, so neither counts.
+- The panel shows Spent from this field whenever the summary has it. A source with no `spent` gets the same fold of the log in the view, once the log reaches `seq` 1.
+- The hub keeps it in the `gaps` of its copy, with the four facts. A copy that no batch reached since the hub began to fold the spend keeps the `spent` of the runner.
 
 **`seenSeq` is state of the reader.** The four fields of `summaryFacts` are facts of the log: two sources with the same log give the same values. `stateSince` is state of the runner, which the hub copies. `seenSeq` is neither. It is the seen mark of section 5.16, which the owner writes from a device.
 
@@ -620,7 +631,7 @@ The owner picked the rule of the screens, on the summary alone (section 6, the p
   - or a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
   - or a limit stopped the last turn and still holds: `limit` is not null, its `resetsAt` is null or after the time now, and no turn runs. The caller passes the time now with the seen mark, and counts again at `resetsAt`, as the app does (thread screens spec section 5.8),
   - or the last turn failed (`turnFailed`), and `seq` is past `seenSeq`,
-  - or an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8).
+  - or an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8). A last turn that ended with the status `error` after the owner denied its card gives "Stopped" first, so it does not need the owner.
 - `needsYouOf(summary, seen)` takes the seen mark as an input. The source passes its own `seenSeq`. The app passes the larger of `seenSeq` and its local mark, as `ownerOf` does. With the `seen` frame of section 5.16, the runner and the hub hold the same mark once the line is open.
 - A snooze stays with the app (section 10). The app takes a snoozed thread out of its count.
 - The app runs `ownerOf` with the larger seen mark and the stream when it has one. The mark on the wire serves a reader that runs no `ownerOf`. Such readers are the push of the hub (hub copy spec section 5.11), a list on the hub and an older app.

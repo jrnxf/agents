@@ -514,6 +514,13 @@ export type PlaceFile = {
    * that mark.
    */
   unsearchable?: true
+  /**
+   * With `unsearchable`: `HEAD` holds the file and the index lacks it (a
+   * staged removal, such as the source of a `git mv` out of the folder).
+   * The next commit removes the file, whatever the work tree holds, as
+   * `git commit` does. An owner commit can take it.
+   */
+  stagedRemoval?: true
 }
 
 /**
@@ -550,6 +557,11 @@ export type PlaceChanges = {
   filtered?: string[]
   head?: string
   current?: string
+  /**
+   * The last read failed after a good one: the lists are those of the last
+   * good read, and may be old. The next good read leaves it out.
+   */
+  readFailed?: true
 }
 
 /** The most files of one view of `PlaceChanges`. */

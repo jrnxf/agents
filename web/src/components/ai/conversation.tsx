@@ -262,6 +262,7 @@ export function ConversationContent({
   label = "Conversation",
   ref,
   viewportRef,
+  roomRef,
   before,
 }: {
   className?: string
@@ -278,6 +279,15 @@ export function ConversationContent({
   ref?: React.Ref<HTMLDivElement>
   /** The element that scrolls. */
   viewportRef?: React.Ref<HTMLDivElement>
+  /**
+   * An empty part at the end of the messages, which a view shows to keep the
+   * messages in place while the space under the view grows (the room of a
+   * card that leaves, thread screens issue 33). It is hidden until then.
+   * With a room, the free space of a short thread sits above the messages,
+   * as with something above them, so the room can take what the messages
+   * draw next.
+   */
+  roomRef?: React.Ref<HTMLDivElement>
 }) {
   const followRef = React.use(FollowContext)
   const note = (event: FollowEvent) => {
@@ -289,7 +299,9 @@ export function ConversationContent({
   // the view, as the messages alone do: the free space of a short thread
   // goes above that part, not between it and the messages. An auto margin,
   // not justify-end, so the start of a tall thread stays in reach.
-  const above = before !== undefined && before !== null && before !== false
+  const above =
+    (before !== undefined && before !== null && before !== false) ||
+    roomRef !== undefined
   // The scroll position of the last scroll event, or of the moment of an
   // input of the owner that does not move down, so a scroll event can tell a
   // move up or down.
@@ -415,7 +427,9 @@ export function ConversationContent({
         if (gap <= END_SLACK_PX && down) note("at-end")
       }}
       className={cn(
-        "px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5",
+        // `peer`: the Latest button after it hides with its parts while it is
+        // covered (`coverConversation`).
+        "peer px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5 data-covered:[&>*]:invisible",
         above && "flex flex-col [&>:first-child]:mt-auto",
       )}
     >
@@ -438,6 +452,7 @@ export function ConversationContent({
           aria-hidden
           className="-mt-5 h-[calc(var(--conversation-overlay,0px)+var(--conversation-bar,0px))] shrink-0"
         />
+        {roomRef !== undefined && <div ref={roomRef} aria-hidden hidden />}
       </MessageScrollerContent>
     </MessageScrollerViewport>
   )
@@ -468,6 +483,17 @@ export function ConversationItem({
  * over the end of the transcript. Under reduced motion it jumps to the end
  * at once, as the scroller scrolls smooth by default.
  */
+/**
+ * Hides the messages of a view and its Latest button, or shows them again,
+ * such as while a view opens at an older message. They keep their layout, so
+ * the view still scrolls and takes the wheel, touch and keys of the owner.
+ * An attribute, not a render, so a caller can show them in the same task as
+ * a scroll.
+ */
+export function coverConversation(view: HTMLElement, covered: boolean) {
+  view.toggleAttribute("data-covered", covered)
+}
+
 export function ConversationScrollButton({
   className,
   ...props
@@ -482,7 +508,7 @@ export function ConversationScrollButton({
         // A pill with a solid face and a word, as it sits over the fade.
         // oxlint-disable-next-line shadcn/no-restyle -- the stock button has no pill, and this part runs on the stock ui
         "h-8 gap-1.5 rounded-full px-3 text-xs shadow-sm data-[direction=end]:bottom-[calc(0.75rem+var(--conversation-overlay,0px))] dark:bg-background dark:hover:bg-muted",
-        "in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:invisible in-[[data-slot=run-view][data-pill-over-buttons]]:invisible",
+        "peer-data-covered:invisible in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:invisible in-[[data-slot=run-view][data-pill-over-buttons]]:invisible",
         className,
       )}
       {...props}

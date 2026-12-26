@@ -1433,7 +1433,7 @@ async function unsearchable(
   closedFolder: (folder: string) => Promise<boolean>,
   signal: AbortSignal,
   config: Record<string, string>,
-): Promise<Map<string, boolean>> {
+): Promise<Map<string, ClosedState>> {
   const closed = await Promise.all(
     paths.map((path) => closedFolder(dirname(path))),
   )
@@ -1463,9 +1463,20 @@ async function unsearchable(
   const indexed = new Set(ok(listed, "ls-files").split("\0"))
   const changed = new Set(ok(staged, "diff --cached").split("\0"))
   return new Map(
-    hidden.map((path) => [path, indexed.has(path) && !changed.has(path)]),
+    hidden.map((path): [string, ClosedState] => {
+      if (!changed.has(path))
+        return [path, indexed.has(path) ? "unknown" : "known"]
+      return [path, indexed.has(path) ? "known" : "removed"]
+    }),
   )
 }
+
+/**
+ * The state of a path in a closed folder. `unknown`: the index holds it as
+ * in HEAD. `removed`: HEAD holds it and the index lacks it (a staged
+ * removal). `known`: any other change of the index.
+ */
+type ClosedState = "unknown" | "removed" | "known"
 
 /**
  * Marks each deleted row in a folder that the runner cannot search as
@@ -1480,35 +1491,37 @@ async function unsearchable(
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
-  inClosedFolder: (paths: readonly string[]) => Promise<Map<string, boolean>>,
+  inClosedFolder: (
+    paths: readonly string[],
+  ) => Promise<Map<string, ClosedState>>,
 ) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
   const hidden = await inClosedFolder(deleted.map((file) => file.path))
   for (const file of deleted) {
-    const unknown = hidden.get(file.path)
-    if (unknown === undefined) continue
+    const state = hidden.get(file.path)
+    if (state === undefined) continue
     files.set(file.path, {
       path: file.path,
       added: 0,
       removed: 0,
       uncounted: true,
-      ...closedMarks(unknown),
+      ...closedMarks(state),
     })
   }
 }
 
 /**
- * The marks of a row in a closed folder: `unsearchable`, and `unknown`
- * when the index holds the file as in HEAD. None for a row in an open
- * folder.
+ * The marks of a row in a closed folder: `unsearchable`, `unknown` when
+ * the index holds the file as in HEAD, and `stagedRemoval` when the index
+ * lacks it. None for a row in an open folder.
  */
 function closedMarks(
-  unknown: boolean | undefined,
-): Pick<DiffFile, "unsearchable" | "unknown"> {
-  if (unknown === undefined) return {}
-  return unknown
-    ? { unsearchable: true, unknown: true }
-    : { unsearchable: true }
+  state: ClosedState | undefined,
+): Pick<DiffFile, "unsearchable" | "unknown" | "stagedRemoval"> {
+  if (state === undefined) return {}
+  if (state === "unknown") return { unsearchable: true, unknown: true }
+  if (state === "removed") return { unsearchable: true, stagedRemoval: true }
+  return { unsearchable: true }
 }
 
 /**
@@ -1523,9 +1536,10 @@ function closedMarks(
  * again, until a git command of the agent refreshed the index: 2s for
  * 100,000 such files, past the time limit. So the read keeps a copy of the
  * index, and refreshes the copy when the last read found such a file or ran
- * out of time. A refresh writes only the copy, under a lock in the temp
- * folder, so it never stops a git command of the agent. The index of the
- * place gets a new copy each time git writes it.
+ * out of time, and once for the first copy of each place. A refresh writes
+ * only the copy, under a lock in the temp folder, so it never stops a git
+ * command of the agent. The index of the place gets a new copy each time
+ * git writes it.
  */
 async function indexCopy(
   place: GitPlace,
@@ -1546,6 +1560,13 @@ async function indexCopy(
   const copy = memo.index
   const path = join(copy.dir, "index")
   if (copy.key !== key || !(await exists(path))) {
+    // An index holds the files that git wrote in its last second as racy,
+    // and the copy's earlier time adds one more second: after a
+    // `git worktree add`, nearly every file. Each diff hashes them all
+    // again until git writes the index once more, so the first copy of each
+    // place is refreshed. The refresh keeps the racy rule: git hashes such
+    // a file, and leaves one that changed with a size of 0.
+    if (copy.key?.startsWith(`${real}\0`) !== true) copy.stale = true
     copy.key = null
     const next = join(copy.dir, "next")
     await copyFile(real, next)
@@ -1926,7 +1947,13 @@ export function makeChangesWatch(options: {
       if (error instanceof ChangesTimeout) {
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
-      // Keep the last list, or "reading" until the first successful read.
+      // "reading" until the first successful read. After one, the last
+      // list stays with the `readFailed` mark, so the owner never takes an
+      // old list for the current one. The next good read clears the mark.
+      if (!landed || current === null || current.readFailed === true) return
+      current = { ...current, readFailed: true }
+      shown = JSON.stringify(current)
+      options.changed()
       return
     }
     if (!active() || own !== generation) return

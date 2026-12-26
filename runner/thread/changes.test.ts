@@ -376,6 +376,8 @@ describe("readChanges", () => {
               removed: 0,
               uncounted: true as const,
               unsearchable: true as const,
+              // The index lacks the file, so a commit can take its removal.
+              ...(kind === "removal" ? { stagedRemoval: true as const } : {}),
             }
             expect(changes?.uncommitted.files).toEqual([row])
             expect(changes?.branch?.files).toEqual([
@@ -451,6 +453,32 @@ describe("readChanges", () => {
       expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(
         true,
       )
+    } finally {
+      await dropChangesMemo(memo)
+    }
+  })
+
+  // The first read of a memo refreshes its copy of the index. A file edited
+  // in the second that git wrote the index, to the same size, keeps the stat
+  // of its entry: only the racy rule makes git hash it.
+  test("a read with a memo lists a file edited in the second that git wrote the index", async () => {
+    const folder = repository()
+    // Git cannot set the change time of a file back.
+    git(folder, "config", "core.trustctime", "false")
+    const at = 1_000_000_000
+    utimesSync(join(folder, "a.txt"), at, at)
+    git(folder, "update-index", "-q", "--refresh")
+    utimesSync(join(folder, ".git", "index"), at + 0.5, at + 0.5)
+    writeFileSync(join(folder, "a.txt"), "one\nTWO\n")
+    utimesSync(join(folder, "a.txt"), at, at)
+    const memo = newChangesMemo()
+    try {
+      for (let read = 0; read < 2; read++) {
+        const changes = await readChanges(folder, { memo })
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "a.txt", added: 1, removed: 1 },
+        ])
+      }
     } finally {
       await dropChangesMemo(memo)
     }
@@ -1279,6 +1307,44 @@ describe("the watch", () => {
     })
   })
 
+  // The bug: a read that threw after a good one kept the old list, so the
+  // owner saw it as current before a push.
+  test("a read that throws keeps the old list with no sign of the error", async () => {
+    const folder = repository()
+    const list = {
+      uncommitted: {
+        files: [{ path: "a.txt", added: 1, removed: 0 }],
+        more: 0,
+      },
+    }
+    let fail = false
+    let sent = 0
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => sent++,
+      read: async () => {
+        if (fail) throw new Error("git diff ended with code 128")
+        return list
+      },
+    })
+    watches.push(watch)
+    watch.open()
+    await watch.idle()
+    expect(watch.current()).toEqual(list)
+
+    fail = true
+    watch.turnEnded()
+    await watch.idle()
+    expect(watch.current()).toEqual({ ...list, readFailed: true })
+    expect(sent).toBe(2)
+
+    fail = false
+    watch.turnEnded()
+    await watch.idle()
+    expect(watch.current()).toEqual(list)
+    expect(sent).toBe(3)
+  })
+
   test("a safety read that times out doubles the very next wait", async () => {
     const folder = repository()
     const before = { uncommitted: { files: [], more: 0 } }
@@ -1313,7 +1379,8 @@ describe("the watch", () => {
       await watch.idle()
       jest.advanceTimersByTime(9_999)
       await watch.idle()
-      expect(watch.current()).toEqual(before)
+      // The timed-out read keeps the old list, marked as old.
+      expect(watch.current()).toEqual({ ...before, readFailed: true })
       jest.advanceTimersByTime(1)
       await watch.idle()
       expect(watch.current()).toEqual(after)

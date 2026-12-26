@@ -15,6 +15,16 @@
   }
 }
 
+/* streamdown fills its word fades `both`. Each keyframe ends on the value
+   the word has anyway, so a forward fill shows nothing, but it keeps every
+   finished fade alive: a long answer holds thousands, and each new delta
+   pays for them. `backwards` keeps the hold before a delayed start and lets
+   a finished fade go. */
+[data-sd-animate],
+[data-sd-animate-marker]::marker {
+  animation-fill-mode: backwards;
+}
+
 /* Fonts: Latin subsets only. The build preloads both files (preload-fonts.ts)
    and adds a size-matched fallback face for each (fontaine, vite.config.ts). */
 @font-face {
