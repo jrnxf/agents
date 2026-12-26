@@ -360,6 +360,8 @@ The needs-you sidebar spec decided which threads need the owner, and why. It had
 
 ### 5.12 The Workspace row and the quota
 
+The [settings dialog spec](../settings-dialog/spec.md) replaces this section and the Workspace layout of section 5.13. The foot holds "Settings" and the quota bar, and Machines, Repositories and Usage are sections of the dialog. The text below records the first build.
+
 - The foot row "Workspace" opens the last Workspace screen that the owner used, or Agents the first time.
 - At its right, in the same row, a bar and the text "41% of week". Its title (hover text): "Weekly quota: 41% used. It resets Thu 09:00."
 - In the first build, the bar reads the host: `GET /api/usage`, window `seven_day`, each 30s, as the ring of today. With no hub, the bar does not show. In the shell, that holds until the sign-in spec lands (section 5.4). The runner writes a `rate_limit.sample` in each Mac thread (section 2), but no source gives the quota of the Mac account as one view. That view is a gap.

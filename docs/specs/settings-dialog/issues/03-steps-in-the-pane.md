@@ -1,6 +1,6 @@
 # Steps in the pane
 
-Status: in build.
+Status: in review.
 
 Wave 3. Spec: [the settings dialog](../spec.md), section 5.3, pick 4.
 

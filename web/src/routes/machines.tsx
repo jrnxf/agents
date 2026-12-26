@@ -1,4 +1,4 @@
-// The Machines screen of the Workspace (desktop shell spec 5.13): a card for
+// The Machines section of the settings dialog (desktop shell spec 5.13): a card for
 // each machine. This Mac reads the runner (`GET /v1/info`) and shows only in
 // the shell. Host reads the host API (`/api/machine`) and says "Pair a hub to
 // see this." in the shell. With a hub, "Pair a machine" opens the pairing

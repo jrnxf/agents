@@ -94,27 +94,6 @@ export const settingsScreen = {
 } as const
 
 /**
- * The Workspace screens (spec 5.12), in their order. The Workspace row of
- * the sidebar opens the last one the owner used, or Agents the first time.
- */
-export const workspacePaths = [
-  "/agents",
-  "/machines",
-  "/usage",
-  "/repositories",
-  "/settings",
-] as const
-
-export type WorkspacePath = (typeof workspacePaths)[number]
-
-/** The Workspace screen of a path: its own, or the one of an agent page. */
-export function workspaceOf(pathname: string): WorkspacePath | null {
-  if (pathname.startsWith("/agents/")) return "/agents"
-  if (pathname.startsWith("/repositories/")) return "/repositories"
-  return workspacePaths.find((path) => path === pathname) ?? null
-}
-
-/**
  * The sections of the settings dialog (settings dialog spec, section 4), in
  * their groups and their order. `id` is the stable logical id: the dialog is
  * `settings`, a section `settings/<id>`, a detail `settings/<id>/<detail>`.

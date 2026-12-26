@@ -9,6 +9,7 @@ import { useUsage } from "@/api/queries"
 import { quotaOf, type Quota } from "@/api/workspace-view"
 import { useHubRefusedDevice } from "@/app/thread-list"
 import { PageHeader, PaneFrameContext } from "@/components/page"
+import { useSettings } from "@/components/settings/use-settings"
 import { useMinute } from "@/hooks/use-minute"
 import { readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
@@ -88,12 +89,16 @@ export function useQuota(): Quota | null {
 }
 
 /**
- * The bar and "41%" at the right of the Workspace row. The meta of
- * the Usage row has the words alone.
+ * The bar and "41%" of the quota, beside Settings in the sidebar foot and in
+ * the phone bottom bar. With `bar` off, the words alone.
  */
 export function QuotaMeta({ bar = true }: { bar?: boolean }) {
   const quota = useQuota()
   if (quota === null) return null
+  return <QuotaBar quota={quota} bar={bar} />
+}
+
+function QuotaBar({ quota, bar }: { quota: Quota; bar: boolean }) {
   return (
     <span
       data-slot="workspace-quota"
@@ -120,6 +125,31 @@ export function QuotaMeta({ bar = true }: { bar?: boolean }) {
       )}
       {bar ? (quota.barLabel ?? quota.label) : quota.label}
     </span>
+  )
+}
+
+/**
+ * The quota beside Settings in the sidebar foot: a click opens Usage in the
+ * settings dialog (settings dialog spec 5.2). Nothing with no sample.
+ * `onOpen` runs first: the sheet closes.
+ */
+export function QuotaButton({ onOpen }: { onOpen?: () => void }) {
+  const settings = useSettings()
+  const quota = useQuota()
+  if (quota === null) return null
+  return (
+    <button
+      type="button"
+      data-slot="quota-button"
+      aria-label={`Usage: ${quota.label}`}
+      onClick={() => {
+        onOpen?.()
+        settings.open("usage")
+      }}
+      className="flex h-8 shrink-0 items-center rounded-md px-2 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <QuotaBar quota={quota} bar />
+    </button>
   )
 }
 

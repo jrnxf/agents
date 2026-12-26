@@ -12,7 +12,7 @@ test.use({ baseURL, storageState: sharedState() })
 //
 // The bug: "a host screen in the shell sends a request to the host"
 // (desktop shell issue 09, test 3).
-test("a Workspace screen in the shell reads no host path", async ({ page }) => {
+test("a settings section in the shell reads no host path", async ({ page }) => {
   test.setTimeout(60_000)
   // The preload of the shell puts `agentsShell` on the window before the
   // app script runs. This stub answers each call with nothing.

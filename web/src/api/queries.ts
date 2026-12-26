@@ -434,7 +434,7 @@ export function useSuspenseAgentsFolder() {
 }
 
 /**
- * The usage of the plan for the quota of the Workspace row and the cost of
+ * The usage of the plan for the quota of the sidebar foot and the cost of
  * the Agents header. It loads again each half minute. `enabled` is false
  * where the app reads no host (the shell with no hub).
  */
