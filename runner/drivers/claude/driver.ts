@@ -75,7 +75,7 @@ import {
   type UserContent,
 } from "@jrnxf/tiller/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
 
 import { claudeWindow, planLimits } from "../../limits"
@@ -144,6 +144,13 @@ export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
   cwd: string
+  /**
+   * The main checkout of the worktree that `cwd` is in (runner spec 5.12).
+   * The hooks, the permissions and the `.mcp.json` of the session come from
+   * it, not from the branch that the worktree has checked out. None for a
+   * folder in no worktree of the runner.
+   */
+  projectConfigRoot?: string
   /**
    * Loads the project and local settings of the folder: its hooks, its MCP
    * servers and its permission rules. False for a thread with no folder,
@@ -1332,9 +1339,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // git config includes, read once with the runner's git as the driver
   // starts. Each query awaits it. It rejects only for a git config that the
   // runner cannot read, and then each turn ends with the reason.
-  const checkoutDeny = readCheckoutDeny(config.cwd)
-  // A rejection before the first query is not an unhandled one.
-  checkoutDeny.catch(() => undefined)
+  // A worktree that the thread host makes before the first turn does not
+  // exist yet as the driver starts: its read waits for the first query.
+  let checkoutDeny: Promise<string[]> | null = null
+  function readDeny(): Promise<string[]> {
+    checkoutDeny ??= readCheckoutDeny(config.cwd)
+    // A rejection before the first query is not an unhandled one.
+    checkoutDeny.catch(() => undefined)
+    return checkoutDeny
+  }
+  if (existsSync(config.cwd)) void readDeny()
 
   function queryOptions(
     q: Live,
@@ -1355,6 +1369,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const timeout = 3_900_000
     return {
       cwd: config.cwd,
+      ...(config.projectConfigRoot === undefined
+        ? {}
+        : { projectConfigRoot: config.projectConfigRoot }),
       ...(files === null ? {} : { additionalDirectories: [files] }),
       // The data folder stays outside every folder the agent can write
       // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
@@ -1485,7 +1502,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
-      const deny = [...fixedDeny, ...(await checkoutDeny)]
+      const deny = [...fixedDeny, ...(await readDeny())]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
       // The query starts with the options of now. An option change between

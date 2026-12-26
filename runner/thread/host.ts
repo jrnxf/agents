@@ -45,7 +45,9 @@ import {
   type ThreadState,
   type ThreadTask,
   type ThreadUpdateEvent,
+  type ThreadWorktree,
   type UserMessageEvent,
+  WORKTREE_FAILED,
   emptySummaryFold,
   firstLine,
   isDeviceFrom,
@@ -74,6 +76,12 @@ import {
   type TurnEnd,
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
+import {
+  defaultWorktreeRoot,
+  makeWorktree,
+  planWorktree,
+  readWorktree,
+} from "../worktrees/place"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { CHOICE_VALUE_MAX, cleanChoices, valueFits } from "./choices"
 import {
@@ -109,7 +117,13 @@ import type {
 } from "../queue/types"
 import type { Setting } from "../repositories/git-config"
 import type { Repositories, Trust } from "../repositories/list"
-import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
+import type {
+  AgentProcess,
+  NewWorktree,
+  StateMark,
+  StepWrite,
+  Store,
+} from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
 
@@ -233,6 +247,12 @@ export type ThreadHost = {
    * the driver (runner spec 5.13). Empty after the host stopped.
    */
   tasks(): readonly ThreadTask[]
+  /**
+   * The changes of the worktree of the place (runner spec 5.12), from the
+   * read at the end of the last turn, or null for a place in no worktree
+   * or before the first read.
+   */
+  worktree(): ThreadWorktree | null
   /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
@@ -361,6 +381,11 @@ export type HostOptions = {
   titleOf?: (thread: string) => string | undefined
   /** The times of the reads of the changes of the place. A test makes them short. */
   changesTiming?: Partial<ChangesTiming>
+  /**
+   * The root of new worktrees (runner spec 5.12). With none,
+   * `~/.tiller/worktrees`. A test passes a temp folder.
+   */
+  worktreeRoot?: string
   /**
    * The copies of the files of a draft, which the driver gets (runner spec
    * 5.9). With none, a driver gets no copy, and the Claude driver refuses a
@@ -885,6 +910,20 @@ function trustResult(reason: Refusal): ResultEvent {
   }
 }
 
+/**
+ * The `result` of a first turn whose worktree the runner could not make
+ * (runner spec 5.12), with the last line of git.
+ */
+function worktreeResult(line: string): ResultEvent {
+  return {
+    ...RESTART_RESULT,
+    terminalReason: null,
+    usage: { ...RESTART_RESULT.usage },
+    subtype: WORKTREE_FAILED,
+    errors: [`The worktree of this thread could not be made: ${line}`],
+  }
+}
+
 /** The files that a thread takes when its driver takes files (spec 5.9). */
 const attachmentsCan: AttachmentCapability = {
   kinds: ["image", "file"],
@@ -1018,6 +1057,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
   let agentMode: { turn: string; mode: string } | null = null
+  /**
+   * The worktree that the runner made, or makes, for this thread (runner
+   * spec 5.12): from the store, or from the plan of the create before its
+   * step commits the row.
+   */
+  let ownWorktree: NewWorktree | null = store.worktree(thread)
+  /** The changes of the worktree of the place, from the last read. */
+  let worktreeView: ThreadWorktree | null = null
+  /** A read of the changes of the worktree runs. */
+  let readingWorktree = false
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
@@ -1151,6 +1200,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     }
   }
   if (log !== null) loadDriver()
+  // The list shows the changes of a worktree from the start of the runner.
+  if (log !== null) readWorktreeChanges()
 
   function effortFor(model: string, effort = facts.settings.effort) {
     return effortOption(
@@ -1167,8 +1218,53 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function untrusted(): Refusal | null {
     const folder = facts.place.folder
     if (folder === undefined) return null
-    const trust = options.repositories.trusted(folder)
+    const trust = options.repositories.trusted(folder, ownWorktree)
     return trust.kind === "trusted" ? null : trustRefusal(trust)
+  }
+
+  /**
+   * Makes the worktree of the thread before the driver starts a turn, when
+   * its folder does not exist yet (runner spec 5.12, step 4). Null when the
+   * folder is there, else the last line of git.
+   */
+  async function placeWorktree(): Promise<string | null> {
+    const folder = facts.place.folder
+    if (ownWorktree === null || folder === undefined) return null
+    try {
+      return await makeWorktree(ownWorktree, folder)
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error)
+    }
+  }
+
+  /**
+   * Reads the changes of the worktree of the place (runner spec 5.12). It
+   * runs beside the lane, one read at a time, and a new count shows in the
+   * list. Issue 14 sets `removed`.
+   */
+  function readWorktreeChanges() {
+    const folder = facts.place.folder
+    if (facts.place.worktree === undefined || folder === undefined) return
+    if (readingWorktree) return
+    readingWorktree = true
+    void readWorktree(folder)
+      .then((read) => {
+        if (closed || read === null) return
+        const next = { ...read, removed: false }
+        if (
+          worktreeView !== null &&
+          worktreeView.changed === next.changed &&
+          worktreeView.ahead === next.ahead
+        ) {
+          return
+        }
+        worktreeView = next
+        options.onChange?.()
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        readingWorktree = false
+      })
   }
 
   function folderTrusted(): boolean {
@@ -1224,6 +1320,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // After the copies, so a mark taken back while they run stops it.
         const reason = untrusted()
         if (reason !== null) throw new StartRefused(reason, trustResult(reason))
+        // The worktree comes after the trust check of its main checkout: a
+        // checkout runs the filters of the repository config. A failure
+        // ends the turn that it would start, so `turn.retry` tries again.
+        const failure = await placeWorktree()
+        if (closed) throw new HostStopped(thread)
+        if (failure !== null) {
+          sink.ended(turn, { result: worktreeResult(failure) })
+          return
+        }
+        // Again, now that the folder of the worktree exists.
+        const after = untrusted()
+        if (after !== null) throw new StartRefused(after, trustResult(after))
         return needDriver().start(turn, draft)
       },
       resume: async (turn, data, note) => {
@@ -1762,6 +1870,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       staged,
     )
     changes.turnEnded()
+    readWorktreeChanges()
     options.onTurnEnded?.(turn, ended)
   }
 
@@ -2407,6 +2516,42 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       }
       place = { ...place, folder: trust.folder }
     }
+    // The worktree place (runner spec 5.12): the plan goes in
+    // `thread.start` and in the row of the step. The first start makes it.
+    let worktree: NewWorktree | undefined
+    if (command.worktree !== undefined) {
+      if (place.folder === undefined) {
+        closed = true
+        return refused(command, {
+          code: REFUSAL.notARepository,
+          message: "A thread with no folder cannot have a worktree.",
+        })
+      }
+      const planned = await planWorktree({
+        folder: place.folder,
+        ask: command.worktree,
+        text: command.message.text,
+        root: options.worktreeRoot ?? defaultWorktreeRoot(),
+      })
+      if ("refusal" in planned) {
+        closed = true
+        return refused(command, planned.refusal)
+      }
+      const { plan } = planned
+      worktree = {
+        main: plan.main,
+        folder: plan.folder,
+        branch: plan.branch,
+        base: plan.base,
+      }
+      ownWorktree = worktree
+      place = {
+        ...place,
+        folder: plan.place,
+        branch: plan.branch,
+        worktree: { main: plan.main, base: plan.base },
+      }
+    }
     const files = command.message.attachments ?? []
     const checked: CheckedFiles =
       files.length > 0 ? checkFiles(store, files) : { refs: [] }
@@ -2475,7 +2620,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // The first message is a `message.send` with the id of the create, so
     // its `user.message` names the command that sent it.
     return withFiles(command.message, (holds) =>
-      createStep(command, place, draft, holds),
+      createStep(command, place, draft, holds, worktree),
     )
   }
 
@@ -2484,6 +2629,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     place: ThreadPlace,
     draft: Draft,
     holds: readonly string[],
+    worktree: NewWorktree | undefined,
   ): Promise<Receipt> {
     const taken = await queue.take({
       id: command.id,
@@ -2520,6 +2666,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           logId: crypto.randomUUID(),
           provider: command.provider,
           place,
+          ...(worktree === undefined ? {} : { worktree }),
         },
         receipt: { command, receipt },
         queue: taken.state,
@@ -2530,8 +2677,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // A trusted folder that is not on the list joins it, with no mark of
     // its own. The list is not a part of the step: a failed read of the
     // remote never fails the thread.
-    if (place.folder !== undefined) {
-      void options.repositories.note(place.folder).catch(() => {})
+    // A worktree puts its main checkout on the list, not its own folder.
+    const listed = worktree?.main ?? place.folder
+    if (listed !== undefined) {
+      void options.repositories.note(listed).catch(() => {})
     }
     return receipt
   }
@@ -2733,6 +2882,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     waitsForOwner,
     startsLater,
     tasks: () => tasks,
+    worktree: () => worktreeView,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

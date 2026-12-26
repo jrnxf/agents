@@ -82,6 +82,11 @@ export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
   folder: string
   /**
+   * The root of new worktrees (runner spec 5.12). With none,
+   * `~/.tiller/worktrees`. A test passes a temp folder.
+   */
+  worktreeRoot?: string
+  /**
    * Makes the driver of a thread, for the provider that it names. `records`
    * is the folder of the shell records of the Claude driver, in the data
    * folder. `files` is the folder of the copies of the files of the thread
@@ -560,6 +565,7 @@ export function startRunner(options: RunnerOptions): Runner {
     const turn =
       hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
+    const worktree = host.worktree()
     return {
       id: host.thread,
       runner: id,
@@ -583,6 +589,7 @@ export function startRunner(options: RunnerOptions): Runner {
       limit: facts.limit,
       archived: facts.archived,
       ...(tasks.length === 0 ? {} : { tasks: [...tasks] }),
+      ...(worktree === null ? {} : { worktree }),
       ...pullRequestsOf(host.thread),
     }
   }
@@ -720,6 +727,9 @@ export function startRunner(options: RunnerOptions): Runner {
       files: attachments,
       thread,
       copies,
+      ...(options.worktreeRoot === undefined
+        ? {}
+        : { worktreeRoot: options.worktreeRoot }),
       makeDriver(input) {
         const driver = options.makeDriver({
           ...input,

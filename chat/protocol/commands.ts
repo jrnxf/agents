@@ -61,6 +61,20 @@ export const threadCreateSchema = z.looseObject({
    * the `device` kind on a message of the owner (hub copy spec 6.1.4).
    */
   from: messageFromSchema.optional(),
+  /**
+   * Run the thread in a new git worktree of the repository of the folder
+   * (runner spec 5.12). `branch` names the branch: a branch that exists is
+   * checked out as it is. With none, the runner names a new one. `base` is
+   * a commit or a ref of the place to start a new branch from. With none,
+   * the runner fetches the default branch of `origin` and starts from it.
+   * With no `worktree`, the thread runs in the folder of the place.
+   */
+  worktree: z
+    .looseObject({
+      branch: z.string().min(1).optional(),
+      base: z.string().min(1).optional(),
+    })
+    .optional(),
 })
 
 export const messageSendSchema = z.looseObject({
@@ -388,6 +402,18 @@ export const REFUSAL = {
    * on each command that starts a turn.
    */
   gitCommandUnapproved: "git_command_unapproved",
+  // The worktree place (runner spec 5.12).
+  /**
+   * `thread.create` with `worktree` names a folder that is not in a git
+   * repository, or a place with no folder.
+   */
+  notARepository: "not_a_repository",
+  /**
+   * `thread.create` with `worktree` names a branch or a base that the
+   * runner cannot use. A step that fails after the create ends the first
+   * turn with a `result` of this subtype instead (`WORKTREE_FAILED`).
+   */
+  worktreeFailed: "worktree_failed",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an
@@ -416,6 +442,12 @@ export const REFUSAL = {
    */
   gitFailed: "git_failed",
 } as const
+
+/**
+ * The `result` subtype of a first turn whose worktree the runner could not
+ * make (runner spec 5.12). `turn.retry` tries the steps again.
+ */
+export const WORKTREE_FAILED = REFUSAL.worktreeFailed
 
 /**
  * What the runner says about a command. `seq` is the last entry that the

@@ -210,6 +210,11 @@ export async function git(
     env?: Record<string, string>
     /** Text or bytes for the stdin of git, such as a commit message. */
     input?: string | Uint8Array
+    /**
+     * The stdout goes here as it comes, with no cap, and the stderr
+     * nowhere: for a list of any length that the caller only counts.
+     */
+    onStdout?: (chunk: Uint8Array) => void
   } = {},
 ): Promise<LimitedRun> {
   const env = {

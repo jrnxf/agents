@@ -39,7 +39,7 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
-import { makeThreadHome, threadHomeOf } from "./drivers/claude/thread-home"
+import { claudePlace, makeThreadHome } from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
   isCodexData,
@@ -294,8 +294,8 @@ async function makeDriver(
     // loads no project or local settings (runner spec 5.11, issue 29). The
     // folder is made now, and made or checked again before each query, so a
     // failure ends the turn with its cause.
-    const folderless = place.folder === undefined
-    const cwd = place.folder ?? threadHomeOf(folder, thread)
+    const where = claudePlace(place, folder, thread)
+    const { folderless } = where
     const makeHome = () => {
       if (folderless) makeThreadHome(folder, thread)
     }
@@ -308,10 +308,9 @@ async function makeDriver(
       sink,
       // A folder loads its project and local settings only while a mark
       // covers it.
-      cwd,
-      folderless,
+      // A worktree takes its settings from its main checkout (spec 5.12).
+      ...where,
       projectSettings: trusted,
-      ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
       files,
       dataFolder: given,
