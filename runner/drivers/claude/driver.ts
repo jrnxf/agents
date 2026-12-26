@@ -317,6 +317,14 @@ type Live = {
   groups: SpawnedGroup[]
   /** The live background tasks, from background_tasks_changed. */
   tasks: readonly ThreadTask[]
+  /**
+   * The tasks whose stop by the owner is out, by id, with their
+   * description. The first sign that the stop took effect tells the sink
+   * once: the answer of Claude Code or its `stopped` notice, however late.
+   */
+  stops: Map<string, string>
+  /** The tasks whose stop the sink got and that the list still holds. */
+  stopped: Set<string>
   /** The total cost of the last result of the query. */
   costBase: number
   /** The turn of the thread that runs in the query, or null. */
@@ -886,6 +894,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   function setTasks(q: Live, list: readonly ThreadTask[]) {
     const changed = JSON.stringify(list) !== JSON.stringify(q.tasks)
     q.tasks = list
+    // A stopped task that left the list can take no second stop.
+    for (const id of q.stopped) {
+      if (!list.some((task) => task.id === id)) q.stopped.delete(id)
+    }
     if (changed && q === current) sink.tasks(list)
   }
 
@@ -1112,6 +1124,15 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     q.orphan = true
     tellEnded(q, cause)
     end(q)
+  }
+
+  // One stop line for each stop of the owner that took effect.
+  function tellStopped(q: Live, task: string) {
+    const description = q.stops.get(task)
+    if (description === undefined) return
+    q.stops.delete(task)
+    if (q.tasks.some((one) => one.id === task)) q.stopped.add(task)
+    sink.taskStopped({ task, description })
   }
 
   // The owner sees why a task went away (thread screens issue 13): the
@@ -1580,6 +1601,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           rest(q)
           continue
         }
+        // The stop of the owner took effect, also after the stop grace: one
+        // stop line names the task (thread screens issue 13). A task that
+        // stopped by itself, as at a restart of the worker, gets none.
+        if (
+          message.type === "system" &&
+          message.subtype === "task_notification" &&
+          message.status === "stopped"
+        ) {
+          tellStopped(q, message.task_id)
+        }
         if (message.type === "system" && message.subtype === "init") {
           commandList.tags({
             skills: message.skills,
@@ -1822,6 +1853,8 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       query: null,
       groups: [],
       tasks: [],
+      stops: new Map(),
+      stopped: new Set(),
       costBase: 0,
       turn: null,
       notice: false,
@@ -1969,23 +2002,30 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       }
     },
     // The process and the other tasks live on. Claude Code gives a notice
-    // with the status `stopped`, which starts no turn.
-    // It gives true only when Claude Code took the stop in time: the SDK
-    // then emits a notice with the status `stopped`.
+    // with the status `stopped`, which starts no turn. The answer or the
+    // notice, whichever comes first, tells the sink of the stop, with no
+    // deadline: a stop that takes effect late still gets its line. It gives
+    // false when the task was gone or Claude Code refused the stop, so the
+    // owner can stop it again. A second stop of the task reaches Claude Code
+    // no second time.
     async stopTask(task) {
       const q = current
       const running = q?.query
       if (q === null || running == null || q.over) return false
-      if (!q.tasks.some((known) => known.id === task)) return false
-      const took = running.stopTask(task).then(
-        () => true,
-        () => false,
+      const known = q.tasks.find((one) => one.id === task)
+      if (known === undefined) return false
+      if (q.stops.has(task) || q.stopped.has(task)) return true
+      q.stops.set(task, known.description)
+      return running.stopTask(task).then(
+        () => {
+          tellStopped(q, task)
+          return true
+        },
+        () => {
+          q.stops.delete(task)
+          return false
+        },
       )
-      const answered = await within(
-        took.then(() => undefined),
-        graceMs,
-      )
-      return answered && (await took)
     },
   }
 }

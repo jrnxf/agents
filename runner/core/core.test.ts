@@ -3620,7 +3620,14 @@ describe("the task turn", () => {
     // not say "You stopped" while the task runs on. Once it is answered, a
     // new stop goes out again, and this one takes effect.
     answer(false)
-    while (driver(h).stoppedTasks.length < 2) await stop("t1")
+    // The refusal reaches the host in a few microtasks.
+    await Bun.sleep(1)
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
+    // The task stays listed until the next list of the agent. A retry in
+    // that gap reaches the agent no second time (re-review of PR 929).
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
     expect(runner.threads()[0]?.state).toBe("running")
 

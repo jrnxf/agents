@@ -131,9 +131,10 @@ export type Driver = {
   /**
    * Stop one task in the background, by its id in the list of `tasks` of
    * the sink (runner spec 5.13). The process and the other tasks live on.
-   * A driver with no tasks leaves it out. It resolves true when the stop
-   * took effect: the agent took it in time. False when the task was gone,
-   * the agent refused the stop or gave no answer in time.
+   * A driver with no tasks leaves it out. It resolves false when the task
+   * was gone or the agent refused the stop, and true when the agent took
+   * it. A stop that took effect reaches `taskStopped` of the sink once,
+   * also when the agent takes it late.
    */
   stopTask?(task: string): Promise<boolean>
   /**
@@ -264,6 +265,12 @@ export type DriverSink = {
    */
   pending(list: readonly string[]): void
   /**
+   * A stop of the owner took effect (runner spec 5.13): the thread host
+   * writes one `task.stopped` entry. The driver tells each stop once. Not
+   * optional, as `mode`.
+   */
+  taskStopped(stopped: TaskStopped): void
+  /**
    * The permission mode that the agent runs in now, as the agent reports
    * it. Claude Code changes its own mode in a turn (EnterPlanMode and an
    * approved ExitPlanMode), so the mode that the turn started in can be
@@ -285,6 +292,9 @@ export type DriverSink = {
    */
   commands(list: readonly SlashCommand[]): void
 }
+
+/** What `taskStopped` tells: the fields of a `task.stopped` entry. */
+export type TaskStopped = { task: string; description: string }
 
 /** What `tasksEnded` tells: the fields of a `tasks.ended` entry. */
 export type TasksEnded = {

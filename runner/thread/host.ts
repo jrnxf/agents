@@ -1016,7 +1016,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
-  /** The ids of the tasks whose stop is out. Not in the store. */
+  /**
+   * The ids of the tasks whose stop went to the driver, until the task
+   * leaves the list or the driver refused the stop. Not in the store.
+   */
   const stopping = new Set<string>()
   /** The options that wait for a new agent process. Not in the store. */
   let pending: readonly string[] = []
@@ -1113,7 +1116,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     tasks(list) {
       if (closed) return
       tasks = [...list]
+      // A task that left the list can take no second stop.
+      for (const id of stopping) {
+        if (!tasks.some((task) => task.id === id)) stopping.delete(id)
+      }
       options.onChange?.()
+    },
+    taskStopped(stopped) {
+      if (closed) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TaskStoppedEvent = { type: "task.stopped", ...stopped }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
     },
     tasksEnded(ended) {
       if (closed || ended.tasks.length === 0) return
@@ -1460,6 +1475,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function halt(): Promise<void> {
     closed = true
     tasks = []
+    stopping.clear()
     pending = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
@@ -2291,34 +2307,26 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // has no effect (runner spec 5.13).
         // The stop changes no state of the thread, so it runs outside the
         // lane: a slow stop holds no other command.
-        // When the stop took effect, one `task.stopped` entry names the
-        // task: Claude Code starts no turn for it, so the log shows the stop
-        // of the owner only by this entry (thread screens issue 13). A stop
-        // that is out already takes no second one, so a second `task.stop`
-        // writes no second entry.
+        // When the stop takes effect, the driver tells `taskStopped`, and
+        // one `task.stopped` entry names the task: Claude Code starts no
+        // turn for it, so the log shows the stop of the owner only by this
+        // entry (thread screens issue 13). The guard holds until the task
+        // leaves the list, so a second `task.stop` reaches the driver no
+        // second time and writes no second entry. A refused stop lets the
+        // owner stop the task again.
         const known = tasks.find((task) => task.id === command.task)
         if (
           known !== undefined &&
           driver?.stopTask !== undefined &&
           !stopping.has(known.id)
         ) {
-          const stopped: TaskStoppedEvent = {
-            type: "task.stopped",
-            task: known.id,
-            description: known.description,
-          }
           stopping.add(known.id)
           void driver
             .stopTask(command.task)
             .then((took) => {
-              if (!took) return
-              return serial(async () => {
-                if (facts.seq === 0) return
-                commit({}, [append(undefined, stopped)])
-              })
+              if (!took) stopping.delete(known.id)
             })
-            .catch(() => undefined)
-            .finally(() => stopping.delete(known.id))
+            .catch(() => stopping.delete(known.id))
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)

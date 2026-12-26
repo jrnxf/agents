@@ -82,8 +82,9 @@ export type FakeDriver = Driver & {
   /** Reports the list of the slash commands to the sink. */
   reportCommands(list: readonly SlashCommand[]): void
   /**
-   * Holds the next stops of a task until the answer: whether the stop took
-   * effect. A stop with no hold takes effect at once.
+   * Holds the next stops of a task until the answer: whether the agent took
+   * the stop. A stop that it took tells the sink of the stop. A stop with no
+   * hold takes effect at once.
    */
   holdStops(): (took: boolean) => void
   /** The ids of the tasks that `stopTask` got, in order. */
@@ -157,6 +158,7 @@ export function makeFakeDriver(options: {
   const requests: FakeRequest[] = []
   let tasksEnded = 0
   const stoppedTasks: string[] = []
+  let reported: readonly ThreadTask[] = []
   let stopHold: {
     promise: Promise<boolean>
     resolve: (took: boolean) => void
@@ -269,8 +271,12 @@ export function makeFakeDriver(options: {
       tasksEnded += 1
     },
     async stopTask(task) {
+      const known = reported.find((one) => one.id === task)
+      if (known === undefined) return false
       stoppedTasks.push(task)
-      return stopHold === null ? true : stopHold.promise
+      const took = await (stopHold === null ? true : stopHold.promise)
+      if (took) sink.taskStopped({ task, description: known.description })
+      return took
     },
     holdStops() {
       const hold = Promise.withResolvers<boolean>()
@@ -287,6 +293,7 @@ export function makeFakeDriver(options: {
       return id
     },
     reportTasks(list) {
+      reported = list
       sink.tasks(list)
     },
     reportPending(list) {

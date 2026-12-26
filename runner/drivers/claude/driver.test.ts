@@ -645,6 +645,52 @@ describe("the Claude driver", () => {
     await driver.endTasks()
   })
 
+  // Bug: a stop that Claude Code took after the stop grace wrote no stop
+  // line, so the log showed the task as ended by itself, and a retry in the
+  // gap before the next task list could write a second line (re-review of
+  // PR 929).
+  test("a stop that Claude Code takes late tells the sink once", async () => {
+    const record = recordingSink()
+    const answer = Promise.withResolvers<void>()
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnFirstEnd + 1,
+        stopTask: () => answer.promise,
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => true,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+      stopGraceMs: 1,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    const first = driver.stopTask?.(taskTurnShell)
+    expect(await driver.stopTask?.(taskTurnShell)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    answer.resolve()
+    expect(await first).toBe(true)
+    expect(await driver.stopTask?.(taskTurnShell)).toBe(true)
+    expect(fake.calls[0]?.stoppedTasks).toEqual([taskTurnShell])
+    expect(record.calls.filter((c) => c.kind === "taskStopped")).toEqual([
+      {
+        kind: "taskStopped",
+        stopped: { task: taskTurnShell, description: "sleep 3; echo done" },
+      },
+    ])
+    fake.release()
+    await driver.endTasks()
+  })
+
   // Bug: perTaskStopAffordance let a cancel spare a background subagent,
   // which ran on with no turn of the thread, in the mode it started in.
   test("a cancel ends a background subagent", async () => {
