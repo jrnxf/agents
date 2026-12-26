@@ -486,8 +486,12 @@ export type PlaceFile = {
   /** A binary file: git counts no lines in it. */
   binary?: true
   /**
-   * A new text file that the runner did not count: over 8MB, or past the
-   * byte budget of one read. A later read may count it.
+   * A file whose lines the runner did not count, new or not. For example: it
+   * or its old copy is over 8MB, it is past the byte budget of one read, the
+   * runner cannot read it or search its folder, the runner cannot pass its
+   * name to git, the read names too many files for one git call, or the file
+   * has a committed change that the work tree diff does not show. A later
+   * read counts a file that was past the budget.
    */
   uncounted?: true
   /**
