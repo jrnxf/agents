@@ -2,7 +2,7 @@
 // the pull requests with their open card, the changes, the child threads,
 // and the details (spent and context). Pure: no React, no DOM, no clock.
 // The panel in the web app draws what these functions give.
-import { commitShaSchema } from "../protocol"
+import { commitShaSchema, spentOf } from "../protocol"
 import { mailboxOf } from "./delivery"
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
 import { runningTurnOf } from "./thread-turns"
@@ -10,11 +10,12 @@ import { shortAge } from "./threads/band"
 import { byStart } from "./threads/tree"
 
 import type {
-  CostEvent,
+  Entry,
   PlaceChanges,
   PlaceFile,
   StepStartEvent,
   StepUsageEvent,
+  ThreadSpent,
   ThreadTask,
 } from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
@@ -338,6 +339,17 @@ export type ChangedFile = {
   unreadable: boolean
   /** The runner cannot search the folder of the file: it cannot open. */
   unsearchable: boolean
+  /** With `unsearchable`: the index lacks the file, so a commit removes it. */
+  stagedRemoval: boolean
+}
+
+/**
+ * An owner commit can take the file (owner git spec 5.2): its name is valid
+ * text, and git can stat it, or its change is a staged removal that needs
+ * no stat. The commit dialog lists only these files.
+ */
+export function committable(file: ChangedFile): boolean {
+  return !file.unreadable && (!file.unsearchable || file.stagedRemoval)
 }
 
 /**
@@ -371,6 +383,8 @@ export type ChangesPanel =
       list: ThreadChanges
       /** The text of an empty list. */
       empty: string
+      /** The last read failed: the list is from an earlier read. */
+      readFailed: boolean
     }
 
 const NO_FILES: ThreadChanges = { files: [], more: 0 }
@@ -389,6 +403,7 @@ function fileOf(file: PlaceFile): ChangedFile {
     uncommitted: file.uncommitted === true,
     unreadable: file.unreadable === true,
     unsearchable: file.unsearchable === true,
+    stagedRemoval: file.stagedRemoval === true,
   }
 }
 
@@ -413,9 +428,11 @@ export function changesPanel(
       base: null,
       list: NO_FILES,
       empty: NO_CHANGES,
+      readFailed: false,
     }
   }
   const { branch, uncommitted } = changes
+  const readFailed = changes.readFailed === true
   if (branch === undefined) {
     return {
       reading: false,
@@ -424,6 +441,7 @@ export function changesPanel(
       base: null,
       list: { files: uncommitted.files.map(fileOf), more: uncommitted.more },
       empty: NO_CHANGES,
+      readFailed,
     }
   }
   const view = picked ?? "branch"
@@ -439,6 +457,7 @@ export function changesPanel(
       view === "uncommitted" && branch.files.length > 0
         ? "Each change is committed."
         : NO_CHANGES,
+    readFailed,
   }
 }
 
@@ -550,7 +569,12 @@ export function gitStep(
   if (head === undefined || openPullRequest) return NO_STEP
   const { uncommitted, branch } = changes
   let id: GitStepId
-  if (uncommitted.files.length > 0 || uncommitted.more > 0) {
+  // Only a row that the commit dialog lists keeps the commit step: a
+  // staged edit in a closed folder alone would open a dialog of 0 files.
+  if (
+    uncommitted.files.some((file) => committable(fileOf(file))) ||
+    uncommitted.more > 0
+  ) {
     if ((changes.filtered?.length ?? 0) > 0)
       return { kind: "filtered", line: FILTERED_LINE }
     id = "git-commit"
@@ -760,10 +784,6 @@ export function taskMark(
 /** The parts of a log entry that the details read. */
 type PanelEntry = { event: { type: string } }
 
-function isCost(event: { type: string }): event is CostEvent {
-  return event.type === "cost"
-}
-
 function isStepStart(event: { type: string }): event is StepStartEvent {
   return event.type === "step.start"
 }
@@ -773,23 +793,29 @@ function isStepUsage(event: { type: string }): event is StepUsageEvent {
 }
 
 /**
- * What the thread spent: the sum of `cost.queryCostUsd` over the thread,
- * and its count of steps. `totalCostUsd` is a running total of a session,
- * so a sum of it would count each cost again (spec 5.7). The steps are
- * the steps that the turns show, so Spent says what the folds say: a step
- * of a subagent and the answer do not count.
+ * What the thread spent, for the Spent row. The `spent` of the summary
+ * (protocol 5.17) holds the whole thread, so a view that holds only a tail
+ * shows it from the first frame, and the number stays when a page loads.
+ * A source with no `spent` gets the same fold of the log, once the log
+ * reaches `seq` 1. Null: the view cannot know it yet.
  */
 export function threadSpent(
-  entries: readonly PanelEntry[],
-  turns: readonly { steps: readonly unknown[] }[],
-): { usd: number; steps: number } {
-  let usd = 0
-  for (const { event } of entries) {
-    if (isCost(event)) usd += event.queryCostUsd
-  }
-  let steps = 0
-  for (const turn of turns) steps += turn.steps.length
-  return { usd, steps }
+  summary: ThreadSpent | undefined,
+  entries: readonly { event: Entry["event"] }[],
+  tail: boolean,
+): ThreadSpent | null {
+  if (summary !== undefined) return summary
+  if (tail) return null
+  return spentOf(entries.map((entry) => entry.event))
+}
+
+/** "$0.84 · 3 steps". A thread with no cost leaves the dollars out. */
+export function spentText(spent: ThreadSpent): string {
+  const parts = [
+    spent.usd === null ? null : formatUsd(spent.usd),
+    stepsText(spent.steps),
+  ].filter((part) => part !== null)
+  return parts.length === 0 ? "None" : parts.join(" · ")
 }
 
 /** "3 steps", "1 step". Null for no step: a plain text reply has none. */

@@ -642,8 +642,9 @@ describe("the thread host", () => {
       expect(own.at(-1)?.event.type).toBe("result")
     }
     expect(h.turns).toContain(1)
-    // The count of the turns runs one event loop task after the change.
-    await waitFor(() => h.turns.at(-1) === 0, "the count of the turns is 0")
+    // The count runs in a later task (setImmediate), so it can land after
+    // the state reads idle.
+    await waitFor(() => h.turns.at(-1) === 0, "the turn count ends at 0")
   })
 
   // Bug: the background shells of a turn outlive Claude Code (runner issue

@@ -592,6 +592,44 @@ describe("the owner commit", () => {
     expect(head(folder)).toBe(before)
   })
 
+  // The bug: a `git mv` out of a closed folder committed only the new path,
+  // so the commit held both copies and the source half stayed staged.
+  test.skipIf(process.getuid?.() === 0)(
+    "a rename out of a closed folder commits whole",
+    async () => {
+      const folder = repository()
+      mkdirSync(join(folder, "sub"))
+      writeFileSync(join(folder, "sub", "g.txt"), "g\n")
+      writeFileSync(join(folder, "sub", "h.txt"), "h\n")
+      git(folder, "add", "-A")
+      git(folder, "commit", "-q", "-m", "sub")
+      git(folder, "mv", "sub/g.txt", "g.txt")
+      chmodSync(join(folder, "sub"), 0o000)
+      try {
+        const changes = await readChanges(folder)
+        expect(changes?.uncommitted.files).toMatchObject([
+          { path: "g.txt" },
+          { path: "sub/g.txt", unsearchable: true, stagedRemoval: true },
+        ])
+
+        expect(await commit(folder, ["g.txt", "sub/g.txt"])).toBeNull()
+        expect(
+          git(
+            folder,
+            "show",
+            "--no-renames",
+            "--name-status",
+            "--format=",
+            "HEAD",
+          ),
+        ).toBe("A\tg.txt\nD\tsub/g.txt")
+        expect(git(folder, "diff", "--cached", "--name-only")).toBe("")
+      } finally {
+        chmodSync(join(folder, "sub"), 0o755)
+      }
+    },
+  )
+
   // The bug: a reset that throws after `update-ref`, here on a config that
   // an agent broke in between, gave the text of the throw. The commit had
   // landed, and the text did not say so.
