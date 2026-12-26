@@ -24,6 +24,7 @@ import { scheduler } from "node:timers/promises"
 
 import {
   ChangesTimeout,
+  dropChangesMemo,
   makeChangesWatch,
   newChangesMemo,
   readChanges,
@@ -291,6 +292,36 @@ describe("readChanges", () => {
       { path: "c.bin", added: 0, removed: 0, binary: true },
     ])
     expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
+  })
+
+  // A read diffs against its own copy of the index. A copy that missed a
+  // later write of the index would hide a staged file: `ls-files --others`
+  // no longer lists it either.
+  test("a read with a memo sees a file staged since the last read, and writes no index", async () => {
+    const folder = repository()
+    const memo = newChangesMemo()
+    try {
+      // A file whose only change is its time makes the next read refresh
+      // the copy.
+      const past = new Date(1_000_000_000_000)
+      utimesSync(join(folder, "a.txt"), past, past)
+      const first = await readChanges(folder, { memo })
+      expect(first?.uncommitted.files).toEqual([])
+      writeFileSync(join(folder, "n.txt"), "new\n")
+      git(folder, "add", "n.txt")
+      const index = readFileSync(join(folder, ".git", "index"))
+
+      const second = await readChanges(folder, { memo })
+
+      expect(second?.uncommitted.files).toEqual([
+        { path: "n.txt", added: 1, removed: 0, new: true },
+      ])
+      expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(
+        true,
+      )
+    } finally {
+      await dropChangesMemo(memo)
+    }
   })
 
   test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
@@ -694,6 +725,7 @@ describe("readChanges", () => {
     const took = performance.now() - started
     const second = await readChanges(folder, { memo })
     clearInterval(tick)
+    await dropChangesMemo(memo)
 
     expect(took).toBeLessThan(2_000)
     expect(gap).toBeLessThan(150)
