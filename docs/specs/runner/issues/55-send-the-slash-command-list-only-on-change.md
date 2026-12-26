@@ -1,6 +1,6 @@
 # The runner sends the slash command list in each session frame
 
-Status: done on branch `fix/command-list-on-change`. Found in the review of PR 755.
+Status: done in PR 958. Found in the review of PR 755.
 
 Spec: [the runner](../spec.md), section 5.3, the driver (the `commands(list)` call).
 
