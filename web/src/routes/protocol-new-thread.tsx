@@ -16,14 +16,17 @@ import {
   repositoryItems,
   repositoryMode,
   createOrRetry,
+  needsTrust,
+  trustedFolders,
+  trustFolder,
   type RepositoryItem,
   type RunsOn,
   type SettingsPort,
   type ThreadCreate,
-  type TrustMarks,
   withLastModel,
 } from "@jrnxf/tiller/chat/client"
-import { useQuery } from "@tanstack/react-query"
+import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
@@ -33,6 +36,7 @@ import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
 import {
   protocolInfoQuery,
   protocolProvidersQuery,
+  protocolRepositoriesQuery,
   protocolThreadsQuery,
 } from "@/api/protocol-source"
 import {
@@ -332,13 +336,11 @@ const NO_SUMMARIES: never[] = []
 export function ProtocolNewThreadPage({
   client,
   settings,
-  trust,
   chooseFolder,
   down,
 }: {
   client: ProtocolClient
   settings: SettingsPort
-  trust: TrustMarks
   /** The folder dialog. Null: the window has none. */
   chooseFolder: ChooseFolder | null
   /** True when the runner did not answer the loader. */
@@ -361,6 +363,14 @@ export function ProtocolNewThreadPage({
     refetchInterval: (query) =>
       whileChecking(query.state.data) || retryDown(query),
   })
+  // The trust marks of the runner. A source with no list gives null, and
+  // the page counts the folders of its threads as trusted (issue 12).
+  const repositoriesQuery = useQuery({
+    ...protocolRepositoriesQuery,
+    queryFn: () => client.repositories(),
+    refetchOnMount: "always",
+  })
+  const queries = useQueryClient()
   const providers = providersQuery.data ?? []
   // The Usage page shares the providers query, so its cache can hold an old
   // error. Only an error from this visit counts.
@@ -390,7 +400,19 @@ export function ProtocolNewThreadPage({
     draft = next
     setTextState(next)
   }
-  const listed = React.useMemo(() => repositoryItems(summaries), [summaries])
+  const rows = repositoriesQuery.data
+  const listed = React.useMemo(
+    () => repositoryItems(summaries, rows ?? []),
+    [summaries, rows],
+  )
+  const trusted = React.useMemo(
+    () =>
+      trustedFolders(
+        rows,
+        repositoryItems(summaries).map((one) => one.folder),
+      ),
+    [rows, summaries],
+  )
   // The folder of the chip: the folder used last when the page opens, then
   // the pick of the owner. A refetch that reorders the list does not move
   // it. A folder that the dialog gave shows before a thread has it.
@@ -450,6 +472,10 @@ export function ProtocolNewThreadPage({
   const places: RunsOn[] = HOST_SPEAKS ? ["mac", "host"] : ["mac"]
 
   const [asking, setAsking] = React.useState(false)
+  // The trust step: the `POST` of the mark, and the line of a refusal that
+  // keeps the dialog open.
+  const [trusting, setTrusting] = React.useState(false)
+  const [trustError, setTrustError] = React.useState<string | null>(null)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const field = React.useRef<HTMLDivElement>(null)
@@ -485,6 +511,14 @@ export function ProtocolNewThreadPage({
       // refusal for this id, so the next Send makes a new command.
       kept.current = null
       if (receipt.state === "refused") {
+        // The mark is gone, or the runner read another path than the page.
+        // The Mac asks again. The phone has no dialog: it shows the reason.
+        if (receipt.reason.code === REFUSAL.folderUntrusted && !phone) {
+          void queries.invalidateQueries(protocolRepositoriesQuery)
+          setTrustError(null)
+          setAsking(true)
+          return
+        }
         setError(receipt.reason.message)
         return
       }
@@ -515,8 +549,32 @@ export function ProtocolNewThreadPage({
 
   function submit() {
     if (item === null || empty || !ready) return
-    if (trust.needsTrust(item.folder)) {
+    if (needsTrust(item.folder, trusted)) {
+      setTrustError(null)
       setAsking(true)
+      return
+    }
+    void start()
+  }
+
+  /** "Trust and start": the mark on the runner first, then the thread. */
+  async function trustAndStart(folder: string) {
+    if (trusting) return
+    setTrusting(true)
+    setTrustError(null)
+    const outcome = await trustFolder(folder, (path) =>
+      client.addRepository(path, true),
+    )
+    setTrusting(false)
+    void queries.invalidateQueries(protocolRepositoriesQuery)
+    if (outcome.kind === "stay") {
+      setTrustError(outcome.message)
+      return
+    }
+    setAsking(false)
+    if (outcome.kind === "close") {
+      setError(outcome.message)
+      field.current?.focus()
       return
     }
     void start()
@@ -548,7 +606,7 @@ export function ProtocolNewThreadPage({
   // shows "No repository yet" (rare, and as on main). A runner that is down
   // says nothing of the list, so the last shape stays.
   const firstNeedsTrust =
-    first !== undefined && phone && trust.needsTrust(first.folder)
+    first !== undefined && phone && needsTrust(first.folder, trusted)
   const phoneShape = React.useMemo<PhoneShape | null>(
     () =>
       !phone || missing
@@ -593,7 +651,7 @@ export function ProtocolNewThreadPage({
   )
 
   if (phone) {
-    const untrusted = item !== null && trust.needsTrust(item.folder)
+    const untrusted = item !== null && needsTrust(item.folder, trusted)
     const noRepository = listed.length === 0 && unreachable === null
     return (
       <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
@@ -761,15 +819,13 @@ export function ProtocolNewThreadPage({
       </div>
       <TrustDialog
         folder={asking ? (item?.folder ?? null) : null}
+        pending={trusting}
+        error={trustError}
         onCancel={() => {
           setAsking(false)
           field.current?.focus()
         }}
-        onTrust={(folder) => {
-          trust.trust(folder)
-          setAsking(false)
-          void start()
-        }}
+        onTrust={(folder) => void trustAndStart(folder)}
       />
     </div>
   )
@@ -781,10 +837,16 @@ export function ProtocolNewThreadPage({
  */
 function TrustDialog({
   folder,
+  pending,
+  error,
   onCancel,
   onTrust,
 }: {
   folder: string | null
+  /** The mark is on its way to the runner. */
+  pending: boolean
+  /** The refusal of the runner that keeps the dialog open. */
+  error: string | null
   onCancel: () => void
   onTrust: (folder: string) => void
 }) {
@@ -808,11 +870,21 @@ function TrustDialog({
             The agent runs the hooks and the MCP servers of this repository on
             its first turn. Only trust a folder whose code you know.
           </AlertDialogDescription>
+          {error !== null && (
+            <p
+              role="alert"
+              data-slot="new-thread-trust-error"
+              className="text-sm text-destructive"
+            >
+              {error}
+            </p>
+          )}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <Button
             autoFocus
+            disabled={pending}
             onClick={() => {
               if (folder !== null) onTrust(folder)
             }}

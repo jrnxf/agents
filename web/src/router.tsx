@@ -18,7 +18,7 @@ import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { startPlanLimits } from "@/api/limits"
-import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
+import { appChooseFolder, appSettings } from "@/api/new-thread-ports"
 import {
   chipAgents,
   openingAgent,
@@ -218,7 +218,6 @@ function NewThreadBody({
       <ProtocolNewThreadPage
         client={client}
         settings={appSettings}
-        trust={appTrust}
         chooseFolder={appChooseFolder}
         down={down}
       />

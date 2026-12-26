@@ -37,7 +37,6 @@
 // a timeout, a missing part or an error in the page. A page error stops the
 // check at once and prints its stack.
 
-import { TRUST_KEY } from "@jrnxf/tiller/chat/client"
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
 import { mkdir, writeFile } from "node:fs/promises"
@@ -140,8 +139,14 @@ const RUN: Screen = {
   everySkeleton: true,
 }
 
-// The trusted folders of the page: the root holds every folder.
-const TRUST_ALL = `localStorage.setItem(${JSON.stringify(TRUST_KEY)}, '["/"]')`
+// Marks each folder on the fake runner of the page: the root holds every
+// folder. The fake source loads late, so this waits for it.
+const TRUST_ALL = `(() => {
+  const mark = () => globalThis.fakeThreadSource
+    ? globalThis.fakeThreadSource.trustAll()
+    : setTimeout(mark, 10)
+  mark()
+})()`
 
 // The fake repository whose name --long makes long.
 const SHORT_NAME = "example/race-timer"

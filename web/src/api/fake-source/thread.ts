@@ -33,6 +33,7 @@ import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { fakeModels } from "./providers"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
 import { playReply, resultEvent, runningTurn, stopReply } from "./reply"
+import { untrustedCreate } from "./repositories"
 import { runnerState } from "./store"
 
 import type { FakeStore, FakeThread, ThreadFrame } from "./store"
@@ -606,6 +607,9 @@ async function commands(
         ),
       )
     }
+    // As `runner/thread/host.ts`: no thread in a folder with no mark.
+    const untrusted = untrustedCreate(store, command)
+    if (untrusted !== null) return Response.json(untrusted)
     const made = create(store, command)
     made.thread.kept.set(command.id, { command, receipt: made.receipt })
     return Response.json(made.receipt)

@@ -43,6 +43,9 @@ export * from "./question-card"
 export * from "./new-thread"
 export * from "./settings"
 export * from "./trust"
+// The repository list of the runner and its trust marks (thread screens
+// issue 12).
+export * from "./repositories"
 
 // The agent's plan (thread screens issue 08): the plan line above the
 // composer.
