@@ -60,6 +60,7 @@ import {
   ConversationItem,
   ConversationProvider,
   END_SLACK_PX,
+  useConversationFollow,
   useConversationScroller,
   useEndInFrame,
 } from "@/components/ai/conversation"
@@ -118,8 +119,10 @@ export type ThreadViewState = {
   /**
    * Scrolls the conversation to its end, where it follows the newest entry
    * again. The composer calls it at each send, and the panel at "Ask to fix".
+   * It returns a call that puts the place before it back, for a send that
+   * the runner refused.
    */
-  toEnd: () => void
+  toEnd: () => () => void
   /**
    * The provider of the thread, from its `thread.start` or else from its
    * summary, or null when the view has neither.
@@ -970,20 +973,37 @@ function AfterComposer({
 function SendScroll({
   scrollRef,
   onSend,
+  viewport,
 }: {
-  scrollRef: React.RefObject<(() => void) | null>
+  scrollRef: React.RefObject<(() => () => void) | null>
   onSend: () => void
+  viewport: React.RefObject<HTMLDivElement | null>
 }) {
-  const { scrollToEnd } = useConversationScroller()
+  const { scrollToEnd, stopFollow } = useConversationScroller()
+  const follow = useConversationFollow()
   React.useLayoutEffect(() => {
     scrollRef.current = () => {
+      const view = viewport.current
+      const top = view?.scrollTop ?? 0
+      const was = follow?.current ?? "end"
       onSend()
       scrollToEnd({ behavior: "auto" })
+      // The way back of a refused send (thread-screens 31): the place the
+      // owner read, unless the view followed the end before, or the owner
+      // moved it since.
+      return () => {
+        if (view === null || follow === null) return
+        if (was === "end" || follow.current !== "end") return
+        // Before the move up: the scroller leaves the follow only by its
+        // own call while its follow scroll of the last entry runs.
+        stopFollow()
+        view.scrollTop = top
+      }
     }
     return () => {
       scrollRef.current = null
     }
-  }, [scrollRef, scrollToEnd, onSend])
+  }, [scrollRef, scrollToEnd, stopFollow, onSend, viewport, follow])
   return null
 }
 
@@ -1006,7 +1026,7 @@ function Turns({
   jump: { turn: string | undefined; key: string } | undefined
   endScrollRef: React.RefObject<(() => void) | null>
   /** Set to the scroll to the end of a send. */
-  sendScrollRef: React.RefObject<(() => void) | null>
+  sendScrollRef: React.RefObject<(() => () => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -1187,7 +1207,11 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      <SendScroll scrollRef={sendScrollRef} onSend={restored} />
+      <SendScroll
+        scrollRef={sendScrollRef}
+        onSend={restored}
+        viewport={viewport}
+      />
       {opensAt && restoring && (
         <RestoreScroll
           anchor={jump === undefined ? restore : jump.turn}
@@ -1280,8 +1304,11 @@ export function ThreadView({
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const moreButton = React.useRef<HTMLButtonElement>(null)
-  const sendScrollRef = React.useRef<(() => void) | null>(null)
-  const toEnd = React.useCallback(() => sendScrollRef.current?.(), [])
+  const sendScrollRef = React.useRef<(() => () => void) | null>(null)
+  const toEnd = React.useCallback(
+    () => sendScrollRef.current?.() ?? (() => {}),
+    [],
+  )
   const context = React.useMemo(
     () => ({ log, info, now, turns, toEnd }),
     [log, info, now, turns, toEnd],
