@@ -1,5 +1,6 @@
 // The path rule of the trust mark (runner spec 5.11). The store's first-start
 // step and the repository list share it.
+import { quotedName } from "@jrnxf/tiller/chat/protocol"
 import {
   closeSync,
   constants,
@@ -101,13 +102,17 @@ export type Failure = {
     | "unreadable"
     | "name"
     | "many"
+    | "shared"
+    | "slow"
+    | "config"
     | "git"
   path: string
 }
 
 /** The cause of a refusal, as the text of the owner gives it. */
 export function failureText(failure: Failure): string {
-  const path = failure.path
+  // A name in the path can hold a line break or a bidi control.
+  const path = quotedName(failure.path)
   switch (failure.reason) {
     case "home":
       return `${path} is the home folder or a folder above it, and a mark there trusts too much. Trust the folder of one project.`
@@ -116,9 +121,11 @@ export function failureText(failure: Failure): string {
     case "temp":
       return `${path} is in the temp folder or holds it, and each sandboxed agent can write there. Move the project out of the temp folder.`
     case "owner":
-      return `another user owns ${path}. Make the runner's user its owner, then try again.`
+      return `another user owns ${path}. Move the project to a folder that the runner's user owns, or make that user its owner, then try again.`
     case "writable":
       return `another user can write ${path}. Remove the write bits of the group and of others, such as with chmod go-w, then try again.`
+    case "shared":
+      return `another user can write ${path}, a folder of root that is shared on purpose. Move the project to a folder that only the runner's user can write.`
     case "acl":
       return `an ACL lets another user write ${path}, a folder above it or a file in it. Remove that ACL entry, then try again.`
     case "unreadable":
@@ -127,8 +134,12 @@ export function failureText(failure: Failure): string {
       return `${path} holds a name that is not valid UTF-8. Rename it, then try again.`
     case "many":
       return `${path} holds more than ${LOADED_LIMIT} entries that Claude Code or git loads, and the check reads no more.`
+    case "slow":
+      return `the check of the submodules of ${path} took more than ${SUBMODULE_MS / 1000}s and stopped.`
+    case "config":
+      return `the runner cannot read the git config of ${path}, or it holds a key that the check does not take.`
     case "git":
-      return `a part of the git setup of ${path} failed the check, such as a git folder, a pointer file or a path in its config.`
+      return `a part of the git setup of ${path} failed the check, or took too long, such as a git folder or a pointer file.`
   }
 }
 
@@ -155,7 +166,11 @@ function alone(
   const uid = process.getuid?.()
   const owner =
     uid !== undefined && stat.uid !== uid && !(root && stat.uid === 0)
-  return fail(check, owner ? "owner" : "writable", path)
+  if (owner) return fail(check, "owner", path)
+  // The owner takes the write bits only of a folder of its own: a folder
+  // of root that each user can write, such as /private/tmp, is shared on
+  // purpose.
+  return fail(check, stat.uid === uid ? "writable" : "shared", path)
 }
 
 /**
@@ -685,9 +700,14 @@ function newModules(): Modules {
   }
 }
 
-/** True when the submodule part of the check ran past its time. */
-function late(modules: Modules): boolean {
-  return Date.now() > modules.until
+/**
+ * True when the submodule part of the check ran past its time, with the
+ * cause kept for the folder `path`.
+ */
+function late(modules: Modules, check: Check, path: string): boolean {
+  if (Date.now() <= modules.until) return false
+  fail(check, "slow", path)
+  return true
 }
 
 /**
@@ -704,7 +724,7 @@ function late(modules: Modules): boolean {
  * time.
  */
 function ownModules(folder: string, check: Check, modules: Modules): boolean {
-  if (late(modules)) return false
+  if (late(modules, check, folder)) return false
   const found = target(folder, check)
   if (found === "missing") return true
   if (found === null || !ownFound(found, check)) return false
@@ -733,7 +753,7 @@ function ownModules(folder: string, check: Check, modules: Modules): boolean {
   }
   try {
     for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
-      if (late(modules)) return false
+      if (late(modules, check, root)) return false
       // Bun decodes a bad byte to U+FFFD, so the path would find nothing.
       if (entry.name.includes("\uFFFD")) return false
       check.left -= 1
@@ -772,7 +792,7 @@ function ownSubmodules(
   if (paths === null) return false
   const inside = [join(own, "modules"), join(common, "modules")]
   for (const path of paths) {
-    if (late(modules)) return false
+    if (late(modules, check, top)) return false
     const found = targetOf(top, path, check)
     if (found === null) return false
     // A path that is not valid UTF-8 fails `submodulePaths`, not here.
@@ -1021,11 +1041,11 @@ function ownConfig(
   unused = false,
 ): boolean {
   const text = readConfig(base, gitDir)
-  if (text === null) return false
+  if (text === null) return fail(check, "config", base)
   const legacy = legacyRemotes(common)
-  if (legacy === null) return false
+  if (legacy === null) return fail(check, "config", base)
   const named = configPaths(text, homedir(), legacy.addresses)
-  if (named.unsafe) return false
+  if (named.unsafe) return fail(check, "config", base)
   const ask = (one: Setting & { value: string }) => {
     const has = check.asks.some(
       (it) =>
@@ -1277,7 +1297,7 @@ function ownGit(
   // runs in the folder of the agent, or at the root of the work tree (an
   // alias with `!`), so a relative word counts from both.
   const base = top ?? own
-  if (late(modules)) return false
+  if (late(modules, check, base)) return false
   if (
     !ownConfig(base, repository.gitDir, common, new Set([real, base]), check)
   ) {
@@ -1285,7 +1305,7 @@ function ownGit(
   }
   modules.configured.add(own)
   if (top !== null) {
-    if (late(modules)) return false
+    if (late(modules, check, top)) return false
     if (!ownSubmodules(top, repository.gitDir, own, common, check, modules)) {
       return false
     }
@@ -1296,7 +1316,7 @@ function ownGit(
   // with no `..` counts from here and from the git folder (`ownConfig`).
   for (let root = modules.pending.pop(); root !== undefined;) {
     if (!modules.configured.has(root)) {
-      if (late(modules)) return false
+      if (late(modules, check, root)) return false
       modules.configured.add(root)
       if (
         !ownConfig(root, root, root, new Set([real, base, root]), check, true)

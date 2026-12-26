@@ -206,8 +206,9 @@ export function makeRepositories(
       // A mark that trusts the folder wins, then a thread that can write
       // its git folder, then a shell setting of its repository.
       let asks: (Setting & { value: string })[] | null = null
-      // The cause of the first mark that covers the folder and refuses it.
-      let failed: Failure | null = null
+      // The cause of the deepest mark that covers the folder and refuses
+      // it: its check is the one nearest the folder.
+      let failed: { cause: Failure; depth: number } | null = null
       for (const row of store.repositories()) {
         if (row.trustedAt === null) continue
         const owned = ownPath(real, row.folder, writer)
@@ -220,14 +221,19 @@ export function makeRepositories(
           }
         }
         if (asks === null && owned.asks !== undefined) asks = owned.asks
-        failed ??= owned.failed ?? null
+        if (
+          owned.failed !== undefined &&
+          (failed === null || row.folder.length > failed.depth)
+        ) {
+          failed = { cause: owned.failed, depth: row.folder.length }
+        }
       }
       if (exposed !== null) return { kind: "exposed", folder: real, ...exposed }
       if (asks !== null)
         return { kind: "commands", folder: real, settings: asks }
       return failed === null
         ? { kind: "untrusted" }
-        : { kind: "untrusted", failed }
+        : { kind: "untrusted", failed: failed.cause }
     },
 
     // The row comes first, and the read of git after it only updates it:

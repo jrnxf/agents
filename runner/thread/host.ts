@@ -14,7 +14,7 @@
 import {
   decide,
   effortOption,
-  HIDDEN_CHAR,
+  quotedName,
   REFUSAL,
   type AttachmentCapability,
   type AttachmentRef,
@@ -702,24 +702,6 @@ function listed(words: readonly string[]): string {
 }
 
 /**
- * The name as it is, or in double quotes with each hidden character as
- * `\uXXXX`, as git quotes a path (`core.quotePath`): a key or a file name
- * can hold a line break, a terminal escape or a bidi control.
- */
-function quoted(name: string): string {
-  if (!HIDDEN_CHAR.test(name)) return name
-  const body = name
-    .replaceAll(/["\\]/g, "\\$&")
-    .replaceAll(new RegExp(HIDDEN_CHAR.source, "gu"), (char) =>
-      // Each UTF-16 unit, as JSON writes it.
-      [...Array(char.length).keys()]
-        .map((at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`)
-        .join(""),
-    )
-  return `"${body}"`
-}
-
-/**
  * The room for the names of the settings in a refusal, in characters. It
  * holds one setting with a file at the longest path that macOS takes
  * (PATH_MAX, 1024 bytes). The text says how many settings it leaves out.
@@ -741,13 +723,13 @@ function lineParts(settings: readonly Setting[]): string[] {
   }
   return [...files].map(
     ([file, keys]) =>
-      `each ${listed(keys.map(quoted))} line from ${quoted(file)}`,
+      `each ${listed(keys.map(quotedName))} line from ${quotedName(file)}`,
   )
 }
 
 /** The unique keys of the settings, quoted, in config order. */
 function keysOf(settings: readonly Setting[]): string[] {
-  return [...new Set(settings.map((setting) => setting.key))].map(quoted)
+  return [...new Set(settings.map((setting) => setting.key))].map(quotedName)
 }
 
 /**
@@ -774,7 +756,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     // owner to trust it again would ask for a mark that is there already.
     if (trust.failed === undefined) return untrustedRefusal
     return {
-      code: REFUSAL.folderUntrusted,
+      code: REFUSAL.folderCheckFailed,
       message: `This folder failed the trust check: ${failureText(trust.failed)}`,
     }
   }
@@ -810,7 +792,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     }
   }
   const { settings, file } = trust
-  const writer = quoted(trust.writer)
+  const writer = quotedName(trust.writer)
   const shown = fitting(settings)
   const left = settings.length - shown.length
   const keys = keysOf(shown)
@@ -838,7 +820,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (file !== undefined) {
     return {
       code: REFUSAL.gitFolderExposed,
-      message: `A thread in ${writer} can write the repository that ${quoted(file)} names as a remote. Archive or delete that thread, or remove that file.`,
+      message: `A thread in ${writer} can write the repository that ${quotedName(file)} names as a remote. Archive or delete that thread, or remove that file.`,
     }
   }
   if (trust.writer === trust.folder) {

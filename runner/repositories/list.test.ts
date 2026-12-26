@@ -45,7 +45,7 @@ import { openStore, STORE_FILE, type Store } from "../store/store"
 import { FolderTooWide, makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
 import { aclWrite, privateGroup } from "./owner"
-import { canHoldMark, LOADED_LIMIT } from "./path"
+import { canHoldMark, failureText, LOADED_LIMIT } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -236,7 +236,7 @@ async function until(ready: () => boolean): Promise<void> {
 }
 
 describe("the trust mark", () => {
-  test("a marked folder that another user can write asks the owner to trust it", async () => {
+  test("a marked folder that another user can write names the cause, not a new trust", async () => {
     // Runner issue 43: the trust rule found the cause, then dropped it. The
     // refusal asked the owner to trust a folder that had a mark already, and
     // the refusal of the mark named example causes, not the one that applied.
@@ -247,7 +247,7 @@ describe("the trust mark", () => {
     try {
       const receipt = await h.core.command(create(h.core, folder))
       expect(receipt.state === "refused" ? receipt.reason : null).toEqual({
-        code: REFUSAL.folderUntrusted,
+        code: REFUSAL.folderCheckFailed,
         message: `This folder failed the trust check: another user can write ${folder}. Remove the write bits of the group and of others, such as with chmod go-w, then try again.`,
       })
       const row = h.core.repositories
@@ -683,7 +683,7 @@ describe("the trust mark", () => {
     for (const folder of [middle, leaf]) {
       chmodSync(folder, 0o777)
       expect(refusal(await h.core.command(create(h.core, leaf)))).toBe(
-        REFUSAL.folderUntrusted,
+        REFUSAL.folderCheckFailed,
       )
       chmodSync(folder, 0o755)
     }
@@ -1872,7 +1872,7 @@ describe("the trust mark", () => {
           '[protocol "ext"]\n\tallow = always\n' +
           form(folder),
       )
-      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("git")
+      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("config")
     },
   )
 
@@ -1892,7 +1892,7 @@ describe("the trust mark", () => {
       expect(canHoldMark(folder, { underHome: false })).toBeNull()
       const config = join(folder, ".git", "config")
       writeFileSync(config, readFileSync(config, "utf8") + form)
-      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("git")
+      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("config")
     },
   )
 
@@ -3557,4 +3557,12 @@ describe("the marks of the first start", () => {
 
     expect(await list(h)).toEqual([])
   })
+})
+
+// Another user names the entries of a folder that they can write, so a name
+// with a bidi control or a line break must not change the refusal text.
+test("a trust refusal quotes a path with a hidden character", () => {
+  expect(
+    failureText({ reason: "writable", path: "/home/user/a\u202e\nb" }),
+  ).toStartWith('another user can write "/home/user/a\\u202e\\u000ab".')
 })
