@@ -9,7 +9,6 @@ import {
   type AppSettings,
   type RunsOn,
 } from "@jrnxf/tiller/chat/client"
-import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
@@ -18,13 +17,8 @@ import {
   RUNS_ON_LABELS,
   useAppSettings,
 } from "@/api/new-thread-ports"
-import {
-  repositoryImagesQuery,
-  repositoryMarksQuery,
-  sidebarQuery,
-} from "@/api/queries"
-import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
-import { useThreadListSnapshot } from "@/app/thread-list"
+import { type RepositoryRow } from "@/api/workspace-view"
+import { useRepositoryRows } from "@/app/repository-rows"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { Button } from "@/components/ui/button"
@@ -233,46 +227,18 @@ function Head() {
   )
 }
 
-function useProfileWaits() {
-  const { data } = useQuery({
-    ...sidebarQuery,
-    enabled: readsHost,
-    select: (sidebar) =>
-      sidebar.profiles.map((need) => need.repository.toLowerCase()),
-  })
-  return React.useMemo(() => new Set(data), [data])
-}
-
 export function RepositoriesScreen() {
-  const waits = useProfileWaits()
-  const snapshot = useThreadListSnapshot()
-  const { data: marks, isPending: marksPending } = useQuery({
-    ...repositoryMarksQuery,
-    enabled: readsHost,
-  })
+  const { rows, settled, waits, images, imagesFailed } = useRepositoryRows()
   const settings = useAppSettings()
-  const { data: images, isError } = useQuery({
-    ...repositoryImagesQuery,
-    enabled: readsHost,
-  })
-  const rows = React.useMemo(
-    () =>
-      repositoryRows(snapshot.groups, [
-        ...(marks ?? []).map((mark) => mark.repository),
-        ...Object.keys(images ?? {}),
-        ...waits,
-      ]),
-    [snapshot.groups, marks, images, waits],
-  )
   function imageFor(row: RepositoryRow): ImageStatus {
     const key = row.repository?.toLowerCase()
     if (!key) return null
     if (waits.has(key)) return { state: "waits" }
-    if (isError) return null
+    if (imagesFailed) return null
     return images === undefined ? undefined : (images[key] ?? { state: "none" })
   }
-  if (!snapshot.loaded || (readsHost && marksPending))
-    return <RepositoriesSkeleton />
+  // The rows wait for each read, so none comes in under the owner's pointer.
+  if (!settled) return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories" />

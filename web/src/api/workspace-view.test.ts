@@ -89,12 +89,23 @@ describe("repositoryRows", () => {
         group({ repository: "acme/web", folder: "/home/user/web" }, 2),
         group({ folder: "/home/user/sketches" }, 1),
       ],
-      ["acme/web", "acme/api"],
+      { marks: ["acme/web", "acme/api"], images: [], waits: [] },
     )
     expect(rows.map((row) => [row.label, row.repository, row.open])).toEqual([
       ["acme/web", "acme/web", 2],
       ["sketches", null, 1],
       ["acme/api", "acme/api", 0],
     ])
+  })
+
+  // Bug: the Repositories count leaves out a repository that only a waiting
+  // profile or an image names (desktop shell issue 22).
+  test("a repository that only a waiting profile or an image names gets a row", () => {
+    const rows = repositoryRows([], {
+      marks: [],
+      images: ["acme/site"],
+      waits: ["acme/api"],
+    })
+    expect(rows.map((row) => row.repository)).toEqual(["acme/api", "acme/site"])
   })
 })

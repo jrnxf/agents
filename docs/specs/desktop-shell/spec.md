@@ -366,7 +366,7 @@ The needs-you sidebar spec decided which threads need the owner, and why. It had
 A Workspace screen replaces the thread list with a section sidebar. The owner picked this form on 2026-12-20 (section 7):
 
 - A row "‹ Threads" with the open count, which goes back to the list.
-- The group "Workspace" with the five screens. Each shows a short meta at its right: Agents "2 running", Machines a dot for each machine, Usage "41% of week", Repositories a count, Settings the version ("v0.2.0"). The meta of Agents and Usage needs the host API, so it is empty with no hub (section 5.4).
+- The group "Workspace" with the five screens. Each shows a short meta at its right: Agents "2 running", Machines a dot for each machine, Usage "41% of week", Repositories the number of rows of its screen (one shared read, issue 22), Settings the version ("v0.2.0"). The meta of Agents and Usage needs the host API, so it is empty with no hub (section 5.4).
 - A foot line with the state of the hub: "Hub online v0.2.0", or "No hub".
 
 ### 5.13 The Workspace screens

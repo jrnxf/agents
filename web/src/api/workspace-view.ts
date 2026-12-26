@@ -183,15 +183,31 @@ export type RepositoryRow = {
 }
 
 /**
+ * The repositories of the host that no thread may name yet, each list as
+ * the host gives it. Each one is required, so a caller cannot leave one out
+ * (desktop shell issue 22).
+ */
+export type HostRepositories = {
+  /** The repositories with a mark (`/api/repository-marks`). */
+  marks: readonly string[]
+  /** The repositories with a profile image (`?images=1`). */
+  images: readonly string[]
+  /** The repositories whose run profile waits for the owner. */
+  waits: readonly string[]
+}
+
+/**
  * The rows of the Repositories screen: one for each folder in the places of
- * the summaries, plus each repository of the host list that no thread names
- * yet. The groups keep the order of the list, and the host list follows by
- * name.
+ * the summaries, plus each repository of the host that no thread names yet.
+ * The groups keep the order of the list, and the host repositories follow by
+ * name. The screen and the count of its Workspace row both read these rows,
+ * so the two agree.
  */
 export function repositoryRows(
   groups: readonly ThreadGroup[],
-  hostRepositories: readonly string[],
+  host: HostRepositories,
 ): RepositoryRow[] {
+  const hostRepositories = [...host.marks, ...host.images, ...host.waits]
   const rows: RepositoryRow[] = groups.map((group) => {
     const repository = group.place.repository?.trim() ?? ""
     return {
