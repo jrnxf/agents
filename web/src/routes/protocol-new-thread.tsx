@@ -60,6 +60,7 @@ import {
   PhoneHeaderSkeleton,
   PlusSheet,
 } from "@/components/thread/thread-phone"
+import { SetupSteps, TrustDialog } from "@/components/trust-dialog"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -913,6 +914,8 @@ export function ProtocolNewThreadPage({
       <TrustDialog
         folder={asking ? (item?.folder ?? null) : null}
         setup={setup?.setup ?? null}
+        action="Trust and start"
+        slot="new-thread-trust"
         pending={trusting}
         error={trustError}
         onCancel={() => {
@@ -942,112 +945,6 @@ export function ProtocolNewThreadPage({
 }
 
 /**
- * "Trust this folder?": before the first thread in a folder that the owner
- * has not trusted. "Cancel" keeps the draft.
- */
-function TrustDialog({
-  folder,
-  setup,
-  pending,
-  error,
-  onCancel,
-  onTrust,
-}: {
-  folder: string | null
-  /** The setup script of the folder, which "Trust and start" approves. */
-  setup: RepositorySetup | null
-  /** The mark is on its way to the runner. */
-  pending: boolean
-  /** The refusal of the runner that keeps the dialog open. */
-  error: string | null
-  onCancel: () => void
-  onTrust: (folder: string, setup: RepositorySetup | null) => void
-}) {
-  // The path and the steps stay while the dialog closes, so its text does
-  // not jump.
-  const [shown, setShown] = React.useState(folder)
-  if (folder !== null && folder !== shown) setShown(folder)
-  const [steps, setSteps] = React.useState(setup)
-  if (folder !== null && setup !== steps) setSteps(setup)
-  return (
-    <AlertDialog
-      open={folder !== null}
-      onOpenChange={(open) => {
-        if (!open) onCancel()
-      }}
-    >
-      <AlertDialogContent data-slot="new-thread-trust">
-        <AlertDialogHeader>
-          <AlertDialogTitle>Trust this folder?</AlertDialogTitle>
-          <code className="block rounded-md bg-muted px-2 py-1.5 text-left font-mono text-xs break-all">
-            {shown}
-          </code>
-          <AlertDialogDescription>
-            The agent runs the hooks and the MCP servers of this repository on
-            its first turn. Only trust a folder whose code you know.
-          </AlertDialogDescription>
-          {steps !== null && (
-            <>
-              <p className="text-sm text-muted-foreground">
-                It also approves the setup script of new worktrees:
-              </p>
-              <SetupSteps setup={steps} />
-            </>
-          )}
-          {error !== null && (
-            <p
-              role="alert"
-              data-slot="new-thread-trust-error"
-              className="text-sm text-destructive"
-            >
-              {error}
-            </p>
-          )}
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <Button
-            autoFocus
-            disabled={pending}
-            onClick={() => {
-              if (folder !== null) onTrust(folder, setup)
-            }}
-          >
-            Trust and start
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
-
-/** One word of an argv, quoted when a shell would split it. */
-function shellWord(word: string): string {
-  return /^[\w@%+=:,./-]+$/.test(word)
-    ? word
-    : `'${word.replaceAll("'", "'\\''")}'`
-}
-
-/** The steps of a setup script, each with its name and its argv. */
-function SetupSteps({ setup }: { setup: RepositorySetup }) {
-  return (
-    <ol
-      data-slot="new-thread-setup-steps"
-      className="grid max-h-48 w-full gap-1 overflow-y-auto rounded-md bg-muted px-2 py-1.5 text-left"
-    >
-      {setup.steps.map((step, index) => (
-        // The steps are a fixed list: the index is their key.
-        <li key={index} className="min-w-0 text-xs">
-          <span className="font-medium">{step.name}</span>
-          <code className="block font-mono break-all text-muted-foreground">
-            {step.run.map(shellWord).join(" ")}
-          </code>
-        </li>
-      ))}
-    </ol>
-  )
-}
-
 /**
  * "Run this setup script?": before a thread in a folder whose setup script
  * the owner never approved, or that changed after the approval (runner

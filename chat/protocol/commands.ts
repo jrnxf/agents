@@ -231,7 +231,7 @@ export const gitDraftCommandSchema = z.looseObject({
   type: z.literal("git.draft"),
   kind: z.enum(["commit", "pr"]),
   /** For a commit: the ticked paths, from the top of the work tree. */
-  paths: z.array(z.string().min(1)).min(1).optional(),
+  paths: z.array(z.string().min(1)).min(1).max(PLACE_FILES_CAP).optional(),
 })
 
 /** The longest message of an owner commit, in characters. */

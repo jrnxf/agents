@@ -1123,10 +1123,30 @@ export function openStore(options: StoreOptions): Store {
     return turnStarts(rows)
   }
 
-  function threadRow(thread: string) {
-    return run(() =>
-      orm.select().from(threads).where(eq(threads.id, thread)).get(),
+  // Drizzle builds the SQL of a query each time it runs, which costs more
+  // than the read itself on the small reads below. A hub line open reads
+  // each thread once, so these two are built once and run with values.
+  const threadById = orm
+    .select()
+    .from(threads)
+    .where(eq(threads.id, sql.placeholder("thread")))
+    .prepare()
+  const entriesAfter = orm
+    .select({ body: entries.body })
+    .from(entries)
+    .where(
+      and(
+        eq(entries.thread, sql.placeholder("thread")),
+        gt(entries.seq, sql.placeholder("seq")),
+      ),
     )
+    .orderBy(asc(entries.seq))
+    // In SQLite a negative LIMIT means no limit.
+    .limit(sql.placeholder("limit"))
+    .prepare()
+
+  function threadRow(thread: string) {
+    return run(() => threadById.get({ thread }))
   }
 
   const files = attachmentRows(orm)
@@ -1169,15 +1189,12 @@ export function openStore(options: StoreOptions): Store {
       if (cursor.log !== row.logId || cursor.seq > row.lastSeq) {
         return { kind: "reset" }
       }
-      // Lint cannot follow a builder held in a variable, so run it only
-      // inside run(), as below.
-      const query = orm
-        .select({ body: entries.body })
-        .from(entries)
-        .where(and(eq(entries.thread, thread), gt(entries.seq, cursor.seq)))
-        .orderBy(asc(entries.seq))
+      // A commit writes the entries and `last_seq` in one transaction, so
+      // no entry comes after it. A caller at the end of the log (each
+      // thread of a hub line open) needs no read of the entries.
+      if (cursor.seq === row.lastSeq) return { kind: "entries", entries: [] }
       const rows = run(() =>
-        limit === undefined ? query.all() : query.limit(limit).all(),
+        entriesAfter.all({ thread, seq: cursor.seq, limit: limit ?? -1 }),
       )
       return { kind: "entries", entries: parseEntries(rows) }
     },

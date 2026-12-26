@@ -21,6 +21,7 @@ import {
   type ApprovalEvent,
   type ApprovalUpdateEvent,
   type ChatShowEvent,
+  type GitDraft,
   type Command,
   type Cut,
   type DeltaEvent,
@@ -43,6 +44,8 @@ import {
   type ThreadPlace,
   type ThreadStartEvent,
   type ThreadState,
+  type TaskStoppedEvent,
+  type TasksEndedEvent,
   type ThreadTask,
   type ThreadUpdateEvent,
   type ThreadSetup,
@@ -53,12 +56,14 @@ import {
   firstLine,
   isDeviceFrom,
   lastTurnFailed,
+  movesThread,
   notesProblem,
   questionItemsSchema,
   raiseSeen,
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
+  TASK_STOP_RESEND_MS,
 } from "@jrnxf/tiller/chat/protocol"
 import { existsSync } from "node:fs"
 
@@ -272,6 +277,11 @@ export type ThreadHost = {
    */
   worktree(): ThreadWorktree | null
   /**
+   * The options whose change waits for a new agent process, from the last
+   * list of the driver (runner spec 5.13). Empty after the host stopped.
+   */
+  pending(): readonly string[]
+  /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
    */
@@ -328,6 +338,14 @@ export type ThreadHost = {
   readonly deleting: boolean
 }
 
+/** What the owner can do when the turn ends, for a `turn_running` refusal. */
+const TURN_ENDS = {
+  "git.draft": "Draft when it ends.",
+  "git.commit": "Commit when it ends.",
+  "git.push": "Push when it ends.",
+  "pr.create": "Create the pull request when it ends.",
+} as const
+
 export type HostOptions = {
   pullRequest?: (
     command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
@@ -338,9 +356,23 @@ export type HostOptions = {
    * `command_unknown`.
    */
   git?: (
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
     place: ThreadPlace,
   ) => Promise<Refusal | null>
+  /**
+   * Drafts the commit message or the pull request text of a `git.draft`
+   * (owner git spec 5.4). It never throws. Left out, `git.draft` is refused
+   * with `command_unknown`.
+   */
+  draft?: (
+    command: Extract<Command, { type: "git.draft" }>,
+    place: ThreadPlace,
+    /** Aborts the draft: a newer one replaced it, or the host closed. */
+    stop: AbortSignal,
+  ) => Promise<GitDraft>
   store: Store
   /**
    * The trust rule (runner spec 5.11). `thread.create` in a folder that it
@@ -614,15 +646,9 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch and a failed restart are the runner's own facts, not
-  // work of the thread, so an idle thread keeps its place in the sidebar
-  // and its age.
-  if (
-    (event.type !== "pr.link" || event.by !== "branch") &&
-    entry.event.type !== "restart.failed"
-  ) {
-    facts.lastAt = entry.at
-  }
+  // The runner's own facts keep an idle thread in its place in the sidebar
+  // and keep its age (`movesThread`).
+  if (movesThread(entry.event)) facts.lastAt = entry.at
   facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
@@ -1053,6 +1079,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const readers = new Set<HostReader>()
   const opened = trackOpen()
   const changes = watchChanges()
+  /** The owner pushes and pull requests that run, by command id. */
+  const remoteGit = new Map<string, Promise<Receipt>>()
+  /** The last draft of the owner, in memory only (owner git spec 6.2.3). */
+  let gitDraft: GitDraft | null = null
+  // Stops the model call of the draft that runs, when a new one replaces it.
+  let draftStop: AbortController | null = null
   let closed = false
   let deleting = false
   let last: Promise<unknown> = Promise.resolve()
@@ -1082,6 +1114,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /**
+   * The tasks whose stop is out at the driver, by id, with the time it
+   * went, until the driver answers or the task leaves the list. Not in the
+   * store.
+   */
+  const stopping = new Map<string, number>()
+  /** The options that wait for a new agent process. Not in the store. */
+  let pending: readonly string[] = []
   /** The last slash commands of the driver. Not in the store. */
   let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
@@ -1215,6 +1255,38 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     tasks(list) {
       if (closed) return
       tasks = [...list]
+      // A task that left the list can take no second stop.
+      for (const id of stopping.keys()) {
+        if (!tasks.some((task) => task.id === id)) stopping.delete(id)
+      }
+      options.onChange?.()
+    },
+    taskStopped(stopped) {
+      if (closed) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TaskStoppedEvent = { type: "task.stopped", ...stopped }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
+    },
+    tasksEnded(ended) {
+      if (closed || ended.tasks.length === 0) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TasksEndedEvent = { type: "tasks.ended", ...ended }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
+    },
+    pending(list) {
+      if (closed) return
+      const next = [...new Set(list)]
+      if (
+        next.length === pending.length &&
+        next.every((option, i) => option === pending[i])
+      ) {
+        return
+      }
+      pending = next
       options.onChange?.()
     },
     mode(turn, mode) {
@@ -1990,6 +2062,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       queued: queueState.queued,
       ...changesField(),
       ...commandsField(),
+      ...(gitDraft === null ? {} : { gitDraft }),
     }
   }
 
@@ -2035,7 +2108,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     endTurnWaits()
     // The setup steps end with the host, and with a delete (issue 30).
     setupRun?.stop.abort()
+    draftStop?.abort()
     tasks = []
+    stopping.clear()
+    pending = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
@@ -2570,13 +2646,23 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * A git command of the owner (owner git spec 5.2). It is refused while a
    * turn runs or waits for an answer, so no owner commit lands in the
    * middle of a turn, and in a folder that no mark covers, as a message is.
-   * The lane holds it, so no turn starts during it.
+   * The lane holds the commit, so no turn starts during it. A push and a
+   * pull request wait on the network for minutes, so only their checks run
+   * in the lane: the push sends the commit that it read, and a turn that
+   * starts later changes no part of it. Their receipt comes from
+   * `remoteGit`.
    */
   async function ownerGit(
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
   ): Promise<Receipt> {
+    const pending = remoteGit.get(command.id)
+    if (pending !== undefined) return pending
+    const git = options.git
     const reason: Refusal | null =
-      options.git === undefined
+      git === undefined
         ? {
             code: REFUSAL.commandUnknown,
             message: `This runner does not know the command ${command.type}.`,
@@ -2584,12 +2670,102 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         : queueState.turn !== null
           ? {
               code: REFUSAL.turnRunning,
-              message: "A turn runs. Commit when it ends.",
+              message: `A turn runs. ${TURN_ENDS[command.type]}`,
             }
-          : (untrusted() ?? (await options.git(command, facts.place)))
-    const receipt: Receipt = reason
-      ? refused(command, reason)
+          : untrusted()
+    if (reason === null && git !== undefined && command.type !== "git.commit") {
+      const place = facts.place
+      const done = (async (): Promise<Receipt> => {
+        const after = await git(command, place)
+        const receipt: Receipt = after
+          ? refused(command, after)
+          : { command: command.id, state: "accepted" }
+        return serial(async () => {
+          keepReceipt(command, receipt)
+          dropUsedDraft(command.type, receipt)
+          return receipt
+        }).catch(() => receipt)
+      })()
+      remoteGit.set(command.id, done)
+      // A stand-in: `command` gives the receipt of `done`. The lane must not
+      // wait for it, because `done` keeps its receipt in the lane.
+      return { command: command.id, state: "accepted" }
+    }
+    const final =
+      reason ?? (git === undefined ? null : await git(command, facts.place))
+    const receipt: Receipt = final
+      ? refused(command, final)
       : { command: command.id, state: "accepted" }
+    keepReceipt(command, receipt)
+    dropUsedDraft(command.type, receipt)
+    return receipt
+  }
+
+  /**
+   * An accepted commit or pull request used its draft: the state no longer
+   * carries the old text to each device.
+   */
+  function dropUsedDraft(type: Command["type"], receipt: Receipt) {
+    if (receipt.state !== "accepted" || gitDraft === null || closed) return
+    const used =
+      (type === "git.commit" && gitDraft.kind === "commit") ||
+      (type === "pr.create" && gitDraft.kind === "pr")
+    if (!used) return
+    draftStop?.abort()
+    gitDraft = null
+    emit({ type: "state", state: state() })
+  }
+
+  /**
+   * A draft of the owner (owner git spec 5.4). The model call runs outside
+   * the lane, for up to 15s, and holds no turn. `gitDraft` shows
+   * `drafting` at once, then `ready` or `failed`. A new draft replaces the
+   * last one, and the answer of a replaced one is dropped. The draft lives
+   * in memory (decision 6.2.3): a restart drops it.
+   */
+  function ownerDraft(
+    command: Extract<Command, { type: "git.draft" }>,
+  ): Receipt {
+    const draft = options.draft
+    const reason: Refusal | null =
+      draft === undefined
+        ? {
+            code: REFUSAL.commandUnknown,
+            message: `This runner does not know the command ${command.type}.`,
+          }
+        : queueState.turn !== null
+          ? {
+              code: REFUSAL.turnRunning,
+              message: `A turn runs. ${TURN_ENDS[command.type]}`,
+            }
+          : untrusted()
+    if (reason !== null || draft === undefined) {
+      const receipt = refused(
+        command,
+        reason ?? { code: REFUSAL.commandUnknown, message: "" },
+      )
+      keepReceipt(command, receipt)
+      return receipt
+    }
+    gitDraft = {
+      kind: command.kind,
+      command: command.id,
+      state: "drafting",
+      ...(command.kind === "commit" && command.paths !== undefined
+        ? { paths: command.paths }
+        : {}),
+    }
+    emit({ type: "state", state: state() })
+    draftStop?.abort()
+    const stop = new AbortController()
+    draftStop = stop
+    void draft(command, facts.place, stop.signal).then((done) => {
+      if (draftStop === stop) draftStop = null
+      if (closed || gitDraft?.command !== command.id) return
+      gitDraft = done
+      emit({ type: "state", state: state() })
+    })
+    const receipt: Receipt = { command: command.id, state: "accepted" }
     keepReceipt(command, receipt)
     return receipt
   }
@@ -2901,8 +3077,31 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // has no effect (runner spec 5.13).
         // The stop changes no state of the thread, so it runs outside the
         // lane: a slow stop holds no other command.
-        if (tasks.some((task) => task.id === command.task)) {
-          void driver?.stopTask?.(command.task).catch(() => undefined)
+        // When the stop takes effect, the driver tells `taskStopped`, and
+        // one `task.stopped` entry names the task: Claude Code starts no
+        // turn for it, so the log shows the stop of the owner only by this
+        // entry (thread screens issue 13). The driver writes one entry for
+        // a task, however many stops took. A second `task.stop` while one
+        // is out reaches the driver only after `TASK_STOP_RESEND_MS`: a
+        // double click sends one stop. The panel lets the owner stop the
+        // task again only after the longer `TASK_STOP_WAIT_MS` from the
+        // click, so a stop sent again always goes, also when the first one
+        // reached the host late. The wait reads the monotonic clock, so a
+        // step of the wall clock does not change it.
+        const known = tasks.find((task) => task.id === command.task)
+        const at = performance.now()
+        const went = known === undefined ? undefined : stopping.get(known.id)
+        if (
+          known !== undefined &&
+          driver?.stopTask !== undefined &&
+          (went === undefined || at - went >= TASK_STOP_RESEND_MS)
+        ) {
+          const id = known.id
+          stopping.set(id, at)
+          const done = () => {
+            if (stopping.get(id) === at) stopping.delete(id)
+          }
+          void driver.stopTask(command.task).then(done, done)
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)
@@ -2924,19 +3123,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "git.commit":
-        return ownerGit(command)
-      // The owner's git buttons (owner git issue 01): owner git issues 03
-      // and 04 add these handlers.
-      case "git.draft":
       case "git.push":
-      case "pr.create": {
-        const receipt = refused(command, {
-          code: REFUSAL.commandUnknown,
-          message: `This runner does not know the command ${command.type}.`,
-        })
-        keepReceipt(command, receipt)
-        return receipt
-      }
+      case "pr.create":
+        return ownerGit(command)
+      // The owner's git buttons (owner git issue 01): owner git issue 04
+      // adds this handler.
+      case "git.draft":
+        return ownerDraft(command)
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
@@ -3368,12 +3561,29 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   return {
     thread,
-    command: (command) =>
-      command.type === "thread.update" &&
-      command.archived === true &&
-      ownWorktree !== null
-        ? archiveCommand(command)
-        : serial(() => run(command)),
+    command: async (command) => {
+      // An archive of a thread with its own worktree snapshots the worktree
+      // first (runner issue 14).
+      if (
+        command.type === "thread.update" &&
+        command.archived === true &&
+        ownWorktree !== null
+      )
+        return archiveCommand(command)
+      // A push or a pull request of the owner that still runs: its receipt
+      // comes when it ends, outside the lane.
+      const pending = remoteGit.get(command.id)
+      if (pending !== undefined) return pending
+      const receipt = await serial(() => run(command))
+      const later = remoteGit.get(command.id)
+      if (later === undefined) return receipt
+      try {
+        return await later
+      } finally {
+        // The receipt is kept now, so a retry reads it from `kept`.
+        remoteGit.delete(command.id)
+      }
+    },
     recover: (input) =>
       serial(async () => {
         recovering = true
@@ -3422,6 +3632,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     startsLater,
     tasks: () => tasks,
     worktree: worktreeSummary,
+    pending: () => pending,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

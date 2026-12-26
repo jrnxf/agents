@@ -22,6 +22,7 @@ function isSent(value: unknown): value is SentCommand {
     typeof v.command === "string" &&
     typeof v.draft === "string" &&
     typeof v.listed === "boolean" &&
+    (v.handed === undefined || typeof v.handed === "boolean") &&
     (v.queuedAt === undefined || typeof v.queuedAt === "number")
   )
 }
@@ -109,6 +110,22 @@ export function markListed(thread: string, commands: readonly string[]) {
   write(thread, (list) =>
     list.some(fresh)
       ? list.map((s) => (fresh(s) ? { ...s, listed: true } : s))
+      : null,
+  )
+}
+
+/**
+ * Marks the commands that left the waiting state on the hub: a frame listed
+ * them as sent or refused, or the hub refused a take back as sent. Nothing
+ * clears the mark: a tab with an older frame that cleared it would start a
+ * write loop with a tab that sets it, through the `storage` event.
+ */
+export function markHanded(thread: string, commands: readonly string[]) {
+  const fresh = (s: SentCommand) =>
+    s.handed !== true && commands.includes(s.command)
+  write(thread, (list) =>
+    list.some(fresh)
+      ? list.map((s) => (fresh(s) ? { ...s, listed: true, handed: true } : s))
       : null,
   )
 }
