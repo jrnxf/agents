@@ -1309,15 +1309,17 @@ describe("the Claude driver", () => {
   // `d[x]` stayed writable. Live runs: a backslash escape stops the Write
   // tool but not the Bash sandbox, and `?` stops both.
   test("a glob character in the last folder of the data folder still denies it", () => {
-    expect(denyWrite("/home/user/a[gents]*")).toEqual([
-      "Edit(//home/user/a?gents??/**)",
+    expect(denyWrite(join(FAKE_HOME, "a[gents]*"))).toEqual([
+      `Edit(/${join(FAKE_HOME, "a?gents??")}/**)`,
     ])
   })
 
   // A glob character above the last folder leaves that folder free to move
   // out from under the rule, so the runner refuses to start.
   test("a data folder with a glob character above its last folder is refused", () => {
-    expect(() => denyWrite("/home/user/d[x]/agents")).toThrow(DataFolderRefused)
+    expect(() => denyWrite(join(FAKE_HOME, "d[x]", "agents"))).toThrow(
+      DataFolderRefused,
+    )
   })
 
   // Bug: the agent writes a file named `files`, and each later turn of the
