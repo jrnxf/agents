@@ -366,6 +366,14 @@ export const threadTaskSchema = z.looseObject({
 })
 export type ThreadTask = z.infer<typeof threadTaskSchema>
 
+/** The `worktree` of a summary (runner spec 5.12). */
+export const threadWorktreeSchema = z.looseObject({
+  changed: z.number().int().nonnegative(),
+  ahead: z.number().int().nonnegative().nullable(),
+  removed: z.boolean(),
+})
+export type ThreadWorktree = z.infer<typeof threadWorktreeSchema>
+
 /**
  * One thread in the list of threads: `GET /v1/threads`, `GET
  * /v1/threads/events`, and the `index` frame of the line. A runner leaves
@@ -415,6 +423,13 @@ export const threadSummarySchema = z.looseObject({
    * the order that the agent lists them. A source with none leaves it out.
    */
   tasks: z.array(threadTaskSchema).optional(),
+  /**
+   * The changes of a worktree place (runner spec 5.12), read at the end of
+   * each turn: the count of changed files, the count of commits ahead of
+   * the upstream branch (null with no upstream), and whether the folder is
+   * gone. A thread that runs in no worktree leaves it out.
+   */
+  worktree: threadWorktreeSchema.optional(),
   /**
    * The options whose change waits for a new agent process (runner spec
    * 5.13): `model`, `mode` or `effort`. The live query and its tasks run on

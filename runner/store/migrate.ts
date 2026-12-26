@@ -10,7 +10,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 14
+export const SCHEMA_VERSION = 15
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -340,6 +340,24 @@ CREATE TABLE IF NOT EXISTS repositories (
 ) STRICT;
 `
 
+// Version 15: the `worktrees` table of the worktree place (runner spec 5.12
+// and 5.16). To go back to version 14: `DROP TABLE worktrees; PRAGMA
+// user_version = 14;`. A step runs by its place in STEPS, so a dev store
+// from an earlier build of this branch, when this step had another number,
+// skipped the step of main that took that number. Delete such a store: it
+// opens, but it is broken.
+const VERSION_15 = `
+CREATE TABLE IF NOT EXISTS worktrees (
+  thread TEXT PRIMARY KEY NOT NULL,
+  main TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  base TEXT NOT NULL,
+  snapshot TEXT,
+  removed_at INTEGER
+) STRICT;
+`
+
 /**
  * The marks of the first start of this round (runner spec 5.11). The owner
  * ran a thread in each folder of the places of the threads, so each one gets
@@ -405,6 +423,7 @@ const STEPS: Step[][] = [
   [VERSION_12],
   [VERSION_13],
   [VERSION_14_TABLE, markFirstFolders],
+  [VERSION_15],
 ]
 
 /**

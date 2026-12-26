@@ -52,6 +52,7 @@ import {
   searchTrash,
   settings,
   threads,
+  worktrees,
 } from "./schema"
 import { searchLog, searchRowid } from "./search"
 
@@ -160,6 +161,15 @@ export type StateMark = { name: string; since: number }
 /** The fields of a new thread row. */
 export type NewThread = { logId: string; provider: string; place: ThreadPlace }
 
+/** The worktree that the runner made for a thread (runner spec 5.12). */
+export type StoredWorktree = typeof worktrees.$inferSelect
+
+/** The fields of a new worktree row, written with the thread row. */
+export type NewWorktree = Omit<
+  StoredWorktree,
+  "thread" | "snapshot" | "removedAt"
+>
+
 /** A thread, as the list of threads gives it. */
 export type StoredThread = NewThread & {
   id: string
@@ -175,8 +185,11 @@ export type StoredThread = NewThread & {
  * keeps its row as it is.
  */
 export type StepWrite = {
-  /** Creates the thread row: the step of `thread.create`. */
-  create?: NewThread
+  /**
+   * Creates the thread row: the step of `thread.create`, with the row of
+   * the worktree of the thread, when it runs in one.
+   */
+  create?: NewThread & { worktree?: NewWorktree }
   /** The command of the step and its receipt. */
   receipt?: KeptCommand
   /** The whole queue after the step. */
@@ -373,6 +386,10 @@ export type Store = {
   readonly attachments: AttachmentRows
   /** The repository list, by folder. */
   repositories(): StoredRepository[]
+  /** The worktrees that the runner made, one for each thread at most. */
+  worktrees(): StoredWorktree[]
+  /** The worktree of a thread, or null. */
+  worktree(thread: string): StoredWorktree | null
   /**
    * Adds a folder to the repository list, or finds its row. `trust: true`
    * sets the mark, and `false` takes it back. A `repository` that is not null
@@ -860,7 +877,7 @@ export function openStore(options: StoreOptions): Store {
             if (held) throw new LinkHeld(link.repository, link.number)
           }
           if (step.create) {
-            const { logId, provider, place } = step.create
+            const { logId, provider, place, worktree } = step.create
             run(() =>
               tx
                 .insert(threads)
@@ -872,6 +889,14 @@ export function openStore(options: StoreOptions): Store {
                 })
                 .run(),
             )
+            if (worktree !== undefined) {
+              run(() =>
+                tx
+                  .insert(worktrees)
+                  .values({ thread, ...worktree })
+                  .run(),
+              )
+            }
           }
           const updated = run(() =>
             tx
@@ -1543,6 +1568,10 @@ export function openStore(options: StoreOptions): Store {
               .where(eq(attachmentRefs.owner, thread))
               .run(),
           )
+          // Runner spec 5.16. The folder and the ref go with issue 14.
+          run(() =>
+            tx.delete(worktrees).where(eq(worktrees.thread, thread)).run(),
+          )
           run(() => tx.delete(threads).where(eq(threads.id, thread)).run())
         },
         { behavior: "immediate" },
@@ -1555,6 +1584,17 @@ export function openStore(options: StoreOptions): Store {
       return run(() =>
         orm.select().from(repositories).orderBy(asc(repositories.folder)).all(),
       )
+    },
+
+    worktrees() {
+      return run(() => orm.select().from(worktrees).all())
+    },
+
+    worktree(thread) {
+      const row = run(() =>
+        orm.select().from(worktrees).where(eq(worktrees.thread, thread)).get(),
+      )
+      return row ?? null
     },
 
     putRepository({ folder, repository, trust }) {

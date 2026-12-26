@@ -75,7 +75,7 @@ import {
   type UserContent,
 } from "@jrnxf/tiller/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
-import { lstatSync, mkdirSync, realpathSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
 
 import { claudeWindow, planLimits } from "../../limits"
@@ -145,6 +145,13 @@ export type ClaudeDriverOptions = {
   sink: DriverSink
   /** The folder of the thread. */
   cwd: string
+  /**
+   * The main checkout of the worktree that `cwd` is in (runner spec 5.12).
+   * The hooks, the permissions and the `.mcp.json` of the session come from
+   * it, not from the branch that the worktree has checked out. None for a
+   * folder in no worktree of the runner.
+   */
+  projectConfigRoot?: string
   /**
    * Loads the project and local settings of the folder: its hooks, its MCP
    * servers and its permission rules. False for a thread with no folder,
@@ -1400,6 +1407,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   // later query reuses the read. It rejects only for a git config that the
   // runner cannot read. That turn ends with the reason, and the next query
   // reads again, so a fixed config needs no restart of the runner.
+  // A worktree that the thread host makes before the first turn may not
+  // exist yet: a read of a folder that is missing is not kept, so the next
+  // query reads the git folders of the worktree once it exists.
   let checkoutDeny: Promise<string[]> | null = null
 
   function queryOptions(
@@ -1421,6 +1431,9 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     const timeout = 3_900_000
     return {
       cwd: config.cwd,
+      ...(config.projectConfigRoot === undefined
+        ? {}
+        : { projectConfigRoot: config.projectConfigRoot }),
       ...(files === null ? {} : { additionalDirectories: [files] }),
       // The data folder stays outside every folder the agent can write
       // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
@@ -1551,13 +1564,14 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
-      checkoutDeny ??= sharedCheckoutDeny(config.cwd).catch(
-        (error: unknown) => {
+      const read =
+        checkoutDeny ??
+        sharedCheckoutDeny(config.cwd).catch((error: unknown) => {
           checkoutDeny = null
           throw error
-        },
-      )
-      const deny = [...fixedDeny, ...(await checkoutDeny)]
+        })
+      if (checkoutDeny === null && existsSync(config.cwd)) checkoutDeny = read
+      const deny = [...fixedDeny, ...(await read)]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
       // The query starts with the options of now. An option change between

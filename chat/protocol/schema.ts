@@ -1136,6 +1136,12 @@ export const threadPlaceSchema = z.looseObject({
   repository: z.string().optional(),
   branch: z.string().optional(),
   folder: z.string().optional(),
+  /**
+   * The folder is a git worktree that the runner made for the thread
+   * (runner spec 5.12): `main` is the main checkout, and `base` the commit
+   * that the branch started from.
+   */
+  worktree: z.looseObject({ main: z.string(), base: z.string() }).optional(),
 })
 export type ThreadPlace = z.infer<typeof threadPlaceSchema>
 
