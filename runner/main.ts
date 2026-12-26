@@ -94,11 +94,13 @@ function logFolder(): string {
  * hand prints there. stderr keeps only what a crash prints before the log
  * opens, so the `StandardErrorPath` file stays small.
  *
- * stdout is only a copy. When its reader goes away (a closed pipe gives
- * EPIPE, a closed terminal EIO), the copy stops and the runner goes on: the
- * log file has each line. With no listener, the error event ends the
- * runner (exit 1) soon after the failed write. stderr gets a listener too:
- * a closed terminal or a stopped journald closes both, and Bun writes a
+ * stdout is only a copy. When its reader goes away, the copy stops and the
+ * runner goes on: the log file has each line. A closed pipe gives EPIPE. A
+ * closed terminal sends SIGHUP first, which ends the runner, and a write
+ * gives EIO only when SIGHUP is ignored, as under `nohup` (measured with
+ * Bun 1.4.5 on macOS and Linux, runner issue 41). With no listener, the
+ * error event ends the runner (exit 1) soon after the failed write. stderr
+ * gets a listener too: a stopped journald closes both, and Bun writes a
  * warning to stderr directly.
  */
 function useLog(log: RunnerLog) {

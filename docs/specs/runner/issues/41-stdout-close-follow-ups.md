@@ -1,6 +1,6 @@
 # Two follow-ups of the stdout close fix
 
-Status: open. Found in the review of PR 836. Not built.
+Status: done. Item 1: the wait loop has a 10s deadline, and a mutation of the EPIPE line now fails with "The log has no ... line" and the log text, not a timeout. Item 2, measured with Bun 1.4.5 on macOS 26 and Linux 7.0, a child in a pseudo terminal whose terminal closes: SIGHUP ends it first (signal 1). With SIGHUP ignored, the next write gives EIO. The comment of `useLog` now says so.
 
 Spec: [the runner](../spec.md). No section states the stdout copy. The code is `useLog` in `runner/main.ts`.
 
