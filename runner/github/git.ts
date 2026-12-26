@@ -213,8 +213,9 @@ export async function git(
     /** Text or bytes for the stdin of git, such as a commit message. */
     input?: string | Uint8Array
     /**
-     * Takes the stdout as it comes, with no cap, and the stderr goes
-     * nowhere. A large diff is read this way.
+     * The stdout goes here as it comes, with no cap, and the stderr
+     * nowhere: for a list of any length that the caller only counts, or
+     * a large diff.
      */
     onStdout?: (chunk: Uint8Array) => void
   } = {},

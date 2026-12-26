@@ -100,6 +100,7 @@
     "pack:check": "bun scripts/pack-check.ts",
     "registry:build": "shadcn build -o dist/registry",
     "schema:profile": "bun scripts/profile-schema.ts",
+    "schema:worktree": "bun scripts/worktree-schema.ts",
     "lint": "oxlint --max-warnings 574 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
