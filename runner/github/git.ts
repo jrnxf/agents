@@ -61,6 +61,59 @@ export const SAFE_CONFIG = [
   "gc.auto=0",
 ]
 
+/** The lowest git of the runner: git 2.45.0 added `--no-lazy-fetch`. */
+const LOWEST_GIT = { major: 2, minor: 45 }
+
+/** Each git path whose version is new enough. */
+const goodGits = new Set<string>()
+
+/** The most time that `git --version` may take, as `git-config.ts` gives. */
+const VERSION_LIMIT_MS = 2_000
+
+/**
+ * Why the git at `path` cannot take `SAFE_CONFIG`, or null. `git --version`
+ * reads no config. An output in another form, or a git that takes more
+ * than `VERSION_LIMIT_MS`, passes, so the real call still runs under its
+ * own limit and fails with its own text.
+ */
+function gitVersionProblem(path: string): string | null {
+  const run = Bun.spawnSync([path, "--version"], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { ...process.env, LC_ALL: "C", ...NO_TRACE },
+    timeout: VERSION_LIMIT_MS,
+  })
+  const found = /^git version (\d+)\.(\d+)(\S*)/.exec(run.stdout.toString())
+  if (found === null) return null
+  const [, major = "0", minor = "0", rest = ""] = found
+  const { major: lowMajor, minor: lowMinor } = LOWEST_GIT
+  if (
+    Number(major) > lowMajor ||
+    (Number(major) === lowMajor && Number(minor) >= lowMinor)
+  ) {
+    return null
+  }
+  return `The runner needs git ${lowMajor}.${lowMinor} or later, and ${path} is git ${major}.${minor}${rest}. Install a newer git, such as with \`brew install git\`, then try again.`
+}
+
+/**
+ * The start of each git call of the runner: the owner's git, then
+ * `SAFE_CONFIG`. It throws a `MissingTool` when git is older than 2.45,
+ * which refuses `--no-lazy-fetch` with code 129. A good git path is read
+ * once. An old one is read at each call, so an upgrade in place counts at
+ * once.
+ */
+export function safeGit(): string[] {
+  const path = ownerTool("git")
+  if (!goodGits.has(path)) {
+    const problem = gitVersionProblem(path)
+    if (problem !== null) throw new MissingTool(problem)
+    goodGits.add(path)
+  }
+  return [path, ...SAFE_CONFIG]
+}
+
 /**
  * The environment keys that turn off each trace2 target. Git reads a
  * target from the global and system config too, and appends each call to
@@ -318,7 +371,7 @@ async function gitOnce(
   const limitMs = more.limitMs ?? LOCAL_LIMIT_MS
   let done: LimitedRun
   try {
-    done = await runLimited([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+    done = await runLimited([...safeGit(), ...args], {
       limitMs,
       cwd: folder,
       output: "pipe",
