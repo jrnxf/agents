@@ -63,6 +63,9 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  MinusIcon,
+  PlusIcon,
+  QuoteIcon,
   TerminalIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -71,6 +74,7 @@ import { ChildMark, childStateWords } from "./child-mark"
 import { CommitDialog, PullRequestDialog, type SentState } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
+import { ownerOfState } from "@/api/hub-owner"
 import { Counts } from "@/components/review/parts"
 import { ChoiceControl } from "@/components/settings-row"
 import { Button } from "@/components/ui/button"
@@ -79,6 +83,11 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { OpenPathContext } from "@/lib/editor"
@@ -116,13 +125,13 @@ function SectionLabel({
   end?: React.ReactNode
 }) {
   return (
-    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium text-muted-foreground">
+    <h2 className="mb-0.5 flex h-5 items-center gap-2 text-xs font-medium whitespace-nowrap text-muted-foreground">
       {children}
       {count !== undefined && (
         <span className="meta-size font-normal num">{count}</span>
       )}
       {end !== undefined && (
-        <span className="ml-auto flex items-center gap-2 font-normal">
+        <span className="ml-auto flex min-w-0 items-center gap-2 font-normal">
           {end}
         </span>
       )}
@@ -219,6 +228,28 @@ function Toned({ parts }: { parts: readonly TonedPart[] }) {
   ))
 }
 
+/**
+ * A sum of a section head on one line. A part that has no room wraps whole
+ * to a second line that the box clips, with each part after it, so the
+ * head shows the first parts and a screen reader still reads them all. The
+ * empty first item, one line high, lets the first part wrap too.
+ */
+function WrappedSum({ parts }: { parts: readonly TonedPart[] }) {
+  return (
+    <span className="flex h-lh min-w-0 flex-wrap content-start justify-end overflow-hidden meta-size">
+      <span aria-hidden className="h-lh" />
+      {parts.map((part, index) => (
+        <span key={part.text} className="whitespace-pre">
+          {index > 0 && " · "}
+          <span className={part.tone === null ? undefined : TONES[part.tone]}>
+            {part.text}
+          </span>
+        </span>
+      ))}
+    </span>
+  )
+}
+
 function OpenCard({
   item: { pr, state, fixTurn },
   repository,
@@ -240,6 +271,15 @@ function OpenCard({
   const box = fixBox(pr, state)
   const url = pullRequestUrl(pr.repository ?? repository, pr.number)
   const action = pullRequestAction({ pr, state })
+  const word = pr.draft
+    ? "Draft"
+    : pr.merge === "conflicts"
+      ? "Conflicts"
+      : state === "running"
+        ? "Checks run"
+        : failed !== undefined
+          ? `${failed.name} failed`
+          : "Ready"
   // Auto-fix of this pull request (tools for threads issue 07). A source that
   // sends no `autoFix` has none, so the card shows no switch.
   const fix =
@@ -251,28 +291,32 @@ function OpenCard({
       data-slot="thread-panel-card"
       className="my-1 flex flex-col gap-2 rounded-lg border bg-card px-3.25 py-3"
     >
-      <div className="flex h-5 items-center gap-1.5 text-muted-foreground">
-        <PrIcon state={state} muted />
-        <b className="font-semibold text-foreground num">#{pr.number}</b>
-        <span
-          className={cn(
-            "ml-0.5 inline-flex items-center gap-1.5 text-xs font-medium",
-            state === "running"
-              ? "text-live"
-              : failed
-                ? "text-fail"
-                : "text-pass",
-          )}
-        >
-          {pr.draft
-            ? "Draft"
-            : pr.merge === "conflicts"
-              ? "Conflicts"
-              : state === "running"
-                ? "Checks run"
-                : failed !== undefined
-                  ? `${failed.name} failed`
-                  : "Ready"}
+      <div className="flex items-start gap-1.5 text-muted-foreground">
+        <span className="flex h-5 shrink-0 items-center">
+          <PrIcon state={state} muted />
+        </span>
+        {/* The state word is the key fact, so it never gives way to the
+            number. When the line has no room for it whole (a long check
+            name at a phone width), it wraps to its own line under the
+            number. Only a word wider than the card ends in an ellipsis,
+            and its title gives it whole. */}
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          <b className="flex h-5 shrink-0 items-center font-semibold text-foreground num">
+            #{pr.number}
+          </b>
+          <span
+            className={cn(
+              "min-w-0 truncate text-xs leading-5 font-medium",
+              state === "running"
+                ? "text-live"
+                : failed
+                  ? "text-fail"
+                  : "text-pass",
+            )}
+            title={word}
+          >
+            {word}
+          </span>
         </span>
         {url !== null && (
           <a
@@ -280,7 +324,7 @@ function OpenCard({
             target="_blank"
             rel="noreferrer"
             aria-label={`Open #${pr.number} on GitHub`}
-            className="ml-auto inline-flex rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="mt-px inline-flex shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             <ExternalLinkIcon className="size-3.5" />
           </a>
@@ -390,6 +434,11 @@ function OpenCard({
       {action && (
         <Button
           size="sm"
+          // A label longer than the card ("Merges when green on this Mac" at
+          // a phone width) wraps inside the button, never past the card. One
+          // line keeps the 28px of the sm size.
+          // oxlint-disable-next-line shadcn/no-restyle -- the sm size cannot wrap: a 20px line and 3px padding give its 28px at one line and grow with a second
+          className="h-auto min-h-7 py-0.75 text-center leading-5 whitespace-normal"
           variant={
             action.type === "pr.merge" && action.when === "off"
               ? "outline"
@@ -401,12 +450,14 @@ function OpenCard({
           {action.type === "pr.ready" ? (
             "Ready for review"
           ) : action.when === "off" ? (
-            <>
-              <CheckIcon />
+            // One inline run, so a wrapped label takes the whole width of
+            // the button and not the column beside the icon.
+            <span>
+              <CheckIcon className="mr-0.5 inline size-3.5 align-middle" />
               {pr.mergeWhenGreenBy === "runner"
                 ? "Merges when green on this Mac"
                 : "Merges when green"}
-            </>
+            </span>
           ) : action.when === "green" ? (
             "Merge when green"
           ) : (
@@ -522,13 +573,7 @@ function PullRequests({
     <section aria-label="Pull requests" className="flex flex-col gap-0.5">
       <SectionLabel
         count={panel.count}
-        end={
-          sum.length === 0 ? undefined : (
-            <span className="meta-size">
-              <Toned parts={sum} />
-            </span>
-          )
-        }
+        end={sum.length === 0 ? undefined : <WrappedSum parts={sum} />}
       >
         Pull requests
       </SectionLabel>
@@ -583,23 +628,153 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-/** A small mark after the name of a file: "new" or "deleted". */
+/**
+ * A small mark after the name of a file: "new" or "deleted". In a quoted
+ * name row it takes the room of that row: under it, the words become a
+ * 24px icon pill with the same words as its name and title, as the
+ * "quoted name" mark does.
+ */
 function FileMark({
   tone,
-  children,
+  word,
+  room,
 }: {
   tone: "pass" | "fail"
-  children: string
+  word: "new" | "deleted"
+  room?: { text: string; icon: string }
 }) {
+  const color =
+    tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail"
+  const Icon = word === "new" ? PlusIcon : MinusIcon
   return (
-    <span
-      className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
-        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+    <>
+      <span
+        className={cn(
+          "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+          color,
+          room?.text,
+        )}
+      >
+        {word}
+      </span>
+      {room && (
+        <span
+          role="img"
+          aria-label={word}
+          title={word}
+          className={cn(
+            "hidden h-4 w-6 shrink-0 items-center justify-center rounded",
+            color,
+            room.icon,
+          )}
+        >
+          <Icon aria-hidden className="size-3" />
+        </span>
       )}
-    >
-      {children}
-    </span>
+    </>
+  )
+}
+
+/**
+ * The room that a quoted name row needs for its marks in words: the 40px
+ * floor of the name, the 74px "quoted name" mark, and the dot and the
+ * "new" or "deleted" mark of the row, with their gaps, plus 2px. Each sum
+ * is rounded up to the 0.25rem grid, so the slack is 2px to 4px: do not
+ * take it off. Under it, every mark of the row is a 24px icon pill. The
+ * name is the only part of the box that shrinks, so it gets the rest of
+ * the box: 40px or more while the box holds the floor and the pills, less
+ * when wide counts or "folder not readable" take the room. The marks do
+ * not paint over the next part while the box holds them: 30px plain, 42px
+ * with the dot, 60px with a "new" or "deleted" pill, 72px with both. Every
+ * row that the runner makes has that room in a 195px sheet. The class
+ * names are whole, so Tailwind finds them.
+ */
+const QUOTED_ROOM = {
+  plain: {
+    text: "@max-[7.75rem]/marks:hidden",
+    icon: "@max-[7.75rem]/marks:flex",
+  },
+  dot: {
+    text: "@max-[8.5rem]/marks:hidden",
+    icon: "@max-[8.5rem]/marks:flex",
+  },
+  new: {
+    text: "@max-[10rem]/marks:hidden",
+    icon: "@max-[10rem]/marks:flex",
+  },
+  dotNew: {
+    text: "@max-[10.75rem]/marks:hidden",
+    icon: "@max-[10.75rem]/marks:flex",
+  },
+  deleted: {
+    text: "@max-[11rem]/marks:hidden",
+    icon: "@max-[11rem]/marks:flex",
+  },
+  dotDeleted: {
+    text: "@max-[11.75rem]/marks:hidden",
+    icon: "@max-[11.75rem]/marks:flex",
+  },
+} as const
+
+function quotedRoom(dot: boolean, file: ChangedFile) {
+  if (file.isDeleted) return QUOTED_ROOM[dot ? "dotDeleted" : "deleted"]
+  if (file.isNew) return QUOTED_ROOM[dot ? "dotNew" : "new"]
+  return QUOTED_ROOM[dot ? "dot" : "plain"]
+}
+
+/**
+ * The "quoted name" mark: the words, or a 24px quote pill when the name
+ * box of the row has no room for them (a container query, so the mark is
+ * never cut). The mark is a 24px high button: a tap, a hover, or Enter on
+ * focus opens its meaning.
+ */
+function QuotedMark({ room }: { room: { text: string; icon: string } }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={300}
+        render={
+          // The empty title hides the title of the row (the path), so a
+          // hover shows one tooltip: the popover.
+          <button
+            type="button"
+            aria-label="quoted name"
+            title=""
+            className="group/mark flex h-6 min-w-6 shrink-0 cursor-default items-center justify-center outline-none"
+          />
+        }
+      >
+        <span
+          className={cn(
+            "h-4 rounded bg-fail/12 px-1 meta-size leading-4 whitespace-nowrap text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.text,
+          )}
+        >
+          quoted name
+        </span>
+        <span
+          aria-hidden
+          className={cn(
+            "hidden h-4 w-6 items-center justify-center rounded bg-fail/12 text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.icon,
+          )}
+        >
+          <QuoteIcon className="size-3" />
+        </span>
+      </PopoverTrigger>
+      <PopoverContent
+        fit
+        side="top"
+        aria-label="Quoted name"
+        className="max-w-[min(18rem,calc(100vw-2rem))]"
+      >
+        <p className="meta-size">
+          The name as git quotes it: it is not valid UTF-8, starts with a quote
+          or holds a control character.
+        </p>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -608,46 +783,95 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = file.unreadable
     ? { name: file.path, folder: "" }
     : splitPath(file.path)
+  // The runner leaves the mark off a row of a closed folder whose file the
+  // index holds as in HEAD. A staged removal or edit there keeps it.
   const open = view === "branch" && file.uncommitted
+  // The editor cannot open a file that is gone, a quoted name, or a file
+  // in a folder that the runner cannot search.
+  const shut = file.isDeleted || file.unreadable || file.unsearchable
   // "Open in" (desktop shell issue 17): in the shell, for a thread of this
   // Mac. The path is relative to the top of the repository. A click on the
   // row stays free for the full-screen review.
   const openPath = React.useContext(OpenPathContext)
+  const dot = open && (
+    <span
+      role="img"
+      aria-label="not committed"
+      data-slot="thread-panel-uncommitted"
+      className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+    />
+  )
+  // A quoted name row swaps all its marks to pills at one width.
+  const room = file.unreadable ? quotedRoom(open, file) : undefined
+  const marks = (
+    <>
+      {file.isNew && <FileMark tone="pass" word="new" room={room} />}
+      {file.isDeleted && <FileMark tone="fail" word="deleted" room={room} />}
+    </>
+  )
   return (
     <li
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
-        {name}
-      </span>
-      {open && (
-        <span
-          role="img"
-          aria-label="not committed"
-          data-slot="thread-panel-uncommitted"
-          className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
-        />
-      )}
-      {file.unreadable && (
-        <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail">name not readable</FileMark>
-        </span>
-      )}
-      {file.isNew && <FileMark tone="pass">new</FileMark>}
-      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
-      <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
-        {folder}
-      </span>
-      {file.binary || file.uncounted ? (
-        <span className="shrink-0 meta-size text-muted-foreground">
-          {file.binary ? "binary" : "not counted"}
+      {file.unreadable ? (
+        /* A quoted name has no folder. Its name box is a container, so the
+           marks show whole or as pills (QUOTED_ROOM). The name is the only
+           part that shrinks, so it gets what the marks leave. No clip: it
+           would cut the pills. */
+        <span className="@container/marks flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate font-mono text-xs">{name}</span>
+          {dot}
+          <span data-slot="thread-panel-unreadable" className="contents">
+            {room && <QuotedMark room={room} />}
+          </span>
+          {marks}
         </span>
       ) : (
-        <Counts added={file.added} removed={file.removed} className={COUNTS} />
+        <>
+          {/* A name with its marks can be wider than a phone row. The name
+              gives way, never the counts. It takes at most 62%. */}
+          <span className="max-w-[62%] min-w-0 truncate font-mono text-xs">
+            {name}
+          </span>
+          {dot}
+          {marks}
+        </>
+      )}
+      {/* No empty folder, so its gap goes to the name and the marks. The
+          folder shows a stub of at least 28px with an ellipsis, or none:
+          under 28px it wraps to a second line that the box clips, so a
+          screen reader still reads it. The empty first item, one line
+          high, lets it wrap, and the negative margin gives its gap back to
+          the name. */}
+      {folder !== "" && (
+        <span className="-ml-1.5 flex h-lh min-w-0 flex-1 flex-wrap content-start overflow-hidden meta-size text-muted-foreground">
+          <span aria-hidden className="h-lh" />
+          <span className="ml-1.5 grow basis-7 truncate">{folder}</span>
+        </span>
+      )}
+      {file.binary || file.uncounted ? (
+        <span
+          data-slot={
+            file.unsearchable ? "thread-panel-unsearchable" : undefined
+          }
+          className="ml-auto shrink-0 meta-size text-muted-foreground"
+        >
+          {file.binary
+            ? "binary"
+            : file.unsearchable
+              ? "folder not readable"
+              : "not counted"}
+        </span>
+      ) : (
+        <Counts
+          added={file.added}
+          removed={file.removed}
+          className={cn(COUNTS, "ml-auto")}
+        />
       )}
       {openPath !== null &&
-        (file.isDeleted || file.unreadable ? (
+        (shut ? (
           <span aria-hidden className="size-6 shrink-0" />
         ) : (
           <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
@@ -676,8 +900,11 @@ function ViewSwitch({
   base: string
   onPick: (view: ChangesView) => void
 }) {
+  // Under 12rem (a 195px phone sheet) the switch is wider than the panel,
+  // and a tap scrolled the sheet sideways to show the item. There the items
+  // take the desktop text size and a narrower pad.
   return (
-    <div className="mb-1.5">
+    <div className="@container mb-1.5 [&_[data-choice]]:@max-[12rem]:px-1 [&_[data-choice]]:@max-[12rem]:text-sm">
       <ChoiceControl
         label="Changes to show"
         value={view}
@@ -758,16 +985,22 @@ function Changes({
   const shown = step.kind === "step" ? step : null
   const line = step.kind === "filtered" ? step.line : (shown?.waits ?? null)
   return (
-    <section aria-label="Changes" className="flex flex-col">
+    <section aria-label="Changes" className="@container/changes flex flex-col">
       <SectionLabel
         end={
           !hasFiles && reviewUrl === null && shown === null ? undefined : (
             <>
+              {/* Under 15rem (a 195px phone sheet) the sum and "Open PR"
+                  do not fit on the one line: the sum gives way, as each
+                  row has its counts. */}
               {hasFiles && sum !== null && (
                 <Counts
                   added={sum.added}
                   removed={sum.removed}
-                  className={COUNTS}
+                  className={cn(
+                    COUNTS,
+                    reviewUrl !== null && "@max-[15rem]/changes:hidden",
+                  )}
                 />
               )}
               {shown !== null && (
@@ -794,7 +1027,7 @@ function Changes({
                   target="_blank"
                   rel="noreferrer"
                   data-slot="thread-panel-review"
-                  className="-mr-1.5 inline-flex h-5 items-center gap-1 rounded px-1.5 font-medium text-foreground hover:bg-muted"
+                  className="-mr-1.5 inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 font-medium whitespace-nowrap text-foreground hover:bg-muted"
                 >
                   Open PR
                   <ExternalLinkIcon className="size-3" />
@@ -1770,10 +2003,11 @@ export function ThreadPanel({
       ? optionModel.value
       : (start?.model ?? summary?.model ?? null)
   const runner = start?.runner ?? summary?.runner
+  // A copy of the hub names its Mac, as the place pill does.
   const place =
     runner !== undefined && info !== null && runner === info.id
       ? "This Mac"
-      : "Mac"
+      : (summary?.owner?.name ?? ownerOfState(log.state)?.name ?? "Mac")
   // "Open PR" names the pull request of the open card, the one in view.
   const reviewPr = panel.open ?? panel.items[0] ?? panel.merged.at(-1) ?? null
   const reviewUrl =
