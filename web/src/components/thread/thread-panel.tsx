@@ -82,6 +82,7 @@ import type {
   Command,
   PlaceChanges,
   SourceInfo,
+  TaskStoppedEvent,
 } from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -903,6 +904,58 @@ const TASK_ICONS = {
 
 const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
 
+/** A stop that did not take in its wait: the words, and the lines then. */
+type LateStop = { text: string; lines: number }
+
+/** What the stop lines need of a log entry. */
+type LogLine = { event: { type: string } }
+
+/**
+ * The stop lines of a log. The type comes first, so a long log costs one
+ * compare for each other entry.
+ */
+function stopLinesIn(entries: readonly LogLine[]): TaskStoppedEvent[] {
+  return entries.flatMap((entry) => {
+    if (entry.event.type !== "task.stopped") return []
+    const parsed = taskStoppedEventSchema.safeParse(entry.event)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+function stopLinesOf(entries: readonly LogLine[], task: string): number {
+  return stopLinesIn(entries).filter((line) => line.task === task).length
+}
+
+/**
+ * The waits that still hold: the task is listed and got no stop line
+ * since. The same map when none went, so a render sets no state.
+ */
+function keptLate(
+  late: ReadonlyMap<string, LateStop>,
+  tasks: readonly { id: string }[] | undefined,
+  lines: readonly TaskStoppedEvent[],
+): ReadonlyMap<string, LateStop> {
+  if (late.size === 0) return late
+  const kept = new Map(
+    [...late].filter(
+      ([task, wait]) =>
+        tasks?.some((one) => one.id === task) === true &&
+        lines.filter((line) => line.task === task).length === wait.lines,
+    ),
+  )
+  return kept.size === late.size ? late : kept
+}
+
+function withoutLate(
+  late: ReadonlyMap<string, LateStop>,
+  task: string,
+): ReadonlyMap<string, LateStop> {
+  if (!late.has(task)) return late
+  const kept = new Map(late)
+  kept.delete(task)
+  return kept
+}
+
 /**
  * The live tasks of the agent in the background (thread screens issue 13),
  * from `tasks` of the summary: the kind, the description and the age. Stop
@@ -922,8 +975,8 @@ function BackgroundTasks({
   onFocusStop,
 }: {
   rows: readonly TaskRow[]
-  /** The task whose stop did not take in its wait, or null. */
-  waiting: string | null
+  /** The tasks whose stop did not take in its wait. */
+  waiting: ReadonlyMap<string, LateStop>
   onStop: (row: TaskRow) => void
   /** The Stop button of each row, by task id, for the focus move. */
   buttons: React.RefObject<Map<string, HTMLButtonElement>>
@@ -966,9 +1019,30 @@ function BackgroundTasks({
               )}
               {row.description}
             </span>
-            {/* The stop may still take: the row says it waits, not failed. */}
-            <span className="shrink-0 meta-size text-muted-foreground num">
-              {waiting === row.id ? "Not stopped yet" : row.age}
+            {/* The stop may still take: the row says the task runs, not
+                that the stop failed. Both words take the same cell, so its
+                width fits "Running" and the description never moves. */}
+            <span
+              data-slot="task-age"
+              className="grid shrink-0 justify-items-end meta-size text-muted-foreground num"
+            >
+              <span
+                className={cn(
+                  "col-start-1 row-start-1",
+                  waiting.has(row.id) && "invisible",
+                )}
+              >
+                {row.age}
+              </span>
+              <span
+                aria-hidden
+                className={cn(
+                  "col-start-1 row-start-1",
+                  !waiting.has(row.id) && "invisible",
+                )}
+              >
+                Running
+              </span>
             </span>
             <Button
               ref={(button) => {
@@ -1197,14 +1271,14 @@ export function ThreadPanel({
   )
   // The tasks that this panel stopped, for the live region.
   const [asked, setAsked] = React.useState<ReadonlySet<string>>(() => new Set())
-  // A stop that the summary did not take in its wait: the task, the words,
-  // and its count of stop lines then. The runner may still take it, so the
-  // words say a wait, and they go when its line comes or its row leaves.
-  const [late, setLate] = React.useState<{
-    task: string
-    text: string
-    lines: number
-  } | null>(null)
+  // The stops that the summary did not take in their wait, by task id: the
+  // words, and the count of stop lines of the task then. The runner may
+  // still take a stop, so the words say a wait, and they go when the line
+  // of the task comes or its row leaves. Each task keeps its own, so a stop
+  // of one task leaves the wait of another.
+  const [late, setLate] = React.useState<ReadonlyMap<string, LateStop>>(
+    () => new Map(),
+  )
   // The deadline of each stop that is out, by task id.
   const stopTimers = React.useRef(
     new Map<string, ReturnType<typeof setTimeout>>(),
@@ -1240,23 +1314,13 @@ export function ThreadPanel({
   if (liveStops !== taskStops) setTaskStops(liveStops)
   // The stop lines of the log, once this panel stopped a task. The type
   // comes first, so a long log costs one compare for each other entry.
-  const stopLines = React.useMemo(() => {
-    if (asked.size === 0 || entries === undefined) return []
-    return entries.flatMap((entry) => {
-      if (entry.event.type !== "task.stopped") return []
-      const parsed = taskStoppedEventSchema.safeParse(entry.event)
-      return parsed.success ? [parsed.data] : []
-    })
-  }, [asked, entries])
-  const linesOf = (task: string) =>
-    stopLines.filter((line) => line.task === task).length
-  const lateShown =
-    late !== null &&
-    tasks?.some((task) => task.id === late.task) === true &&
-    linesOf(late.task) === late.lines
-      ? late
-      : null
-  if (late !== null && lateShown === null) setLate(null)
+  const stopLines = React.useMemo(
+    () =>
+      asked.size === 0 || entries === undefined ? [] : stopLinesIn(entries),
+    [asked, entries],
+  )
+  const lateShown = keptLate(late, tasks, stopLines)
+  if (lateShown !== late) setLate(lateShown)
   // What the stop deadline reads, as of the last render.
   const latest = React.useRef({ tasks, stops: liveStops, lines: stopLines })
   React.useLayoutEffect(() => {
@@ -1393,8 +1457,10 @@ export function ThreadPanel({
     const task = row.id
     if (liveStops.has(task)) return
     setFailure(null)
-    setLate(null)
-    const linesBefore = linesOf(task)
+    setLate((waits) => withoutLate(waits, task))
+    // From the log itself: the memo of stop lines is empty until this
+    // panel stopped a task, and the log may hold a line of this task.
+    const linesBefore = entries === undefined ? 0 : stopLinesOf(entries, task)
     setTaskStops((stops) => new Set([...stops, task]))
     setAsked((tasks) => new Set([...tasks, task]))
     const timers = stopTimers.current
@@ -1413,11 +1479,12 @@ export function ThreadPanel({
         linesNow === linesBefore &&
         listed?.some((one) => one.id === task) === true
       ) {
-        setLate({
-          task,
-          text: `${row.description} has not stopped yet.`,
-          lines: linesNow,
-        })
+        setLate((waits) =>
+          new Map(waits).set(task, {
+            text: `${row.description} has not stopped yet.`,
+            lines: linesNow,
+          }),
+        )
       }
     }, TASK_STOP_WAIT_MS)
     timers.set(task, timer)
@@ -1516,7 +1583,7 @@ export function ThreadPanel({
       />
       <BackgroundTasks
         rows={taskRows(tasks, liveStops, now)}
-        waiting={lateShown?.task ?? null}
+        waiting={lateShown}
         onStop={stopTask}
         buttons={stopButtons}
         onFocusStop={(task) => {
@@ -1535,7 +1602,7 @@ export function ThreadPanel({
       </p>
       {/* The row shows the wait in its age cell, so nothing moves. */}
       <p role="status" data-slot="task-wait" className="sr-only">
-        {lateShown?.text}
+        {[...lateShown.values()].map((wait) => wait.text).join(" ")}
       </p>
       <Details
         log={log}
