@@ -60,6 +60,7 @@ import {
   ConversationItem,
   ConversationProvider,
   END_SLACK_PX,
+  useConversationFollow,
   useConversationScroller,
   useEndInFrame,
 } from "@/components/ai/conversation"
@@ -979,8 +980,13 @@ function SendScroll({
   viewport: React.RefObject<HTMLDivElement | null>
 }) {
   const { scrollToEnd, scrollToMessage } = useConversationScroller()
+  const follow = useConversationFollow()
+  // Each send counts up, so only the undo of the last send runs.
+  const sends = React.useRef(0)
   React.useLayoutEffect(() => {
     scrollRef.current = () => {
+      sends.current += 1
+      const send = sends.current
       // The message at the top of the view, and its top, so a send that
       // fails puts the view back where the owner read. None at the end.
       const view = viewport.current
@@ -989,22 +995,39 @@ function SendScroll({
         view.scrollHeight - view.scrollTop - view.clientHeight <= END_SLACK_PX
           ? null
           : topMessageAt(view)
+      const before = follow?.current
       onSend()
       scrollToEnd({ behavior: "auto" })
+      // An owner who moves the view after the send keeps that place, also
+      // when the move ends back at the end.
+      let moved = false
+      const move = () => {
+        moved = true
+      }
+      const inputs = ["wheel", "touchstart", "keydown", "pointerdown"] as const
+      for (const input of inputs) {
+        view?.addEventListener(input, move, { passive: true, once: true })
+      }
       return () => {
+        for (const input of inputs) view?.removeEventListener(input, move)
         const now = viewport.current
-        if (place === null || now === null) return
+        if (place === null || now === null || send !== sends.current) return
+        // The owner scrolled, or the view jumped, after the send: that place
+        // wins over the one before the send.
+        if (moved || (follow !== null && follow.current !== "end")) return
         if (!scrollToMessage(place.id, { align: "start", behavior: "auto" })) {
           return
         }
         const edges = messageEdges(now, place.id)
         if (edges !== null) now.scrollTop += edges.top - place.top
+        // The view is back as the owner left it, with the same follow.
+        if (follow !== null && before !== undefined) follow.current = before
       }
     }
     return () => {
       scrollRef.current = null
     }
-  }, [scrollRef, scrollToEnd, scrollToMessage, onSend, viewport])
+  }, [scrollRef, scrollToEnd, scrollToMessage, onSend, viewport, follow])
   return null
 }
 
