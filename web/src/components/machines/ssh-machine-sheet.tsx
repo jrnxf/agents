@@ -376,6 +376,12 @@ function faultTitle(fault: RemoteFault, host: string): string {
  * The notices of a machine: a runner that the app did not start, a runner of
  * another version than the app, a host that ends it at logout.
  */
+/** The user of an ssh host such as `dev@build-box`, or a placeholder. */
+function loginUser(host: string): string {
+  const at = host.lastIndexOf("@")
+  return at > 0 ? host.slice(0, at) : "<user>"
+}
+
 export function machineNotices(
   machine: RemoteMachine,
   appVersion = "",
@@ -392,11 +398,11 @@ export function machineNotices(
   }
   if (machine.stopsAtLogout && machine.logoutScope === "no-linger") {
     notices.push(
-      `${machine.host} ends your processes at logout, and linger is off for your user, so the runner stops at logout. To keep it, run loginctl enable-linger on the host: each start after that puts the runner in a user scope that lives past a logout. With no polkit on the host, the host admin runs sudo loginctl enable-linger <user>.`,
+      `${machine.host} ends your processes at logout, and linger is off for your user, so the runner stops at logout. To keep it, run loginctl enable-linger on the host. At its next start, the runner moves to a user scope that lives past a logout. With no polkit on the host, the host admin runs sudo loginctl enable-linger ${loginUser(machine.host)}.`,
     )
   } else if (machine.stopsAtLogout && machine.logoutScope === null) {
     notices.push(
-      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. Linger does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file under /etc/systemd/logind.conf.d/ and reload systemd-logind. This changes every user on the host.`,
+      `${machine.host} ends your processes at logout, so the runner stops when the SSH session ends. It runs in your session, so linger alone does not keep it. To keep it, ask the host admin to set KillUserProcesses=no in a file under /etc/systemd/logind.conf.d/ and reload systemd-logind. This changes every user on the host.`,
     )
   }
   return notices

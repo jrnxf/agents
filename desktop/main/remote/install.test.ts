@@ -137,7 +137,8 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
  * A fake systemd on Linux: `uname` says Linux, `loginctl` gives the linger
  * of `$HOME/linger`, `systemctl --user` fails as with no user bus when
  * `$HOME/nobus` exists, and `systemd-run` runs the command as the real one
- * does, with the error of the real one for a unit name that is loaded.
+ * does, with the error of the real one for a unit name that is loaded, and
+ * with that of systemd 232 for `--collect` when `$HOME/old` exists.
  */
 function fakeSystemd(bin: string) {
   writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Linux\n", { mode: 0o755 })
@@ -160,6 +161,10 @@ echo PATH=/usr/bin
   writeFileSync(
     join(bin, "systemd-run"),
     `#!/bin/sh
+if [ -e "$HOME/old" ]; then
+  echo "systemd-run: unrecognized option '--collect'" >&2
+  exit 1
+fi
 unit=""
 while [ $# -gt 0 ]; do
   case "$1" in --unit=*) unit=\${1#--unit=} ;; --*) ;; *) break ;; esac
@@ -212,6 +217,20 @@ test("with linger off, or a user manager that does not answer, the start runs ou
     "Failed to connect to user scope bus via local transport",
   )
   expect(existsSync(join(home, "units"))).toBe(false)
+  // A systemd-run that fails before start runs leaves the runner to the
+  // plain start, once.
+  rmSync(join(home, "nobus"))
+  writeFileSync(join(home, "old"), "")
+  rmSync(join(home, "ran"))
+  const old = run(startScript(VERSION))
+  expect(old.status).toBe(0)
+  expect(parseScript(old.stdout)).toMatchObject({
+    scope: "none",
+    scopeError: "systemd-run did not start the runner (status 1).",
+    start: { status: "up" },
+  })
+  expect(old.stderr).toContain("unrecognized option '--collect'")
+  expect(readFileSync(join(home, "ran"), "utf8")).toBe("start --json\n")
 })
 
 test("a start in a scope passes on the exit code and the stderr of start", () => {

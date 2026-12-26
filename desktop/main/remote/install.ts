@@ -30,8 +30,10 @@ export type Probe = {
   agents: string[]
   /**
    * logind ends the processes of a session at logout
-   * (`KillUserProcesses=yes`). The runner stays in the session scope of the
-   * ssh login, so it stops at logout whether linger is on or off.
+   * (`KillUserProcesses=yes`). A runner that starts outside a user scope
+   * stays in the session scope of the ssh login, so it stops at logout
+   * whether linger is on or off. With linger on, the start puts it in a user
+   * scope (`start_runner`).
    */
   stopsAtLogout: boolean
 }
@@ -157,25 +159,32 @@ function binaryOf(version: string): string {
  * scope under the user manager, so logind does not end the runner at logout,
  * and prints `scope kept`. Each start gets its own unit name, as a second
  * start with one name fails with "already loaded". With no XDG_RUNTIME_DIR, it
- * takes the folder of the user under /run/user. With linger off, the user
- * manager stops after the last session and takes each scope with it, so the
- * runner starts as before and the line is `scope no-linger`. When the user
- * manager does not answer, the runner starts as before and the line is
- * `scope none <error>`.
+ * takes the folder of the user under /run/user, which linger keeps. With
+ * linger off, the user manager stops after the last session and takes each
+ * scope with it, so the runner starts as before and the line is
+ * `scope no-linger`. When the user manager does not answer, or systemd-run
+ * fails before `start` runs (the inner shell writes a mark file first), the
+ * runner starts as before and the line is `scope none <error>`. A `start` that
+ * ran in the scope never runs twice.
  */
 const START_RUNNER = `start_runner() {
   if [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null 2>&1; then
-    if [ -z "\${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
-      XDG_RUNTIME_DIR="/run/user/$(id -u)"
-      export XDG_RUNTIME_DIR
-    fi
     case "$(loginctl show-user "$(id -u)" --property=Linger --value 2>/dev/null)" in
       yes)
-        if bus=$(systemctl --user show-environment 2>&1 >/dev/null); then
-          printf 'scope kept\\n'
-          LINE=$(systemd-run --user --scope --quiet --collect --unit="tiller-runner-$$-$(date +%s)" "$1" start --json </dev/null)
+        if [ -z "\${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+        fi
+        if bus=$(systemctl --user show-environment 2>&1 >/dev/null) && mark=$(mktemp 2>/dev/null); then
+          rm -f "$mark"
+          LINE=$(systemd-run --user --scope --quiet --collect --unit="tiller-runner-$$-$(date +%s)" /bin/sh -c ': >"$1" && shift && exec "$1" start --json' sh "$mark" "$1" </dev/null)
           RC=$?
-          return
+          if [ -e "$mark" ]; then
+            rm -f "$mark"
+            printf 'scope kept\\n'
+            return
+          fi
+          bus="systemd-run did not start the runner (status $RC)."
         fi
         printf 'scope none %s\\n' "$(printf '%s\\n' "$bus" | grep . | tail -n 1)" ;;
       no) printf 'scope no-linger\\n' ;;
@@ -412,7 +421,7 @@ export type ScriptOutput = {
    * systemd-run or no linger answer.
    */
   scope: "kept" | "no-linger" | "none" | null
-  /** The last line of the user manager probe, when it failed. */
+  /** The last line of the user manager probe, or the status of systemd-run. */
   scopeError: string | null
 }
 
