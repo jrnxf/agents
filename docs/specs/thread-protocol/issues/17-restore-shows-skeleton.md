@@ -1,6 +1,6 @@
 # Show only the skeleton while the view opens at an older turn
 
-Status: not built.
+Status: built in PR 1037.
 
 Follow-up of issue 07 (the tail read and the history pages) and issue 14 (the log search). Spec: [thread protocol](../spec.md), sections 5.14 and 5.22. Decision 0013 (the scroll position of a long thread).
 
