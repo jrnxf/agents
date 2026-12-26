@@ -92,7 +92,7 @@ A thread with no place, or on the default branch, shows no step. The agent push 
 
 ### 5.2 The commit
 
-1. The dialog lists each changed file with a ticked checkbox. The title says "Commit 4 files". When the owner unticks one, it says "4 of 5 files".
+1. The dialog lists each changed file with a ticked checkbox. The title says "Commit 4 files". When the owner unticks one, it says "4 of 5 files". A file whose name is not valid text (`unreadable`) or that sits in a folder git cannot search (`unsearchable`: `git update-index` exits 128, "lstat: Permission denied", and refuses the whole commit) is not in the list. A note under the list counts them: "1 more file is not in this list. Commit it from a terminal." GitHub Desktop and VS Code offer no path that git cannot stat.
 2. The dialog asks for a draft at once (section 5.4). A skeleton in the shape of the message shows while the draft runs.
 3. The owner edits the message and presses "Commit". The app sends `git.commit` with the ticked paths, the message and `head`.
 4. The runner checks `head`, then checks each path with `git check-attr filter`. A path whose filter names a driver with a `clean` or `process` command refuses the command (section 6.2.2).

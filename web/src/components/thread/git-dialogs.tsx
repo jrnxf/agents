@@ -232,12 +232,14 @@ function CommitForm({
   // runner refuse with head_moved, so the commit holds what was reviewed.
   const [files] = React.useState(liveFiles)
   const [head] = React.useState(liveHead)
-  // A name that is not valid text cannot go in a command: it stays out.
+  // A name that is not valid text cannot go in a command, and git cannot
+  // stat a file in a folder that it cannot search (it refuses the whole
+  // commit): both stay out, and the note counts them.
   const listed = React.useMemo(
-    () => files.filter((file) => !file.unreadable),
+    () => files.filter((file) => !file.unreadable && !file.unsearchable),
     [files],
   )
-  const unreadable = files.length - listed.length
+  const left = more + files.length - listed.length
   const [ticked, setTicked] = React.useState<ReadonlySet<string>>(
     () => new Set(listed.map((file) => file.path)),
   )
@@ -333,11 +335,11 @@ function CommitForm({
           )
         })}
       </ul>
-      {(more > 0 || unreadable > 0) && (
+      {left > 0 && (
         <p className="-mt-2 text-xs text-muted-foreground">
-          {more + unreadable === 1
+          {left === 1
             ? "1 more file is not in this list. Commit it from a terminal."
-            : `${more + unreadable} more files are not in this list. Commit them from a terminal.`}
+            : `${left} more files are not in this list. Commit them from a terminal.`}
         </p>
       )}
       <div className="flex flex-col gap-1">

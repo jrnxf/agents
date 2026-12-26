@@ -4,7 +4,8 @@
 // meet only in the dialog, so only a real browser proves the wiring from a
 // click to the paths of `git.commit`.
 //
-// The bug: an unticked file goes into the owner's commit.
+// The bugs: an unticked file goes into the owner's commit. A file in a
+// folder that git cannot search is ticked, so git refuses the whole commit.
 //
 // The test builds a page of the real dialog (support/owner-commit-harness.tsx)
 // and mounts it in a page of the service, as the diff notes test does.
