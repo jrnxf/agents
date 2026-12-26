@@ -40,6 +40,7 @@ import { RepoMark } from "@/components/repo-mark"
 import { TrustDialog } from "@/components/trust-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { toast } from "@/components/ui/toast"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { useMinute } from "@/hooks/use-minute"
@@ -259,25 +260,16 @@ function useProfileWaits() {
 const ADD_RUNNER_DOWN =
   "The runner did not answer. Add it again when it answers."
 
-/** The start of the line when the list does not load after an add. */
-const LIST_FAILED = "The list did not load again:"
-
 /**
- * Why the last add or the list read after it failed: under the header, at
- * the top of the column, so the header keeps its title and its button at
- * any width.
+ * Why an add or the list read after it failed, in a toast: it shows at any
+ * scroll of the list, it moves no row, and it has a Close button.
  */
-function AddRepositoryLine({ line }: { line: string | null }) {
-  if (line === null) return null
-  return (
-    <p
-      role="alert"
-      data-slot="add-repository-error"
-      className="mb-3 text-xs text-destructive"
-    >
-      {line}
-    </p>
-  )
+function addFailed(title: string, failure: unknown) {
+  toast.add({
+    title,
+    description: failure instanceof Error ? failure.message : String(failure),
+    timeout: 8_000,
+  })
 }
 
 /**
@@ -285,14 +277,7 @@ function AddRepositoryLine({ line }: { line: string | null }) {
  * then "Trust this folder?", then the runner's mark. The new row comes from
  * the list read again. A source with no list hides the button.
  */
-function AddRepository({
-  chooseFolder,
-  setLine,
-}: {
-  chooseFolder: ChooseFolder
-  /** Sets the line under the header (`AddRepositoryLine`), or clears it. */
-  setLine: (line: string | null) => void
-}) {
+function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
   const queries = useQueryClient()
   const phone = useIsPhone()
   const [folder, setFolder] = React.useState<string | null>(null)
@@ -300,14 +285,13 @@ function AddRepository({
   const [error, setError] = React.useState<string | null>(null)
 
   async function choose() {
-    setLine(null)
     try {
       const picked = await chooseFolder()
       if (picked === null) return
       setError(null)
       setFolder(picked)
     } catch (failure) {
-      setLine(failure instanceof Error ? failure.message : String(failure))
+      addFailed("The folder dialog did not open.", failure)
     }
   }
 
@@ -327,22 +311,21 @@ function AddRepository({
     }
     setFolder(null)
     if (outcome.kind === "close") {
-      setLine(
+      addFailed(
+        "The repository was not added.",
         outcome.message === TRUST_RUNNER_DOWN
           ? ADD_RUNNER_DOWN
           : outcome.message,
       )
     }
     // The new row comes from the list read again. A read that fails keeps
-    // the last rows and the button, and says so here, unless the add
-    // failed first: its line says more, and a runner that is down fails
+    // the last rows and the button, and says so in a toast, unless the add
+    // failed first: its toast says more, and a runner that is down fails
     // both.
     await queries.invalidateQueries(protocolRepositoriesQuery)
     const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
     if (outcome.kind !== "close" && read?.status === "error") {
-      setLine(
-        `${LIST_FAILED} ${read.error instanceof Error ? read.error.message : String(read.error)}`,
-      )
+      addFailed("The list did not load again.", read.error)
     }
   }
 
@@ -396,7 +379,6 @@ export function RepositoriesScreen() {
     ...repositoryImagesQuery,
     enabled: readsHost,
   })
-  const [addLine, setAddLine] = React.useState<string | null>(null)
   const rows = React.useMemo(
     () =>
       repositoryRows(
@@ -427,11 +409,10 @@ export function RepositoriesScreen() {
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
       <PageHeader title="Repositories">
         {runnerFolders !== null && appChooseFolder !== null && (
-          <AddRepository chooseFolder={appChooseFolder} setLine={setAddLine} />
+          <AddRepository chooseFolder={appChooseFolder} />
         )}
       </PageHeader>
       <WorkspaceColumn>
-        <AddRepositoryLine line={addLine} />
         {rows.length === 0 ? (
           <p
             data-slot="repositories-empty"
