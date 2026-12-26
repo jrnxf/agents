@@ -4072,6 +4072,72 @@ describe("the summary facts", () => {
   })
 })
 
+// The "needs you" mark of a summary (protocol spec 5.18): the rule of the
+// screens on the summary alone, with the seen mark of the runner.
+describe("the needs-you mark", () => {
+  const row = (h: Harness) => h.runner.threads().find((t) => t.id === h.thread)
+
+  // Bug: the runner marked each failed thread as needing the owner, even
+  // after the owner saw it, so the push of the hub and its list kept it.
+  test("the runner marks a failure that the owner saw as needing the owner", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+    expect(row(h)?.needsYou).toBe(true)
+
+    const list = runner.followThreads(null)
+    const marks: boolean[] = []
+    void (async () => {
+      for await (const frame of list.frames) {
+        if (frame.type === "thread" && frame.summary.id === h.thread) {
+          marks.push(frame.summary.needsYou)
+        }
+      }
+    })()
+    await waitFor(() => marks.at(-1) === true, "the list shows the failure")
+
+    runner.markSeen(h.thread, row(h)?.seq ?? 0)
+    await waitFor(() => marks.at(-1) === false, "the list sends the seen mark")
+    list.close()
+    expect(row(h)?.state).toBe("failed")
+    expect(row(h)?.needsYou).toBe(false)
+  })
+
+  // Bug: the runner marked no turn that a limit stopped, so the push of the
+  // hub said nothing while the row of the app said "Needs you".
+  test("a turn that a limit stopped needs the owner until its reset time", async () => {
+    const h = harness()
+    const resetsAt = 1_800_000_000
+    let clock = resetsAt * 1000 - 50
+    h.now = () => clock
+    h.script = endsWith(failedResult, [
+      {
+        kind: "event",
+        event: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await entryOf(h, (entry) => entry.event.type === "result")
+    await stateIs(h, "idle")
+    expect(row(h)?.needsYou).toBe(true)
+
+    // The reset passes with no new entry: the runner sends the summary
+    // again at the reset time.
+    runner.markSeen(h.thread, row(h)?.seq ?? 0)
+    clock = resetsAt * 1000 + 1
+    await waitFor(() => row(h)?.needsYou === false, "the mark after the reset")
+  })
+})
+
 describe("the slash menu rows of a driver", () => {
   // Bug: a driver row with a name or a description that is not a string
   // threw in the cleaner of the slash menu, and a name of one invisible

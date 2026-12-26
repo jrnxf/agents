@@ -5,7 +5,9 @@
 import {
   ENTRY_MAX_BYTES,
   formatCursor,
+  limitHolds,
   messageFits,
+  needsYouOf,
   REFUSAL,
   type HistoryPage,
 } from "@jrnxf/tiller/chat/protocol"
@@ -525,6 +527,8 @@ export function startRunner(options: RunnerOptions): Runner {
     turns.get(thread)?.abort.abort()
     turns.delete(thread)
     started.delete(thread)
+    clearTimeout(limitWakes.get(thread))
+    limitWakes.delete(thread)
     modes.delete(thread)
     models.delete(thread)
     options.onDeleted?.(thread)
@@ -578,12 +582,12 @@ export function startRunner(options: RunnerOptions): Runner {
     const tasks = host.tasks()
     const worktree = host.worktree()
     const pending = host.pending()
-    return {
+    const summary: ThreadSummary = {
       id: host.thread,
       runner: id,
       ...(facts.title === undefined ? {} : { title: facts.title }),
       state,
-      needsYou: state === "waiting" || state === "failed",
+      needsYou: false,
       place: facts.place,
       provider: facts.provider,
       model: facts.model,
@@ -606,6 +610,37 @@ export function startRunner(options: RunnerOptions): Runner {
       ...(pending.length === 0 ? {} : { pending: [...pending] }),
       ...pullRequestsOf(host.thread),
     }
+    // The rule of the screens on the summary alone (protocol 5.18), with
+    // the seen mark of this runner. A seen write sends the summary again.
+    summary.needsYou = needsYouOf(summary, {
+      seenSeq: facts.seenSeq,
+      now: clock(),
+    })
+    return summary
+  }
+
+  /**
+   * The wake of each thread at the reset of the limit that stopped its last
+   * turn: the summary goes out again then, so `needsYou` turns false with no
+   * new entry (protocol 5.18).
+   */
+  const limitWakes = new Map<string, ReturnType<typeof setTimeout>>()
+  function wakeAtReset(thread: string, summary: ThreadSummary | null) {
+    clearTimeout(limitWakes.get(thread))
+    limitWakes.delete(thread)
+    const limit = summary?.limit ?? null
+    const noTurnRuns = summary?.state === "idle" || summary?.state === "failed"
+    if (limit?.resetsAt == null || !noTurnRuns) return
+    if (!limitHolds(limit, clock())) return
+    // A timer of more than 2^31 - 1 ms fires at once: wake before then,
+    // and set the next wake.
+    const wait = Math.min(limit.resetsAt * 1000 - clock() + 1, 2 ** 31 - 1)
+    const timer = setTimeout(() => {
+      limitWakes.delete(thread)
+      show(thread)
+    }, wait)
+    timer.unref()
+    limitWakes.set(thread, timer)
   }
 
   /**
@@ -715,11 +750,13 @@ export function startRunner(options: RunnerOptions): Runner {
     if (stopped) return
     const host = hosts.get(thread)
     if (host === undefined) {
+      wakeAtReset(thread, null)
       list.set(thread, null)
       return
     }
     syncTurn(host)
     const summary = summaryOf(host)
+    wakeAtReset(thread, summary)
     if (summary !== null) list.set(thread, summary)
     notify(thread)
   }
@@ -1357,6 +1394,8 @@ export function startRunner(options: RunnerOptions): Runner {
         watchers.clear()
         for (const kept of held.values()) clearTimeout(kept.timer)
         held.clear()
+        for (const timer of limitWakes.values()) clearTimeout(timer)
+        limitWakes.clear()
         const open = [...hosts.values()]
         hosts.clear()
         for (const turn of turns.values()) turn.abort.abort()

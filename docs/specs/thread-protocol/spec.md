@@ -631,7 +631,7 @@ The owner picked the rule of the screens, on the summary alone (section 6, the p
   - or a cut turn waits: the `subtype` of `lastResult` is `runner_restart_approval`, `runner_restart_limit` or `runner_restart_setting`, and no turn runs,
   - or a limit stopped the last turn and still holds: `limit` is not null, its `resetsAt` is null or after the time now, and no turn runs. The caller passes the time now with the seen mark, and counts again at `resetsAt`, as the app does (thread screens spec section 5.8),
   - or the last turn failed (`turnFailed`), and `seq` is past `seenSeq`,
-  - or an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8).
+  - or an open pull request has a failed check that no agent fixes, and the state is `idle` or `failed`. A running turn gives the agent (thread screens spec section 5.8). A last turn that ended with the status `error` after the owner denied its card gives "Stopped" first, so it does not need the owner.
 - `needsYouOf(summary, seen)` takes the seen mark as an input. The source passes its own `seenSeq`. The app passes the larger of `seenSeq` and its local mark, as `ownerOf` does. With the `seen` frame of section 5.16, the runner and the hub hold the same mark once the line is open.
 - A snooze stays with the app (section 10). The app takes a snoozed thread out of its count.
 - The app runs `ownerOf` with the larger seen mark and the stream when it has one. The mark on the wire serves a reader that runs no `ownerOf`. Such readers are the push of the hub (hub copy spec section 5.11), a list on the hub and an older app.
