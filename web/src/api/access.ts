@@ -143,7 +143,13 @@ export function useDeleteRunnerCopy() {
               ...list,
               runners: list.runners.map((each) =>
                 each.id === runner
-                  ? { ...each, threads: 0, waiting: 0, waitingThreads: [] }
+                  ? {
+                      ...each,
+                      threads: 0,
+                      waiting: 0,
+                      waitingThreads: [],
+                      waitingThreadsMore: 0,
+                    }
                   : each,
               ),
             },

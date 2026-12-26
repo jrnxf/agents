@@ -40,6 +40,7 @@ import {
   readRangeBytes,
   readTurnStarts,
 } from "../../db/copy-reads"
+import { readLineChangedRunners } from "../../db/hub-line"
 import { countWaiting, readThreadMailbox } from "../../db/mailbox"
 import { listRunsById } from "../../db/runs"
 import { readTitleSubject, renameThread } from "../../db/thread-titles"
@@ -932,6 +933,14 @@ type ChangePage = {
 }
 
 const resetText = () => sseText("reset", { type: "reset" })
+
+/**
+ * How long a list stream waits after a line event before it sends the
+ * copies of the runner again, so the events of a flapping line become one
+ * send. A guess, not a measure: short enough that a phone shows a sleeping
+ * Mac within a second.
+ */
+const LINE_COALESCE_MS = 250
 const liveText = () => sseText("live", { type: "live" })
 
 function copyRoutes(
@@ -1036,6 +1045,14 @@ function copyRoutes(
         fresh = true
         position = 0
       }
+      // A line that opened or closed while the reader was away took no
+      // `change` of a copy, so the copies of its runner go again. After
+      // `onLine`, so a line event between this read and the wait wakes it.
+      if (!fresh) {
+        for (const runner of await readLineChangedRunners(db, position)) {
+          lineRunners.add(runner)
+        }
+      }
       for (;;) {
         if (signal.aborted) return
         const { rows, purged, summaries } = await changeReads.load(position)
@@ -1098,6 +1115,9 @@ function copyRoutes(
           if (Date.now() >= endsAt) return
           yield KEEPALIVE_TEXT
         }
+        // A line that flaps sends its copies once for each short window,
+        // not once for each open and close.
+        if (lineRunners.size > 0) await Bun.sleep(LINE_COALESCE_MS)
       }
     } finally {
       off()

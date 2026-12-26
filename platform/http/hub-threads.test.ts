@@ -1235,3 +1235,26 @@ test("a line that closes sends each copy of its runner again with the line close
   await list.next("thread", { after: awake.index, fits: ownerOpen(false) })
   list.close()
 })
+
+// Bug: a list stream that comes back with a cursor never learns that a line
+// closed while it was away, so a phone shows a sleeping Mac as awake.
+test("a list stream that comes back with a cursor gets the copies of a line that closed while it was away", async () => {
+  const device = await signIn(db)
+  const thread = logOf("mac-sleeps-away", 1, 1)
+  const id = thread.summary.id
+  const line = await connect("mac-sleeps-away", [thread])
+  const first = await openStream("/v1/threads/events", device)
+  await first.next("live")
+  first.close()
+  const cursor = await readLastChange(db)
+  // The hub has the line closed, and woke no stream of it.
+  await closeLine(line, device, "mac-sleeps-away", id)
+  const again = await openStream(`/v1/threads/events?after=${cursor}`, device)
+  await again.next("thread", {
+    fits: (frame) => {
+      const { summary } = frame.data as { summary: ThreadSummary }
+      return summary.id === id && summary.owner?.open === false
+    },
+  })
+  again.close()
+})

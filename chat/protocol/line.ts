@@ -191,9 +191,10 @@ export const hubRunnerSchema = z.looseObject({
   /** The count of its commands that wait in the mailbox. */
   waiting: z.number().int().nonnegative(),
   /**
-   * Each thread of its waiting commands, oldest command first, with the
-   * title of its copy, or null for a thread with no copy or no title.
-   * `gone`: the Mac deleted the thread. A hub before this field gives none.
+   * The threads of its waiting commands, oldest command first, at most
+   * `HUB_WAITING_THREADS_MAX`, with the title of its copy, or null for a
+   * thread with no copy or no title. `gone`: the Mac deleted the thread. A
+   * hub before this field gives none.
    */
   waitingThreads: z
     .array(
@@ -204,10 +205,15 @@ export const hubRunnerSchema = z.looseObject({
       }),
     )
     .optional(),
+  /** The count of the threads with a waiting command past the list. */
+  waitingThreadsMore: z.number().int().nonnegative().optional(),
   /** Its last `machine` frame, or null for none. */
   machine: lineMachineSchema.nullable(),
 })
 export type HubRunner = z.infer<typeof hubRunnerSchema>
+
+/** The most threads of waiting commands of one runner in `GET /v1/runners`. */
+export const HUB_WAITING_THREADS_MAX = 5
 
 /** The answer of `GET /v1/runners`. */
 export const hubRunnerListSchema = z.looseObject({

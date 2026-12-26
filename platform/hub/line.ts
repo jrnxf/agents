@@ -40,6 +40,7 @@ import {
   copyGone,
   copyIndex,
   copyState,
+  markLineChange,
   openRunner,
   readUnchangedIndex,
   takeRunnerSeen,
@@ -735,8 +736,14 @@ export function createLineServer(options: LineServerOptions): LineServer {
         // newer line dropped its sends already.
         mailbox.closed(line.runner)
         // The list streams send each copy again with `owner.open: false`
-        // (issue 13).
-        bus.publishLine(line.runner)
+        // (issue 13), after the row holds the mark for the streams that
+        // come back with a cursor.
+        const runner = line.runner
+        void markLineChange(db, runner)
+          .catch((error: unknown) => {
+            log(`the line mark of ${runner} failed: ${String(error)}`)
+          })
+          .finally(() => bus.publishLine(runner))
       }
       if (sockets.size === 0) closedAll?.()
     },

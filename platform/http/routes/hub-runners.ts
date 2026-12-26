@@ -52,6 +52,7 @@ export function hubRunnerRoutes(deps: {
             threads: row.threads,
             waiting: row.waiting,
             waitingThreads: row.waitingThreads,
+            waitingThreadsMore: row.waitingThreadsMore,
             machine: machine.success ? machine.data : null,
           }
         })

@@ -3,11 +3,12 @@
 // the read of the seen marks that the hub sends after an `index`.
 
 import {
+  HUB_WAITING_THREADS_MAX,
   type LineMachine,
   REFUSAL,
   type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
-import { asc, count, eq, inArray, isNull, min, sql } from "drizzle-orm"
+import { asc, count, eq, gt, inArray, isNull, min, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
 import {
@@ -145,6 +146,24 @@ export async function lockLineCredential(
   return row === undefined ? LINE_REMOVED : null
 }
 
+/**
+ * The runners whose line opened or closed after a list cursor (hub copy
+ * issue 13): a stream that comes back with that cursor sends their copies
+ * again.
+ */
+export async function readLineChangedRunners(
+  db: Db,
+  cursor: number,
+): Promise<string[]> {
+  const rows = await run(
+    db.orm
+      .select({ id: hubRunners.id })
+      .from(hubRunners)
+      .where(gt(hubRunners.lineChange, cursor)),
+  )
+  return rows.map((row) => row.id)
+}
+
 /** The seen mark of the hub for each of these threads that has one. */
 export async function readSeenMarks(
   db: Db,
@@ -173,8 +192,13 @@ export type HubRunnerRow = {
   threads: number
   /** Its commands that wait in the mailbox. */
   waiting: number
-  /** Each thread of its waiting commands, oldest command first. */
+  /**
+   * The threads of its waiting commands, oldest command first, at most
+   * `HUB_WAITING_THREADS_MAX`.
+   */
   waitingThreads: { thread: string; title: string | null; gone: boolean }[]
+  /** The count of the threads with a waiting command past the list. */
+  waitingThreadsMore: number
 }
 
 /** Each runner that ever opened a line, with its counts, by name. */
@@ -244,6 +268,13 @@ export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
     removed: row.removed,
     threads: Number(copyCount.get(row.id) ?? 0),
     waiting: Number(waitCount.get(row.id) ?? 0),
-    waitingThreads: threadsOf.get(row.id) ?? [],
+    waitingThreads: (threadsOf.get(row.id) ?? []).slice(
+      0,
+      HUB_WAITING_THREADS_MAX,
+    ),
+    waitingThreadsMore: Math.max(
+      0,
+      (threadsOf.get(row.id)?.length ?? 0) - HUB_WAITING_THREADS_MAX,
+    ),
   }))
 }

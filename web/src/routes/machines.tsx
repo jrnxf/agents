@@ -907,6 +907,7 @@ function StatsSkeleton() {
  */
 function WaitingCommands({ runner }: { runner: HubRunner }) {
   const threads = runner.waitingThreads ?? []
+  const more = runner.waitingThreadsMore ?? 0
   return (
     <div data-slot="runner-waiting">
       <NoticeRow tone="attn">{waitingWords(runner.waiting)}</NoticeRow>
@@ -926,6 +927,14 @@ function WaitingCommands({ runner }: { runner: HubRunner }) {
               tone="attn"
             />
           ))}
+          {more > 0 && (
+            <span
+              data-slot="runner-waiting-more"
+              className="flex h-9 items-center px-2 meta-size text-muted-foreground num"
+            >
+              and {more} more
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -943,6 +952,8 @@ function PairedRunnerCard({
   hubVersion,
   pending,
   failed,
+  hubNewer,
+  retry,
   now,
 }: {
   row: RunnerAccessRow
@@ -954,11 +965,20 @@ function PairedRunnerCard({
   pending: boolean
   /** `GET /v1/runners` failed, with no answer before. */
   failed: boolean
+  /**
+   * `GET /v1/runners` answered after `GET /v1/runners/access`: its line
+   * state is the newer one.
+   */
+  hubNewer: boolean
+  /** Reads `GET /v1/runners` again. */
+  retry: () => void
   now: number
 }) {
   const [removing, setRemoving] = React.useState(false)
   const remove = useRemoveRunner()
-  const open = hub?.open ?? row.lineOpen
+  // The line state of the newer of the two answers, so the pill and the
+  // numbers never disagree for a whole read.
+  const open = hub !== undefined && hubNewer ? hub.open : row.lineOpen
   // The name of its last `hello`, else the name of the pairing.
   const name = hub?.name ?? row.name
   return (
@@ -1007,7 +1027,14 @@ function PairedRunnerCard({
       {pending ? (
         <StatsSkeleton />
       ) : failed ? (
-        <NoticeRow tone="plain">
+        <NoticeRow
+          tone="plain"
+          action={
+            <Button variant="ghost" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          }
+        >
           <span data-slot="runner-numbers-failed">
             The numbers did not load.
           </span>
@@ -1068,7 +1095,7 @@ function PairedRunnerCard({
  * cards above, so a late answer moves nothing that shows.
  */
 function PairedRunnerCards() {
-  const { data, isError } = useQuery(runnersAccessQuery)
+  const { data, isError, dataUpdatedAt } = useQuery(runnersAccessQuery)
   const hub = useQuery(hubRunnersQuery)
   const client = useQueryClient()
   const now = useNow()
@@ -1105,6 +1132,8 @@ function PairedRunnerCards() {
           hubVersion={hub.data?.version}
           pending={hub.isPending}
           failed={hub.data === undefined && hub.isError}
+          hubNewer={hub.dataUpdatedAt >= dataUpdatedAt}
+          retry={() => void hub.refetch()}
           now={now}
         />
       ))}
