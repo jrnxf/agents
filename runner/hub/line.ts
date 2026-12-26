@@ -131,6 +131,7 @@ export type LineCore = Pick<
   | "state"
   | "follow"
   | "threads"
+  | "thread"
   | "markSeen"
   | "watch"
   | "logAfter"
@@ -1343,8 +1344,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     known?: ThreadSummary,
   ): void {
     if (copy.waiting > 0 || copy.hub === null) return
-    const summary = known ?? core.threads().find((one) => one.id === thread)
-    if (summary === undefined) return
+    const summary = known ?? core.thread(thread)
+    if (summary === null) return
     const read: Log | null = core.logAfter(thread, copy.hub, MAX_BATCH_ENTRIES)
     if (read === null || read.id !== copy.log) {
       // The log was built again, or the copy holds more than the log: the
@@ -1414,13 +1415,12 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** An app watches a thread on the hub: pass its live frames up the line. */
   function watch(line: Connection, thread: string): void {
     if (line.follows.has(thread)) return
-    const summary = core.threads().find((one) => one.id === thread)
-    const head =
-      summary === undefined ? null : core.logAfter(thread, summary.seq, 1)
+    const summary = core.thread(thread)
+    const head = summary === null ? null : core.logAfter(thread, summary.seq, 1)
     // The cursor at the end of the log: the copy carries the entries.
     const source = core.follow(
       thread,
-      head === null || summary === undefined
+      head === null || summary === null
         ? null
         : { log: head.id, seq: summary.seq },
     )

@@ -136,6 +136,7 @@ const core: LineCore = {
   state: () => null,
   follow: () => null,
   threads: () => [],
+  thread: () => null,
   markSeen: () => null,
   watch: () => () => {},
   logAfter: () => null,
