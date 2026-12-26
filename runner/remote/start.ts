@@ -47,6 +47,8 @@ export const START_WAIT_MS = 15_000
 
 /** How long one read of `GET /v1/info` may take. The first one waits 3s. */
 const INFO_TIMEOUT_MS = 5_000
+/** The least time of a read in the start wait, so it ends by the wait plus 1s. */
+const LAST_READ_MS = 1_000
 
 const POLL_MS = 100
 
@@ -373,15 +375,18 @@ const infoSchema = z.object({ id: z.string() })
 
 /**
  * The id of the runner that serves `socket`, or null when none answers. A
- * read waits 5s at most, and never past `until`, the end of the start wait.
+ * read waits 5s at most, and at most 1s past `until`, the end of the start
+ * wait.
  */
 async function readInfo(
   socket: string,
   until = Infinity,
 ): Promise<{ id: string } | null> {
+  // A runner that serves near the end of the wait still gets 1s to answer,
+  // so a slow but sound start is not stopped as a failed one.
   const ms = Math.min(
     INFO_TIMEOUT_MS,
-    Math.max(0, Math.round(until - performance.now())),
+    Math.max(LAST_READ_MS, Math.ceil(until - performance.now())),
   )
   try {
     const response = await fetch("http://runner/v1/info", {

@@ -337,7 +337,9 @@ test("a read of a runner that does not answer runs 5s past the start wait", asyn
     startWaitMs: 500,
   })
   expect(line).toMatchObject({ ok: true, status: "down", reason: "timeout" })
-  expect(performance.now() - began).toBeLessThan(1500)
+  // The wait plus the last read of 1s, with room for a loaded machine, and
+  // well under the 5s of a read with its own limit.
+  expect(performance.now() - began).toBeLessThan(3500)
 }, 20_000)
 
 // A newer runner may have migrated the store. An older runner on it fails at
