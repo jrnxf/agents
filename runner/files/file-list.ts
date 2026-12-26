@@ -33,9 +33,9 @@ import { existsSync } from "node:fs"
 import { lstat, mkdir, realpath, stat } from "node:fs/promises"
 import { dirname, join, relative, sep } from "node:path"
 
-import { NO_TRACE, SAFE_CONFIG } from "../github/git"
+import { NO_TRACE, safeGit } from "../github/git"
 import { realFolder } from "../repositories/path"
-import { ownerTool, trustedPath } from "../system/tools"
+import { trustedPath } from "../system/tools"
 
 import type { Runner } from "../core/core"
 
@@ -97,7 +97,7 @@ export function openFileLists(options: {
       if (existsSync(join(folder, "HEAD"))) return folder
       await mkdir(dirname(folder), { recursive: true })
       const child = Bun.spawn(
-        [ownerTool("git"), ...SAFE_CONFIG, "init", "--bare", "--quiet", folder],
+        [...safeGit(), "init", "--bare", "--quiet", folder],
         { stdin: "ignore", stdout: "ignore", stderr: "pipe", env: gitEnv() },
       )
       const [err, code] = await Promise.all([
@@ -223,8 +223,7 @@ async function lsFiles(
 ): Promise<GitRun> {
   const child = Bun.spawn(
     [
-      ownerTool("git"),
-      ...SAFE_CONFIG,
+      ...safeGit(),
       ...repository,
       "ls-files",
       "-z",

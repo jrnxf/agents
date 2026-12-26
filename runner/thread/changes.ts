@@ -39,9 +39,9 @@ import {
   TOO_MANY_HOOKS,
   hooksOff,
   NO_TRACE,
-  SAFE_CONFIG,
+  safeGit,
 } from "../github/git"
-import { ownerTool, trustedPath } from "../system/tools"
+import { MissingTool, trustedPath } from "../system/tools"
 
 /**
  * The looks again for a `.git` folder that has no `HEAD` yet, one each
@@ -241,7 +241,7 @@ async function gitOnce(
   if (signal.aborted) throw new ChangesTimeout()
   const written = typeof input === "string" || input instanceof Uint8Array
   const start = () =>
-    Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+    Bun.spawn([...safeGit(), ...args], {
       cwd,
       signal,
       stdin: written ? "pipe" : (input ?? "ignore"),
@@ -257,6 +257,8 @@ async function gitOnce(
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
       throw new Error(TOO_MANY_HOOKS, { cause: error })
     }
+    // No git, or one older than 2.45: an owner commit gives the text.
+    if (error instanceof MissingTool) throw new GitError(error.message)
     throw error
   }
   if (names !== undefined) {
@@ -878,16 +880,13 @@ async function countAgainstBlob(
   )
   if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
-  const blob = Bun.spawn(
-    [ownerTool("git"), ...SAFE_CONFIG, "cat-file", "blob", before],
-    {
-      cwd: top,
-      signal,
-      stdout: "pipe",
-      stderr: "ignore",
-      env: { ...process.env, PATH: trustedPath(), ...NO_TRACE },
-    },
-  )
+  const blob = Bun.spawn([...safeGit(), "cat-file", "blob", before], {
+    cwd: top,
+    signal,
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { ...process.env, PATH: trustedPath(), ...NO_TRACE },
+  })
   const [code, diff] = await Promise.all([
     blob.exited,
     git(
