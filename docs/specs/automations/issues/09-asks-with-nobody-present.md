@@ -1,6 +1,6 @@
 # Asks with nobody present
 
-Status: built. Changed from the plan:
+Status: built in PR 1057. Changed from the plan:
 
 - The mode check of item 5 is in the hub, not in the runner. The hub checks each command of an automation right before it sends it (`platform/automations/send-check.ts`), and refuses a wider one, so the run fails with `mode_too_wide`. A copy of the default on the runner would be old exactly when it matters: on a Mac that slept while the owner changed it.
 - A command that a lost line sends again is checked again. The runner can have that one already, so the run does not fail at once. It fails about 2m after the next line opens, when the log of the runner holds no message of it.
