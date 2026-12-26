@@ -29,8 +29,10 @@ import {
   useRunnerFolders,
 } from "@/api/protocol-source"
 import { repositoryImagesQuery } from "@/api/queries"
+import { readsMacRunner } from "@/api/runner-settings"
 import { type RepositoryRow } from "@/api/workspace-view"
 import { useRepositoryRows } from "@/app/repository-rows"
+import { GitCommandsGroup } from "@/components/git-commands-setting"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
@@ -466,6 +468,8 @@ export function RepositoriesScreen() {
             <RepositoryMarksSetting />
           </SettingsGroup>
         )}
+        {/* The approvals live on the runner of this Mac (runner spec 5.11). */}
+        {readsMacRunner && <GitCommandsGroup className="mt-6" />}
       </WorkspaceColumn>
     </div>
   )

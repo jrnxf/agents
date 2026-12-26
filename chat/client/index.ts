@@ -46,6 +46,9 @@ export * from "./trust"
 // The repository list of the runner and its trust marks (thread screens
 // issue 12).
 export * from "./repositories"
+// The approvals of the git shell settings of a repository (runner spec
+// 5.11): the client paths and the view of the approval screen.
+export * from "./git-commands"
 
 // The agent's plan (thread screens issue 08): the plan line above the
 // composer.

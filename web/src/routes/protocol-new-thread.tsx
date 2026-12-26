@@ -49,6 +49,10 @@ import {
   ComposerShell,
   type ComposerShellProps,
 } from "@/components/chat/composer"
+import {
+  GitCommandApproval,
+  useGitCommandReview,
+} from "@/components/git-command-approval"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { PHONE_BOX, PHONE_COMPOSER } from "@/components/thread/composer-frame"
@@ -500,6 +504,13 @@ export function ProtocolNewThreadPage({
   const setup = item === null ? null : setupOf(rows, item.folder)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
+  // A refusal for a git shell setting with no approval (runner spec 5.11):
+  // its line gets "Review", which opens the approval screen of the folder.
+  const [unapproved, setUnapproved] = React.useState<{
+    folder: string
+    text: string
+  } | null>(null)
+  const [reviewing, setReviewing] = React.useState(false)
   const field = React.useRef<HTMLDivElement>(null)
   // The `thread.create` of a send that failed: it may have reached the
   // runner, so a Send of the same draft sends it again.
@@ -527,6 +538,7 @@ export function ProtocolNewThreadPage({
     if (command === null) return
     setSending(true)
     setError(null)
+    setUnapproved(null)
     try {
       const receipt = await client.command(command)
       // A refusal is an answer: the runner made no thread, and keeps the
@@ -540,6 +552,9 @@ export function ProtocolNewThreadPage({
           setTrustError(null)
           setAsking(true)
           return
+        }
+        if (receipt.reason.code === REFUSAL.gitCommandUnapproved) {
+          setUnapproved({ folder: item.folder, text: receipt.reason.message })
         }
         setError(receipt.reason.message)
         return
@@ -702,7 +717,36 @@ export function ProtocolNewThreadPage({
   )
   useSavedPhoneShape(phoneShape)
   const composerSlot = React.useRef<HTMLDivElement>(null)
-  const errorLine = reason ?? noProviders ?? error ?? unreachable
+  // Only the socket of the Mac answers the approvals: the phone and a hub
+  // keep the refusal text alone.
+  const canReview = useGitCommandReview(
+    client,
+    unapproved?.folder,
+    !phone && unapproved !== null && unapproved.text === error,
+  )
+  const errorLine =
+    reason ??
+    noProviders ??
+    (error !== null && canReview ? (
+      <>
+        <span className="min-w-0 flex-1 basis-64">{error}</span>
+        {/* The line is red, and the outline button takes the color of
+            its parent: this span gives it the text color, as Retry has. */}
+        <span className="shrink-0 text-foreground">
+          <Button
+            size="xs"
+            variant="outline"
+            data-slot="git-command-review"
+            onClick={() => setReviewing(true)}
+          >
+            Review
+          </Button>
+        </span>
+      </>
+    ) : (
+      error
+    )) ??
+    unreachable
   // The next visit opens on the first folder of the list, the first
   // provider, and the default mode and place, so a hand pick of any of them
   // saves no box. The model pick is in the settings, so the next visit
@@ -924,6 +968,29 @@ export function ProtocolNewThreadPage({
         }}
         onTrust={(folder, shown) => void trustAndStart(folder, shown)}
       />
+      <GitCommandApproval
+        client={client}
+        folder={reviewing ? (unapproved?.folder ?? null) : null}
+        thread={
+          <>
+            New thread
+            {text.trim() !== "" && (
+              <span className="text-muted-foreground">
+                {" "}
+                · “{text.trim().split("\n")[0]}”
+              </span>
+            )}
+          </>
+        }
+        onApproved={() => {
+          setReviewing(false)
+          void start()
+        }}
+        onCancel={() => {
+          setReviewing(false)
+          field.current?.focus()
+        }}
+      />
       <SetupDialog
         setup={settingUp?.setup ?? null}
         pending={approving}
@@ -979,7 +1046,10 @@ function SetupDialog({
       }}
     >
       {/* Three buttons need more room than the default width. */}
-      <AlertDialogContent data-slot="new-thread-setup" className="sm:max-w-md">
+      <AlertDialogContent
+        data-slot="new-thread-setup"
+        className="data-[size=default]:sm:max-w-md"
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>Run this setup script?</AlertDialogTitle>
           <AlertDialogDescription>

@@ -4,8 +4,11 @@
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
 import {
   addRepository,
+  approveGitCommands,
   approveSetup,
   parseSseFrame,
+  readGitCommandApprovals,
+  readGitCommands,
   readLimits,
   readProviders,
   readRepositories,
@@ -29,6 +32,9 @@ import {
   COMMANDS_ON_CHANGE,
   type Cursor,
   type FileAnswer,
+  type GitCommand,
+  type GitCommandApproval,
+  type GitCommandList,
   type HistoryPage,
   type PlanLimits,
   type ProviderInfo,
@@ -76,6 +82,27 @@ export type ProtocolClient = {
    * takes it. A non-2xx answer throws a `RepositoryRefusal`.
    */
   approveSetup(id: string, hash: string): Promise<Repository>
+  /**
+   * The shell settings of the repository of a folder (`GET
+   * /v1/repository-commands`, runner spec 5.11). Null for a source with no
+   * such path: a hub, or an older runner. Only the socket of the Mac
+   * answers, so the screen offers "Review" only when this is not null.
+   */
+  gitCommands(folder: string): Promise<GitCommandList | null>
+  /**
+   * Approves the texts that the screen showed (`POST
+   * /v1/repository-commands`). A non-2xx answer throws a
+   * `RepositoryRefusal`: 409 `command_changed`, 400 `command_blocked`.
+   */
+  approveGitCommands(
+    folder: string,
+    commands: readonly Pick<GitCommand, "key" | "file" | "value" | "files">[],
+  ): Promise<GitCommandList>
+  /**
+   * Each approval of the runner (`GET /v1/repository-commands`), for the
+   * time of a text approved before. Null for a source with no such path.
+   */
+  gitCommandApprovals(): Promise<GitCommandApproval[] | null>
   /**
    * The summaries of the threads of the source: those out of the archive,
    * or only the archived ones with `only` (protocol 5.21).
@@ -260,6 +287,10 @@ export function makeProtocolClient(
     repositories: () => readRepositories(request),
     addRepository: (folder, trust) => addRepository(request, folder, trust),
     approveSetup: (id, hash) => approveSetup(request, id, hash),
+    gitCommands: (folder) => readGitCommands(request, folder),
+    approveGitCommands: (folder, commands) =>
+      approveGitCommands(request, folder, commands),
+    gitCommandApprovals: () => readGitCommandApprovals(request),
     async threads(archived = "exclude") {
       const path =
         archived === "only" ? "/v1/threads?archived=only" : "/v1/threads"

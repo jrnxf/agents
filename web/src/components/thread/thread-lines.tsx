@@ -25,6 +25,10 @@ import * as React from "react"
 
 import { useThreadActions } from "./thread-actions"
 import { useConversationFollow } from "@/components/ai/conversation"
+import {
+  GitCommandApproval,
+  useGitCommandReview,
+} from "@/components/git-command-approval"
 import { Button } from "@/components/ui/button"
 import { useClockValue } from "@/lib/clock"
 import { isTextTarget } from "@/lib/shortcut"
@@ -165,6 +169,15 @@ export function CutTurnLine({ turn, line }: { turn: string; line: CutLine }) {
 export function FailedTurnLine({ line }: { line: FailedLine }) {
   const actions = useThreadActions()
   const retry = useRetry()
+  // A turn refused for a git shell setting with no approval: "Review" opens
+  // the approval screen, and its "Approve" sends the retry. Only the socket
+  // of the Mac answers the approvals, so the phone and a hub show the text.
+  const review = useGitCommandReview(
+    actions?.client ?? null,
+    actions?.folder,
+    line.unapproved && line.retry,
+  )
+  const [reviewing, setReviewing] = React.useState(false)
   return (
     <div data-slot="thread-failed-line">
       <p role="status" className="flex items-center gap-1.5 text-xs">
@@ -175,9 +188,32 @@ export function FailedTurnLine({ line }: { line: FailedLine }) {
         <span className="min-w-0 wrap-break-word text-destructive">
           {line.text}
         </span>
+        {review && (
+          <Button
+            size="xs"
+            variant="outline"
+            data-slot="git-command-review"
+            className="-my-px ml-1 shrink-0"
+            onClick={() => setReviewing(true)}
+          >
+            Review
+          </Button>
+        )}
         {line.retry && actions !== null && <RetryButton retry={retry} />}
       </p>
       <RetryNote retry={retry} />
+      {review && actions !== null && (
+        <GitCommandApproval
+          client={actions.client}
+          folder={reviewing ? (actions.folder ?? null) : null}
+          thread={actions.title ?? "This thread"}
+          onApproved={() => {
+            setReviewing(false)
+            retry.run()
+          }}
+          onCancel={() => setReviewing(false)}
+        />
+      )}
     </div>
   )
 }

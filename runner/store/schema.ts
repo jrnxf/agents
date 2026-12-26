@@ -345,3 +345,25 @@ export const worktrees = sqliteTable("worktrees", {
   /** When the runner found the folder gone, in ms, or null (issue 14). */
   removedAt: integer("removed_at"),
 })
+
+/**
+ * The approval of a git shell setting of a repository (runner spec 5.11):
+ * one exact text of one key in one config file. The socket alone writes it
+ * (rule 9).
+ */
+export const approvedCommands = sqliteTable("approved_commands", {
+  id: text("id").primaryKey(),
+  /** The real absolute path of the config file. */
+  file: text("file").notNull(),
+  /** The key as git spells it. */
+  key: text("key").notNull(),
+  /** The command as the config file holds it. */
+  value: text("value").notNull(),
+  /** When the owner approved it, in ms. */
+  approvedAt: integer("approved_at").notNull(),
+  /**
+   * The pins of the paths that a thread can write (`CommandPin[]` of
+   * `approved-commands.ts`), as JSON text.
+   */
+  files: text("files").notNull(),
+})

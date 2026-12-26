@@ -517,7 +517,9 @@ test("a restore into an older turn shows no tail turn before the jump", async ()
   await expect.poll(topMessage).toBe("t8")
 
   holdPages(1)
-  await page.getByRole("link", { name: "Workspace" }).click()
+  await hidden.app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()?.getMenuItemById("go:/agents")?.click()
+  })
   await page.waitForURL("app://app/agents")
   // The turns that show in the view, from the top, after each change of the
   // page and each scroll: a change that could paint. Not each frame: the
@@ -560,7 +562,7 @@ test("a restore into an older turn shows no tail turn before the jump", async ()
       },
     }
   })
-  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.locator(`[data-slot="thin-row"][data-thread="${ID}"]`).click()
   await page.waitForURL(`app://app/threads/${ID}`)
   // The tail is in place, and the first page waits: only the skeleton shows.
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)

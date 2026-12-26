@@ -33,6 +33,10 @@ import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 
 import { acpAgentRows, type AcpAgentRows } from "./acp-agents"
+import {
+  approvedCommandRows,
+  type ApprovedCommandRows,
+} from "./approved-commands"
 import { attachmentRows, type AttachmentRows } from "./attachments"
 import { migrate } from "./migrate"
 import { receiptKey } from "./receipt-key"
@@ -441,6 +445,8 @@ export type Store = {
   deleteRepository(id: string): boolean
   /** The ACP agents of the owner (more drivers spec 5.10). */
   readonly acpAgents: AcpAgentRows
+  /** The approvals of git shell settings (runner spec 5.11). */
+  readonly approvedCommands: ApprovedCommandRows
   close(): void
 }
 
@@ -1154,6 +1160,7 @@ export function openStore(options: StoreOptions): Store {
   return {
     runnerId: () => id,
     attachments: files,
+    approvedCommands: approvedCommandRows(orm, now),
     acpAgents: acpAgentRows(orm, {
       receiptKey: key,
       checkpoint: () => {
