@@ -6,21 +6,14 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 /**
- * True inside the popup of a centered dialog or an alert dialog. A dialog that
- * opens there needs no backdrop of its own: the one under it dims the whole
- * screen already.
+ * True inside a sheet or a drawer. Base UI drops the backdrop of a dialog that
+ * opens inside another one. That is right over a centered dialog, which has
+ * dimmed the whole screen already. But a sheet or a drawer covers only part of
+ * the screen, so a dialog opened from one draws its own backdrop, or the sheet
+ * behind it stays bright. Each dialog sets it back to false, so only a sheet
+ * or a drawer turns it on, and a hand-built popup keeps the default.
  */
-const InDialogContext = React.createContext(false)
-
-/**
- * Whether a dialog draws its backdrop when it opens inside another one. Base
- * UI drops the backdrop of a nested dialog. That is right in a centered
- * dialog, but a sheet or a drawer covers only part of the screen, so without
- * a backdrop the sheet behind the dialog stays bright.
- */
-function useNestedBackdrop(): boolean {
-  return !React.useContext(InDialogContext)
-}
+const NestedBackdropContext = React.createContext(false)
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -45,7 +38,7 @@ function DialogOverlay({
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
-      forceRender={useNestedBackdrop()}
+      forceRender={React.useContext(NestedBackdropContext)}
       className={cn(
         "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0",
         className,
@@ -78,7 +71,7 @@ function DialogContent({
         )}
         {...props}
       >
-        <InDialogContext value>{children}</InDialogContext>
+        <NestedBackdropContext value={false}>{children}</NestedBackdropContext>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
@@ -120,7 +113,7 @@ function DialogWideContent({
         )}
         {...props}
       >
-        <InDialogContext value>{children}</InDialogContext>
+        <NestedBackdropContext value={false}>{children}</NestedBackdropContext>
       </DialogPrimitive.Popup>
     </DialogPortal>
   )
@@ -204,6 +197,5 @@ export {
   DialogTitle,
   DialogTrigger,
   DialogWideContent,
-  InDialogContext,
-  useNestedBackdrop,
+  NestedBackdropContext,
 }

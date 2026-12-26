@@ -2,7 +2,7 @@ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
-import { InDialogContext, useNestedBackdrop } from "@/components/ui/dialog"
+import { NestedBackdropContext } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 
 function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
@@ -28,7 +28,7 @@ function AlertDialogOverlay({
   return (
     <AlertDialogPrimitive.Backdrop
       data-slot="alert-dialog-overlay"
-      forceRender={useNestedBackdrop()}
+      forceRender={React.useContext(NestedBackdropContext)}
       className={cn(
         "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0",
         className,
@@ -58,7 +58,7 @@ function AlertDialogContent({
         )}
         {...props}
       >
-        <InDialogContext value>{children}</InDialogContext>
+        <NestedBackdropContext value={false}>{children}</NestedBackdropContext>
       </AlertDialogPrimitive.Popup>
     </AlertDialogPortal>
   )
