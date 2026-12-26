@@ -98,6 +98,33 @@ export function inputMoves(
   return down !== true || max - view.scrollTop > END_SLACK_PX
 }
 
+/**
+ * Whether a box between the input's target and the view scrolls by itself
+ * in the input's direction, so it takes the input and the view stays still.
+ * A box at its edge lets the scroll chain to the view, so it does not count.
+ * An input of no known direction counts any box that can scroll. The patch
+ * of the scroller has the same rule (`__inner`).
+ */
+function innerScrolls(
+  target: EventTarget | null,
+  view: HTMLElement,
+  down?: boolean,
+): boolean {
+  for (
+    let each = target instanceof Element ? target : null;
+    each !== null && each !== view;
+    each = each.parentElement
+  ) {
+    const overflow = getComputedStyle(each).overflowY
+    const max = each.scrollHeight - each.clientHeight
+    if (overflow !== "auto" && overflow !== "scroll") continue
+    if (max <= 0.5) continue
+    if (down === undefined) return true
+    if (down ? max - each.scrollTop > 0.5 : each.scrollTop > 0.5) return true
+  }
+  return false
+}
+
 const FollowContext =
   React.createContext<React.RefObject<ConversationFollow> | null>(null)
 
@@ -280,8 +307,12 @@ export function ConversationContent({
   // comes after it. So an input that moves down keeps the last position, and
   // its scroll event still reads as a move down, which can land at the end.
   // An input that cannot move the view changes nothing (`inputMoves`).
-  const owner = (view: HTMLElement, down?: boolean) => {
-    if (!inputMoves(view, down)) return
+  const owner = (
+    view: HTMLElement,
+    target: EventTarget | null,
+    down?: boolean,
+  ) => {
+    if (!inputMoves(view, down) || innerScrolls(target, view, down)) return
     if (down !== true) lastTop.current = view.scrollTop
     note("owner")
   }
@@ -290,8 +321,10 @@ export function ConversationContent({
       ref={viewportRef}
       aria-label={label}
       onWheel={(event) => {
-        // A wheel with no vertical part does not scroll the view.
-        if (event.deltaY !== 0) owner(event.currentTarget, event.deltaY > 0)
+        // A wheel with no vertical part does not scroll the view, and a
+        // ctrl+wheel (a pinch on a trackpad) zooms the page.
+        if (event.deltaY === 0 || event.ctrlKey) return
+        owner(event.currentTarget, event.target, event.deltaY > 0)
       }}
       onTouchStart={(event) => {
         touchY.current = event.touches[0]?.clientY ?? null
@@ -301,14 +334,21 @@ export function ConversationContent({
         const last = touchY.current
         touchY.current = y ?? null
         // A finger that moves up scrolls the view down.
-        if (y === undefined || last === null) owner(event.currentTarget)
-        else if (y !== last) owner(event.currentTarget, y < last)
+        const view = event.currentTarget
+        if (y === undefined || last === null) owner(view, event.target)
+        else if (y !== last) owner(view, event.target, y < last)
+      }}
+      onTouchEnd={() => {
+        touchY.current = null
+      }}
+      onTouchCancel={() => {
+        touchY.current = null
       }}
       onKeyDown={(event) => {
         if (!SCROLL_KEYS.has(event.key)) return
         const down =
           DOWN_KEYS.has(event.key) || (event.key === " " && !event.shiftKey)
-        owner(event.currentTarget, down)
+        owner(event.currentTarget, event.target, down)
       }}
       onPointerDown={(event) => {
         // An overlay scrollbar takes no width, so a press on the view itself

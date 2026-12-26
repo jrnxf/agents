@@ -61,3 +61,11 @@ None planned. Score a browser test before you add one, as AGENTS.md asks.
 ## Dependencies
 
 PR 761 (it edits the same patch and the same handler).
+
+Review fixes: an input that a box inside the view takes (a tool output that scrolls by itself) and a ctrl+wheel (a pinch zoom) no longer stop the follow. A box at its edge passes the scroll on to the view, so that input still stops it. Measured the same way:
+
+| Input | main | fix |
+| --- | --- | --- |
+| Wheel up 120 over a box that scrolls by itself | 0 of 5 | 10 of 10 |
+| Ctrl+wheel (pinch zoom) | 0 of 5 | 10 of 10 |
+| Wheel up 120 over a box at its top edge (must stop) | stop | stop in 5 of 5 |
