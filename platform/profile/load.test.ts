@@ -15,9 +15,9 @@ import {
 } from "./load"
 import { profileLimits } from "./schema"
 
-// The first profile of jrnxf/agents (spec section 4).
+// The first profile of jrnxf/tiller (spec section 4).
 const profile = `{
-  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   // 4096 MB: the checks of bun preflight peaked at 2124 MiB.
   "limits": { "memoryMb": 4096, "cpus": 2, "pids": 512, "diskGb": 4, "commandSec": 600 },

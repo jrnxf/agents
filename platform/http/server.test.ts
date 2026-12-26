@@ -28,7 +28,7 @@ import type {
   ApiPlaceholder,
 } from "./api-types"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 
 let postgres: TestPostgres
 let root: string
@@ -42,7 +42,7 @@ let base: string
 // reach the routes. platform/http/sign-in.test.ts holds the proof itself.
 let api: ReturnType<typeof fetchAs>
 
-const hostHeader = { host: "agents.example.com" }
+const hostHeader = { host: "tiller.example.com" }
 const post = {
   method: "POST",
   headers: { origin, "content-type": "application/json" },

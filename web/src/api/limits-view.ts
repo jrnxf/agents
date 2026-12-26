@@ -1,7 +1,7 @@
 // What the app shows of the plan limits of this Mac (more drivers spec 5.8),
 // from `GET /v1/limits` of the runner: the quota of the Workspace row, the
 // "This Mac" meters of Usage and the limit line of the composer.
-import { providerLabelOf } from "@jrnxf/agents/chat/client"
+import { providerLabelOf } from "@jrnxf/tiller/chat/client"
 
 import { resetLabel, resetWords } from "@/api/usage-view"
 
@@ -9,7 +9,7 @@ import type {
   PlanLimits,
   PlanLimitWindow,
   ProviderInfo,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Quota } from "@/api/workspace-view"
 

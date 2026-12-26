@@ -4,7 +4,7 @@
 
 import { kvLimits } from "../tools/kv-limits"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 /**
  * The part of the registry that the checks use. It is a shape, not the

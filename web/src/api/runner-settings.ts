@@ -8,13 +8,13 @@ import {
   runnerSettingsPath,
   type RunnerRequest,
   type RunnerSettingsPath,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
   type RunnerSettings,
   type RunnerSettingsPatch,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   queryOptions,
   useQuery,

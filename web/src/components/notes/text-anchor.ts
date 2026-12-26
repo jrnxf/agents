@@ -24,7 +24,7 @@ import {
   LINE_MARK,
   NOTE_LIMITS,
   type TextAnchor,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import * as React from "react"
 
 // The few fields of a HTML syntax tree node that the map reads. The types of

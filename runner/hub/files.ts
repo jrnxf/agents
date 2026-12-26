@@ -22,7 +22,7 @@ import {
   namedFiles,
   REFUSAL,
   type Refusal,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { nameIsValid } from "../attachments/limits"
 import { AttachmentRefused, type AttachmentStore } from "../attachments/store"

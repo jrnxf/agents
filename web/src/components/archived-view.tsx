@@ -5,7 +5,7 @@
 // always come back. The default list leaves archived threads out, so the
 // view follows `archived=only` of each source while it is open (thread
 // protocol 5.21).
-import { modelLabel, titleOf, type ListThread } from "@jrnxf/agents/chat/client"
+import { modelLabel, titleOf, type ListThread } from "@jrnxf/tiller/chat/client"
 import { Link } from "@tanstack/react-router"
 import { ArrowLeftIcon } from "lucide-react"
 import * as React from "react"

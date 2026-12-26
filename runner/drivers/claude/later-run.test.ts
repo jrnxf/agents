@@ -104,15 +104,15 @@ describe("the deny rules of the places that run code later", () => {
     // at the next login, or a drop-in in `~/.local/share/systemd/user` that
     // merges into the unit of the runner, or a key in `authorized_keys` that
     // lets someone sign in.
-    const rules = denyLaterRun(HOME, { AGENTS_RUNNER_LOGS: `${HOME}/logs` })
+    const rules = denyLaterRun(HOME, { TILLER_RUNNER_LOGS: `${HOME}/logs` })
 
     expect(
       uncovered(rules, [
         `${HOME}/Library/LaunchAgents/com.example.job.plist`,
-        `${HOME}/.config/systemd/user/agents-runner.service`,
+        `${HOME}/.config/systemd/user/tiller-runner.service`,
         `${HOME}/.config/environment.d/50-path.conf`,
         `${HOME}/.config/autostart/job.desktop`,
-        `${HOME}/.local/share/systemd/user/agents-runner.service.d/x.conf`,
+        `${HOME}/.local/share/systemd/user/tiller-runner.service.d/x.conf`,
         `${HOME}/.local/share/dbus-1/services/org.example.Job.service`,
         `${HOME}/.ssh/authorized_keys`,
         `${HOME}/.ssh/config`,
@@ -126,7 +126,7 @@ describe("the deny rules of the places that run code later", () => {
           XDG_RUNTIME_DIR: `${HOME}/run`,
         }),
         [
-          `${HOME}/data/systemd/user/agents-runner.service.d/x.conf`,
+          `${HOME}/data/systemd/user/tiller-runner.service.d/x.conf`,
           `${HOME}/run/systemd/user/job.service`,
           `${HOME}/run/systemd/transient/job.service`,
         ],
@@ -143,8 +143,8 @@ describe("the deny rules of the places that run code later", () => {
     }
     const logs =
       process.platform === "linux"
-        ? `${HOME}/.local/state/agents/logs`
-        : `${HOME}/Library/Logs/agents`
+        ? `${HOME}/.local/state/tiller/logs`
+        : `${HOME}/Library/Logs/tiller`
     expect(covers(denyLaterRun(HOME, {}), `${logs}/runner.log`)).toBe(true)
   })
 

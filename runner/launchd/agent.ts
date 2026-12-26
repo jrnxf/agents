@@ -36,6 +36,7 @@ import {
   defaultDataFolder,
   defaultLogFolder,
   MARKER_FILE,
+  OLD_BINARY_FILE,
   SOCKET_FILE,
 } from "./paths"
 import {
@@ -98,7 +99,7 @@ export type LaunchAgentOptions = {
   oldLabels?: readonly string[]
   /** Default `~/Library/LaunchAgents`. */
   agentsFolder?: string
-  /** Default `~/Library/Logs/agents`. */
+  /** Default `~/Library/Logs/tiller`. */
   logFolder?: string
   /** The data folder of the runner, for the socket. */
   dataFolder?: string
@@ -459,6 +460,9 @@ export function makeLaunchAgent(options: LaunchAgentOptions): LaunchAgent {
       await unload(`${domain}/${old}`)
       await rm(join(agentsFolder, `${old}.plist`), { force: true })
     }
+    // A move of the data folder by hand brings the binary of the old name
+    // with it (the tiller identifiers spec, issue 04).
+    await rm(join(binFolder, OLD_BINARY_FILE), { force: true })
     await unload()
     return load()
   }

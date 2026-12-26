@@ -4,7 +4,8 @@ import {
   isBuiltinStep,
   type CallKind,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
+import { EXIT_PLAN_TOOL, OWNER_PLAN_DENY } from "@jrnxf/tiller/chat/protocol"
 import {
   BotIcon,
   DatabaseIcon,
@@ -24,6 +25,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { MarkdownText } from "@/components/ai/markdown"
 import {
   CodeBlock,
   CodeBlockActions,
@@ -142,7 +144,54 @@ export function inputText(step: StreamStep): string | null {
   return step.input === null ? null : JSON.stringify(step.input, null, 2)
 }
 
+/** The plan that an ExitPlanMode call gave, or null for any other call. */
+export function planText(step: StreamStep): string | null {
+  if (step.kind !== "tool" || step.toolName !== EXIT_PLAN_TOOL) return null
+  const plan = step.input?.["plan"]
+  return typeof plan === "string" && plan !== "" ? plan : null
+}
+
+/**
+ * True for the deny of an ExitPlanMode call in a thread that the owner set
+ * to plan mode. The deny kept the mode of the owner, so it is no failure.
+ */
+export function ownerPlanDeny(step: StreamStep): boolean {
+  return (
+    step.kind === "tool" &&
+    step.toolName === EXIT_PLAN_TOOL &&
+    step.output?.trim() === OWNER_PLAN_DENY
+  )
+}
+
+/** The plan of an ExitPlanMode call, as the Markdown that it is. */
+export function PlanBlock({ plan }: { plan: string }) {
+  return (
+    <CodeBlock size="sm">
+      <CodeBlockHeader>
+        <CodeBlockTitle>Plan</CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={plan} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      {/* The ring sits on a box around the scroller: the fade mask of the
+          scroller would hide its top and bottom edges. */}
+      <div className="ring-inset has-[>:focus-visible]:ring-3 has-[>:focus-visible]:ring-ring/50">
+        <div
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll region
+          tabIndex={0}
+          role="region"
+          aria-label="Plan"
+          className="max-h-96 scroll-fade-y overflow-auto px-2.5 py-2.5 text-sm outline-none"
+        >
+          <MarkdownText text={plan} className="[&_h1]:text-sm [&_h2]:text-sm" />
+        </div>
+      </div>
+    </CodeBlock>
+  )
+}
+
 export function showsError(step: StreamStep): boolean {
+  if (ownerPlanDeny(step)) return false
   // A failed command of `claude` is a result with an exit code, or a
   // command that it stopped or moved to the background: its terminal block
   // shows it. A call that `claude` refused, as `<tool_use_error>`, has no

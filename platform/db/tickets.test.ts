@@ -249,7 +249,7 @@ test("an approval refuses a left-out blocker and cancels only the left-out ticke
   ])
 })
 
-// The bug: `agents tickets propose` writes in its own process, so an event in
+// The bug: `tiller tickets propose` writes in its own process, so an event in
 // that process never reached the live stream of the service.
 test("a list written on another connection reaches the change listener", async () => {
   const heard: string[] = []

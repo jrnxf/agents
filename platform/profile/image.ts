@@ -14,7 +14,7 @@
 // and a repository name may hold upper case or start with a dot.
 //
 // The service builds the image when the owner approves the profile, and again
-// at the start of a run when the image is missing. `agents sandbox ensure
+// at the start of a run when the image is missing. `tiller sandbox ensure
 // --profiles` builds every approved profile after a deploy. The sweeper
 // removes a profile image that no profile in use needs, but not one that a
 // call of `ensure` gave in the last ENSURE_GRACE_MS: a run start creates its
@@ -273,7 +273,7 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
     if (base !== undefined) {
       return {
         ok: false,
-        reason: `The base image ${defaultImage} ${base}. Run: agents sandbox ensure`,
+        reason: `The base image ${defaultImage} ${base}. Run: tiller sandbox ensure`,
         output: "",
       }
     }
@@ -353,7 +353,7 @@ export function createProfileImages(deps: ProfileImageDeps): ProfileImages {
       if (baseImageId === undefined) {
         return {
           ok: false,
-          reason: `The base image ${defaultImage} is not on this machine. Run: agents sandbox ensure`,
+          reason: `The base image ${defaultImage} is not on this machine. Run: tiller sandbox ensure`,
           output: "",
         }
       }

@@ -1,4 +1,4 @@
-// `agents-runner service install|remove|status [--json]` (runner spec 5.18).
+// `tiller-runner service install|remove|status [--json]` (runner spec 5.18).
 // The owner installs the runner as a user service with it on a machine with
 // no Mac app of its own, with no sudo: a launch agent on macOS, a systemd
 // user unit on Linux. The Mac app does not use it for a machine that it adds
@@ -34,7 +34,7 @@ type State = {
   linger: boolean | null
 }
 
-const USAGE = "Usage: agents-runner service install|remove|status [--json]"
+const USAGE = "Usage: tiller-runner service install|remove|status [--json]"
 
 function isAction(value: string | undefined): value is Action {
   return ACTIONS.some((action) => action === value)
@@ -60,7 +60,7 @@ function serviceOf(platform: NodeJS.Platform, bundled: string | null) {
     }
   }
   if (platform === "darwin") {
-    const data = process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+    const data = process.env.TILLER_RUNNER_DATA ?? defaultDataFolder()
     // The Mac app keeps the owner's "removed" setting. Here the owner's
     // command is the act, so nothing is removed before it.
     let removed = false

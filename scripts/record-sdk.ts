@@ -25,8 +25,8 @@ import {
   type SDKUserMessage,
   type SessionStore,
 } from "@anthropic-ai/claude-agent-sdk"
-import { threadLinkPrefix } from "@jrnxf/agents/chat/protocol"
-import { type UserContent } from "@jrnxf/agents/chat/server"
+import { threadLinkPrefix } from "@jrnxf/tiller/chat/protocol"
+import { type UserContent } from "@jrnxf/tiller/chat/server"
 import { randomUUID } from "node:crypto"
 import {
   mkdirSync,
@@ -61,7 +61,7 @@ import {
   type PathRule,
 } from "./scrub"
 
-import type { ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import type { ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 
 const model = "claude-haiku-5-5"
 const fixtureDir = join(import.meta.dir, "..", "tests", "fixtures", "sdk")
@@ -574,7 +574,7 @@ async function recordNoticePrompt(): Promise<void> {
 // allows the Read: the folder alone lets the agent read the copy.
 async function recordAttachments(): Promise<void> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "record-files-")))
-  const data = join(root, "Application Support", "agents")
+  const data = join(root, "Application Support", "tiller")
   const thread = "11111111-1111-4111-8111-111111111111"
   const store = openStore({ folder: data })
   try {
@@ -613,7 +613,7 @@ async function recordAttachments(): Promise<void> {
       [
         {
           real: data,
-          invented: "/home/user/Library/Application Support/agents",
+          invented: "/home/user/Library/Application Support/tiller",
         },
       ],
     )

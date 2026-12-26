@@ -49,7 +49,7 @@ import type { Registry } from "../registry"
 import type { RunHandle, RunOutcome } from "../runtime/runner"
 import type { Agent } from "@/platform/define"
 
-const origin = "https://agents.example.com"
+const origin = "https://tiller.example.com"
 const secret = "test-secret-value"
 const config = loadConfig({
   DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",

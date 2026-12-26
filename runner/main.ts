@@ -3,9 +3,9 @@
 // runs a runner by hand. launchd runs the compiled binary of
 // `scripts/build-runner.ts` (issue 07), and stops it with `SIGTERM`.
 //
-// - AGENTS_RUNNER_DATA: another data folder, for tests.
-// - AGENTS_RUNNER_LOGS: another log folder, for tests.
-// - AGENTS_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
+// - TILLER_RUNNER_DATA: another data folder, for tests.
+// - TILLER_RUNNER_LOGS: another log folder, for tests.
+// - TILLER_RUNNER_FAKE_SCRIPT: a JSON file `{ "start": FakeTurn, "resume":
 //   FakeTurn }`. The core then plays it with the fake driver instead of
 //   Claude Code, so a test needs no agent and no account.
 //
@@ -20,7 +20,7 @@ import {
   deltaEventSchema,
   resultEventSchema,
   storedEventBodySchema,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { z } from "zod"
@@ -39,6 +39,7 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
+import { makeThreadHome, threadHomeOf } from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
   isCodexData,
@@ -67,9 +68,11 @@ import {
   processStart,
   removeRunFile,
   writeRunFile,
+  writeServed,
 } from "./remote/start"
 import { guardFolder, startServer, type RunnerServer } from "./server/server"
 import { threadTools, toolInstructions } from "./tools"
+import { runnerVersion } from "./version"
 
 /** The build of the binary, set by `scripts/build-runner.ts`. */
 declare const RUNNER_BUILD: string | undefined
@@ -78,11 +81,11 @@ declare const RUNNER_CLI_SHA256: string | undefined
 declare const RUNNER_CLI_SIZE: number | undefined
 
 function dataFolder(): string {
-  return process.env.AGENTS_RUNNER_DATA ?? defaultDataFolder()
+  return process.env.TILLER_RUNNER_DATA ?? defaultDataFolder()
 }
 
 function logFolder(): string {
-  return process.env.AGENTS_RUNNER_LOGS ?? defaultLogFolder()
+  return process.env.TILLER_RUNNER_LOGS ?? defaultLogFolder()
 }
 
 /**
@@ -148,7 +151,7 @@ const fakeTurnSchema = z.object({
   result: resultEventSchema,
 })
 
-/** The file of AGENTS_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
+/** The file of TILLER_RUNNER_FAKE_SCRIPT: the turn for each kind of request. */
 const fakeScriptSchema = z.object({
   start: fakeTurnSchema,
   resume: fakeTurnSchema,
@@ -220,7 +223,7 @@ async function makeDriver(
   given: string,
   folder: string,
 ): Promise<RunnerOptions["makeDriver"]> {
-  const scriptFile = process.env.AGENTS_RUNNER_FAKE_SCRIPT
+  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
   // The host checks the effort of a new Codex thread against the models of
@@ -286,12 +289,27 @@ async function makeDriver(
     if (provider !== "claude") throw new UnknownProvider(provider)
     const claude = claudeProvider()
     if (!claude.ready) throw new UnknownProvider(provider, claude.reason)
+    // A thread with no folder runs in an empty folder of its own, inside
+    // the sandbox of Claude Code, with no write outside that folder, and
+    // loads no project or local settings (runner spec 5.11, issue 29). The
+    // folder is made now, and made or checked again before each query, so a
+    // failure ends the turn with its cause.
+    const folderless = place.folder === undefined
+    const cwd = place.folder ?? threadHomeOf(folder, thread)
+    const makeHome = () => {
+      if (folderless) makeThreadHome(folder, thread)
+    }
+    try {
+      makeHome()
+    } catch {
+      // The first query names the cause.
+    }
     return makeClaudeDriver({
       sink,
-      // A thread with no folder runs in the home folder with no trust mark,
-      // so it loads no project or local settings there (runner spec 5.11).
-      // A folder loads them only while a mark covers it.
-      cwd: place.folder ?? homedir(),
+      // A folder loads its project and local settings only while a mark
+      // covers it.
+      cwd,
+      folderless,
       projectSettings: trusted,
       ...(place.folder === undefined ? {} : { folder: place.folder }),
       records,
@@ -301,9 +319,11 @@ async function makeDriver(
       // A new driver of the thread gets a new token, and the old one stops
       // (tools for threads spec, section 5.3).
       threadTools: tools.access(thread),
-      ...(cli === null
-        ? {}
-        : { pathToClaudeCodeExecutable: cli.path, beforeQuery: cli.restore }),
+      ...(cli === null ? {} : { pathToClaudeCodeExecutable: cli.path }),
+      beforeQuery: async () => {
+        makeHome()
+        await cli?.restore()
+      },
       options: () => claudeThreadOptions(settings()),
       ownerMode: () => settings().ownerMode ?? "",
       ...(data !== null && isClaudeData(data) ? { data } : {}),
@@ -375,6 +395,7 @@ async function main() {
   const log = openRunnerLog(logFolder())
   useLog(log)
   const build = typeof RUNNER_BUILD === "string" ? RUNNER_BUILD : "source"
+  const version = runnerVersion
   console.log(`The runner ${build} starts, pid ${process.pid}.`)
   // Out of the env before any driver starts an agent, which would pass it on.
   const plain = process.env[PLAIN_ENV] === "1"
@@ -446,6 +467,17 @@ async function main() {
   }
   stopOn({ path: server.path, stop }, tools, core, log, folder)
   console.log(`The runner serves ${server.path}.`)
+  // Each runner with a version, a service runner too: each one migrates the
+  // store. `start` of an older version reads it and starts nothing.
+  if (version !== null) {
+    try {
+      writeServed(folder, version)
+    } catch (error) {
+      console.log(
+        `The served version could not be written: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
   if (plain) {
     // Once it serves: `start` waits for this file, then reads the socket.
     // The start time is the one of `ps`, which `stop` checks the pid with.
@@ -455,6 +487,7 @@ async function main() {
         pid: process.pid,
         startedAt,
         build,
+        version,
         binary: process.execPath,
         socket: server.path,
       })
@@ -481,6 +514,7 @@ if (process.argv[2] === "mcp-bridge") {
     await runRemote(process.argv[2], process.argv.slice(3), {
       command,
       folder: dataFolder(),
+      version: runnerVersion,
     }),
   )
 } else {

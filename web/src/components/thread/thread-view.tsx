@@ -5,7 +5,10 @@
 // fake source of a dev build and a real runner look the same to it.
 import {
   formatDuration,
+  createThreadTurnsCache,
+  limitResetsOf,
   repositoryLabel,
+  shownState,
   summaryStatus,
   threadStartOf,
   threadStatus,
@@ -17,7 +20,7 @@ import {
   type ThreadLog,
   type ThreadStatus,
   type ThreadTurn,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQuery } from "@tanstack/react-query"
 import {
   CircleHelpIcon,
@@ -35,7 +38,7 @@ import {
   ThreadViewProvider,
   usePanelOpen,
 } from "./thread-context"
-import { ThreadLogContext } from "./thread-log-context"
+import { ThreadEntriesContext, ThreadLogContext } from "./thread-log-context"
 import { ThreadPanelSkeleton } from "./thread-panel"
 import {
   MoreButton,
@@ -81,7 +84,7 @@ import type {
   SessionSource,
   SourceInfo,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 /**
  * The parts that later issues give the view. Each is a plain slot: the view
@@ -136,14 +139,46 @@ export function useThreadView(): ThreadViewState {
   return state
 }
 
-/** The time now on the clock of the runner. It ticks while `live`. */
-function useRunnerNow(live: boolean, offsetMs: number): number {
+/** The longest delay of `setTimeout`: a longer one fires at once. */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/**
+ * The time now on the clock of the runner. It ticks while `live`, and at
+ * each time of `wakes` (on the clock of the runner) after now.
+ */
+function useRunnerNow(
+  live: boolean,
+  offsetMs: number,
+  wakes: readonly number[],
+): number {
   const [now, setNow] = React.useState(() => Date.now())
   React.useEffect(() => {
     if (!live) return
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
+  const wake = wakes.find((at) => at > now + offsetMs)
+  React.useEffect(() => {
+    if (wake === undefined) return
+    // A timer can fire before the wake: past the longest delay, or after the
+    // clock steps back. It then arms again for the time that is left.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const arm = () => {
+      const left = wake - offsetMs - Date.now()
+      if (left < 0) setNow(Date.now())
+      else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
+    }
+    arm()
+    // A timer can also fire late: its delay may not count the time that the
+    // computer sleeps. A check each second sets the time once the wake passed.
+    const check = setInterval(() => {
+      if (Date.now() + offsetMs >= wake) setNow(Date.now())
+    }, 1000)
+    return () => {
+      clearTimeout(timer)
+      clearInterval(check)
+    }
+  }, [wake, offsetMs])
   return now + offsetMs
 }
 
@@ -543,8 +578,10 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     label: repositoryLabel(summary.place),
     place: placeOf(summary.runner, info),
     status:
-      summaryStatus(summary.state, snapshot.openCards.get(threadId) ?? null) ??
-      "unknown",
+      summaryStatus(
+        shownState(summary, snapshot.now),
+        snapshot.openCards.get(threadId) ?? null,
+      ) ?? "unknown",
   }
 }
 
@@ -1170,22 +1207,27 @@ function Turns({
 
 /**
  * The contexts of the view, with the file opener of "Open in" (desktop
- * shell issue 17): a Changes row and a link of a message read it.
+ * shell issue 17): a Changes row and a link of a message read it. The
+ * stored entries have a context of their own, so a delta keeps its value.
  */
 function ViewContexts({
   view,
+  entries,
   openPath,
   children,
 }: {
   view: React.ComponentProps<typeof ThreadViewProvider>["value"]
+  entries: React.ContextType<typeof ThreadEntriesContext>
   openPath: React.ContextType<typeof OpenPathContext>
   children: React.ReactNode
 }) {
   return (
     <ThreadViewProvider value={view}>
-      <OpenPathContext value={openPath}>
-        <FileLinkContext value={openPath}>{children}</FileLinkContext>
-      </OpenPathContext>
+      <ThreadEntriesContext value={entries}>
+        <OpenPathContext value={openPath}>
+          <FileLinkContext value={openPath}>{children}</FileLinkContext>
+        </OpenPathContext>
+      </ThreadEntriesContext>
     </ThreadViewProvider>
   )
 }
@@ -1218,11 +1260,20 @@ export function ThreadView({
   const { log, connection, earlier } = useThreadLog(source, history)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
-  const now = useRunnerNow(working, log.clockOffsetMs)
+  // A limit line goes at its reset time, also in a thread with no turn
+  // that runs (spec 5.3).
+  const limitResets = React.useMemo(
+    () => limitResetsOf(log.entries),
+    [log.entries],
+  )
+  const now = useRunnerNow(working, log.clockOffsetMs, limitResets)
   const placeFolder = summary?.place.folder ?? null
+  // The turns of the last fold, so a new entry folds only its own turn.
+  // A turn of another log never matches: the key holds its entry objects.
+  const [turnsCache] = React.useState(createThreadTurnsCache)
   const turns = React.useMemo(
-    () => threadTurns({ log, now, placeFolder }),
-    [log, now, placeFolder],
+    () => threadTurns({ log, now, placeFolder }, turnsCache),
+    [log, now, placeFolder, turnsCache],
   )
   const [panelOpen, togglePanel] = usePanelOpen(threadId)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
@@ -1323,7 +1374,7 @@ export function ThreadView({
   const status = log.state === null ? null : threadStatus(log, turns)
 
   return (
-    <ViewContexts view={context} openPath={openPath}>
+    <ViewContexts view={context} entries={log.entries} openPath={openPath}>
       <ThreadViewContext value={slotState}>
         <ThreadLogContext value={log}>
           <div data-slot="thread-view" className="flex h-full min-h-0 flex-col">
@@ -1336,7 +1387,11 @@ export function ThreadView({
                     repository={threadPlace?.repository}
                     rest={
                       <>
-                        <span className="shrink-0">{place ?? "Mac"}</span>
+                        {/* A short place shows whole, as the name gives
+                            way first. A long place truncates. */}
+                        <span className="min-w-0 truncate">
+                          {place ?? "Mac"}
+                        </span>
                         <PhoneState
                           status={status}
                           reconnecting={reconnecting}

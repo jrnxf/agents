@@ -1,11 +1,11 @@
-import { threadReferenceParts as parts } from "@jrnxf/agents/chat/protocol"
+import { threadReferenceParts as parts } from "@jrnxf/tiller/chat/protocol"
 import { expect, test } from "bun:test"
 
 import { linkText, pastedText } from "./thread-reference"
 
 test("pasting a thread title can split a chip or change its link on send", () => {
   const id = "5b0c3e9a-1f2d-4c6b-8a7e-9d0f1e2a3b4c"
-  const url = `agents://threads/${id}`
+  const url = `tiller://threads/${id}`
   const origin = "https://example.org"
   for (const [title, label, escaped] of [
     ["]", "]", "\\]"],

@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils"
 
 /**
  * A message in the queue. A queued draft of the session
- * (`@jrnxf/agents/chat/protocol`) has this shape.
+ * (`@jrnxf/tiller/chat/protocol`) has this shape.
  */
 export type QueueEntry = {
   id: string

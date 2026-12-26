@@ -158,7 +158,7 @@ describe("loadRegistry", () => {
   })
 
   // Bug: a renamed skill folder leaves an agent with no skill in production,
-  // and `agents check` in the CI of the project stays green.
+  // and `tiller check` in the CI of the project stays green.
   test("fails when an agent names a skill with no folder, and names both", async () => {
     const project = await mkdtemp(join(tmpdir(), "registry-skills-"))
     try {

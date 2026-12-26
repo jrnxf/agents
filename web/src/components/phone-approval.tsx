@@ -6,7 +6,7 @@ import {
   type ApprovalCardState,
   type RunView as RunStream,
   type StepApproval,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ChevronLeftIcon, ChevronRightIcon, FileDiffIcon } from "lucide-react"

@@ -5,7 +5,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { FileIcon, FolderIcon } from "lucide-react"
 import * as React from "react"
 
-import type { FileRow as FileMatch } from "@jrnxf/agents/chat/protocol"
+import type { FileRow as FileMatch } from "@jrnxf/tiller/chat/protocol"
 
 export type { FileMatch }
 

@@ -14,7 +14,7 @@ import {
 } from "../define"
 import { followOrKill, REPO, sandboxOf } from "./sandbox"
 
-import type { CheckEvent, CheckStepRecord } from "@jrnxf/agents/chat/protocol"
+import type { CheckEvent, CheckStepRecord } from "@jrnxf/tiller/chat/protocol"
 
 export const checkLimits = {
   /** The end of the output of a failed step that the model gets (M4 6.9). */

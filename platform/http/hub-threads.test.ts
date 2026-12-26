@@ -9,7 +9,7 @@ import {
   PROTOCOL_VERSION_HEADER,
   summaryFactsOf,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { createConnection, type Socket } from "node:net"
 import { join } from "node:path"
@@ -45,7 +45,7 @@ beforeAll(async () => {
   db = createDb(postgres.url)
   const config = loadConfig({
     DATABASE_URL: postgres.url,
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   })
   const registry = await loadRegistry(
     join(import.meta.dir, "../../tests/fixtures/agents"),
@@ -888,7 +888,7 @@ test("a quiet stream ends past its age, and the reader goes on from its cursor",
   const aged = startServer({
     config: loadConfig({
       DATABASE_URL: postgres.url,
-      PUBLIC_ORIGIN: "https://agents.example.com",
+      PUBLIC_ORIGIN: "https://tiller.example.com",
     }),
     deps: {
       registry: await loadRegistry(

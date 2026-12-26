@@ -34,7 +34,7 @@ import { ownerAskName, ownerSkipText } from "../tools/owner"
 import { toJsonObject } from "./policy"
 import { toolFailureFacts, type ToolFailureFacts } from "./tool-failure"
 
-import type { JsonObject } from "@jrnxf/agents/chat/protocol"
+import type { JsonObject } from "@jrnxf/tiller/chat/protocol"
 
 import type { BlockedAttempt } from "../blocked/detect"
 import type { Db } from "../db/pool"

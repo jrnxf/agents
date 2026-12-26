@@ -15,7 +15,7 @@ import { join } from "node:path"
 import { systemTool } from "./tools"
 
 /** The name of each scope of the runner, as the driver writes it. */
-export const scopeForm = /^agents-runner-[0-9a-f-]{36}\.scope$/
+export const scopeForm = /^tiller-runner-[0-9a-f-]{36}\.scope$/
 
 /**
  * The time limit of the start check and of the systemctl call at the end. A

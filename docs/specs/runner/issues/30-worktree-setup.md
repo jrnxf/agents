@@ -16,7 +16,7 @@ A new worktree has no ignored files, such as `.env`, and no installed packages. 
    - The runner skips a source that is a symbolic link, or that is under one. The real path of the source must be the real path of the main checkout plus the relative path. Codex "skips source symlinks and won't overwrite files that already exist".
    - The real path of the folder of each destination must be inside the worktree, so a tracked link to a folder cannot send a write outside it.
    - The runner opens each destination with `O_CREAT | O_EXCL | O_NOFOLLOW`. It never writes over a file. It keeps the mode bits `0o777` of the source and drops the others.
-3. **The setup script.** The runner reads `.tiller/worktree.jsonc` in the main checkout. It reads no file in the old folder (tiller identifiers spec, section 5.8).
+3. **The setup script.** The runner reads `.tiller/worktree.jsonc` in the main checkout. It reads no file of the old project folder (tiller identifiers spec, section 5.8).
 
    ```jsonc
    {

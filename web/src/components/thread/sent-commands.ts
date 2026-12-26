@@ -4,7 +4,7 @@
 // no line (spec 5.14). The composer writes here, and the turns read here.
 import * as React from "react"
 
-import type { SentCommand } from "@jrnxf/agents/chat/client"
+import type { SentCommand } from "@jrnxf/tiller/chat/client"
 
 const KEY = "agents.sent-commands.v1"
 

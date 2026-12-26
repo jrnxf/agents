@@ -210,7 +210,7 @@ describe("ensure", () => {
       containerfile: CONTAINERFILE,
     })
     expect(result).toMatchObject({ ok: false })
-    expect(result.ok ? "" : result.reason).toContain("agents sandbox ensure")
+    expect(result.ok ? "" : result.reason).toContain("tiller sandbox ensure")
     expect(podman.builds).toEqual([])
   })
 

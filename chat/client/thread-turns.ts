@@ -14,6 +14,7 @@ import {
   replayQuestions,
   runCancelEventSchema,
   turnEndFacts,
+  turnEndsOf,
   threadStartEventSchema,
   type ApprovalEvent,
   type QuestionCard,
@@ -34,7 +35,7 @@ import {
   type OpenCard,
 } from "./open-card"
 import { classifyCall, shortPath, workFolder } from "./outline"
-import { limitWindowName, resetClockTime } from "./owner-label"
+import { limitHolds, limitWindowName, resetClockTime } from "./owner-label"
 import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
 import {
   activeMs,
@@ -43,6 +44,7 @@ import {
   firstLine,
   placeSteps,
   type Turn,
+  type TurnsCache,
 } from "./turns"
 import { workedMs } from "./work-time"
 
@@ -245,6 +247,14 @@ export type ThreadTurn = {
    * cut turn, whose cut line says it.
    */
   failed: FailedLine | null
+  /**
+   * The `step.end` entry of each step of the turn, by step: a text or a
+   * thought finds its stored text here in one lookup, not in a scan of the
+   * log.
+   */
+  stepEnds: ReadonlyMap<number, ThreadEntry>
+  /** The step of `answer`. Null with no answer. */
+  answerStep: number | null
 }
 
 export type ThreadTurnsInput = {
@@ -433,6 +443,30 @@ function stepEnd(step: StreamStep): number | null {
   return step.resultAt
 }
 
+type StepLabel = Pick<ThreadStep, "verb" | "argument" | "child"> & {
+  folder: string | null
+}
+
+/**
+ * The words of each step, by step object. A step changes by a new object,
+ * so a turn that folds again reads the words of each step that did not
+ * change, and parses no command twice.
+ */
+const stepLabels = new WeakMap<StreamStep, StepLabel>()
+
+function stepLabel(step: StreamStep, folder: string | null): StepLabel {
+  const kept = stepLabels.get(step)
+  if (kept !== undefined && kept.folder === folder) return kept
+  const label = {
+    folder,
+    verb: verbOf(step, folder),
+    argument: argumentOf(step, folder),
+    child: childStepOf(step),
+  }
+  stepLabels.set(step, label)
+  return label
+}
+
 function threadStep(
   step: StreamStep,
   folder: string | null,
@@ -442,12 +476,13 @@ function threadStep(
 ): ThreadStep {
   const from = step.openedAt ?? step.startedAt
   const to = step.status === "running" ? end : stepEnd(step)
+  const { verb, argument, child } = stepLabel(step, folder)
   return {
     step,
-    verb: verbOf(step, folder),
-    argument: argumentOf(step, folder),
+    verb,
+    argument,
     ms: from === null || to === null ? 0 : activeMs(from, to, waits),
-    child: childStepOf(step),
+    child,
   }
 }
 
@@ -533,6 +568,17 @@ function limitLine(
 }
 
 /**
+ * The fold of a turn at `now`: a limit holds until its reset time (spec
+ * 5.3). After it, "It resets at" is false, so the turn reads as if no limit
+ * came: it ends with its own line, as the owner label does (spec 5.8).
+ */
+function foldAt(fold: TurnFold, now: number): TurnFold {
+  return fold.limit === null || limitHolds(fold.limit, now)
+    ? fold
+    : { ...fold, limit: null }
+}
+
+/**
  * "You stopped this turn." after a `run.cancel`. Its `cause` decides
  * (protocol spec 5.19): `stop` shows the line, and `send_now` shows none,
  * because the next turn shows, even when the runner refused its message.
@@ -551,8 +597,7 @@ function stoppedLine(
   const parsed = runCancelEventSchema.safeParse(cancel.event)
   const cause = parsed.success ? causeOf(parsed.data) : null
   if (cause === "send_now") return null
-  const at = all.findIndex((e) => e.seq === cancel.seq)
-  const next = all[at + 1]?.event
+  const next = entryAfter(all, cancel.seq)?.event
   if (
     cause !== "stop" &&
     next !== undefined &&
@@ -569,8 +614,17 @@ function stoppedLine(
   return { kind: "stopped", text: "You stopped this turn." }
 }
 
+/** The lines of a refusal of the model proxy and of a failed restart. */
 function refusalLines(entries: readonly ThreadEntry[]): ThreadLine[] {
-  return entries.flatMap(({ event }) => {
+  return entries.flatMap(({ event }): ThreadLine[] => {
+    if (event.type === "restart.failed") {
+      return [
+        {
+          kind: "stopped",
+          text: "The runner could not restart this thread. It stays stopped until the runner starts again.",
+        },
+      ]
+    }
     if (event.type !== "model.refusal") return []
     // The message of the proxy is a sentence of its own ("The spend cap
     // of this run is used up."), so it follows a full stop, not a colon.
@@ -796,7 +850,11 @@ function byTurn(entries: readonly ThreadEntry[]): Map<string, ThreadEntry[]> {
     const type = entry.event.type as string
     const turn: string | null =
       entry.turn ??
-      (type === "pr.link" || type === "pr.merge.cancelled" ? last : null)
+      (type === "pr.link" ||
+      type === "pr.merge.cancelled" ||
+      type === "restart.failed"
+        ? last
+        : null)
     if (turn === null) continue
     last = turn
     const own = turns.get(turn)
@@ -848,8 +906,79 @@ export function runningTurnOf(
   return last !== null && !ended.has(last) ? last : null
 }
 
-/** The turns of a thread, oldest first. */
-export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
+/**
+ * The turns of the last call of `threadTurns` with this cache, by turn id.
+ * A turn whose inputs did not change keeps its object, so a view that
+ * draws a turn again only for a new object draws only the turns that
+ * changed. Without it, each new entry folds each turn of the log again.
+ */
+export type ThreadTurnsCache = Map<string, CachedTurn>
+
+type CachedTurn = {
+  turn: ThreadTurn
+  /** What the turn read, compared one by one with `Object.is`. */
+  key: readonly unknown[]
+  /** The question ids that the turn added to the shown set. */
+  shown: readonly string[]
+  /** The turn reads the time now: it runs, or a limit holds. */
+  usesNow: boolean
+  /** The seq of the first stop of the turn: the entry after it decides its stop line. */
+  cancel: number | null
+  /** The model calls of the turn, so a fold again builds only the calls that changed. */
+  calls: TurnsCache
+}
+
+export function createThreadTurnsCache(): ThreadTurnsCache {
+  return new Map()
+}
+
+function sameKey(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
+}
+
+/** The entry after the entry `seq`, in a log in seq order. */
+function entryAfter(
+  all: readonly ThreadEntry[],
+  seq: number,
+): ThreadEntry | undefined {
+  let low = 0
+  let high = all.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if ((all[mid]?.seq ?? Number.POSITIVE_INFINITY) <= seq) low = mid + 1
+    else high = mid
+  }
+  const at = low - 1
+  return all[at]?.seq === seq ? all[at + 1] : undefined
+}
+
+/**
+ * The state of the approvals and questions of the whole log, as one value.
+ * A turn reads them by id, and the first entry of the log decides which
+ * turn shows a question, so a change of either folds each turn again.
+ * They change far less often than the entries do.
+ */
+function sharedKey(
+  first: ThreadEntry | undefined,
+  updates: ReadonlyMap<string, ApprovalAnswer>,
+  questions: ReadonlyMap<string, QuestionCard>,
+): string {
+  return JSON.stringify([
+    first?.seq ?? null,
+    [...updates],
+    [...questions.values()],
+  ])
+}
+
+/**
+ * The turns of a thread, oldest first. With `cache`, a turn whose entries,
+ * run view and shared state did not change since the last call keeps its
+ * object (see `ThreadTurnsCache`).
+ */
+export function threadTurns(
+  input: ThreadTurnsInput,
+  cache?: ThreadTurnsCache,
+): ThreadTurn[] {
   const { log, now } = input
   const clock = input.clock ?? clockTime
   const state = log.state?.state ?? null
@@ -876,7 +1005,72 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
   const grouped = [...byTurn(log.entries)].filter(
     ([, entries]) => !tail || startsTurn(entries[0]),
   )
-  return grouped.map(([id, entries], index): ThreadTurn => {
+  const shared =
+    cache === undefined ? "" : sharedKey(log.entries[0], updates, questions)
+  const keyOf = (
+    id: string,
+    entries: readonly ThreadEntry[],
+    index: number,
+    cancel: number | null,
+    usesNow: boolean,
+  ): unknown[] => {
+    const isLast = index === grouped.length - 1
+    return [
+      entries[0],
+      entries.at(-1),
+      entries.length,
+      log.turns.get(id),
+      isLast,
+      working,
+      isLast ? state : null,
+      isLast ? queued : null,
+      placeFolder,
+      clock,
+      shared,
+      cancel === null ? null : entryAfter(log.entries, cancel),
+      usesNow ? now : null,
+    ]
+  }
+  const seen = new Set<string>()
+  const turns = grouped.map(([id, entries], index): ThreadTurn => {
+    seen.add(id)
+    const kept = cache?.get(id)
+    if (
+      kept !== undefined &&
+      sameKey(kept.key, keyOf(id, entries, index, kept.cancel, kept.usesNow))
+    ) {
+      for (const question of kept.shown) shownQuestions.add(question)
+      return kept.turn
+    }
+    const before = shownQuestions.size
+    const calls: TurnsCache | undefined =
+      cache === undefined ? undefined : (kept?.calls ?? new Map())
+    const { turn, usesNow } = foldTurnOf(id, entries, index, calls)
+    if (cache !== undefined) {
+      const cancel =
+        entries.find((e) => e.event.type === "run.cancel")?.seq ?? null
+      cache.set(id, {
+        turn,
+        key: keyOf(id, entries, index, cancel, usesNow),
+        shown: [...shownQuestions].slice(before),
+        usesNow,
+        cancel,
+        calls: calls ?? new Map(),
+      })
+    }
+    return turn
+  })
+  if (cache !== undefined) {
+    for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id)
+  }
+  return turns
+
+  function foldTurnOf(
+    id: string,
+    entries: ThreadEntry[],
+    index: number,
+    callsCache: TurnsCache | undefined,
+  ): { turn: ThreadTurn; usesNow: boolean } {
     const view = log.turns.get(id)
     const running = working && !isEnded(entries)
     const waiting = running && waitsForOwner(entries, updates, questions)
@@ -885,18 +1079,21 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
     // A stop ends the work at its `run.cancel`. The `result` comes later:
     // after the driver ends, and after the next message for "Send now".
     const stopAt = entries.find((e) => e.event.type === "run.cancel")?.at
-    const calls = buildTurns({
-      view: {
-        steps: main,
-        waits,
-        startedAt: view?.startedAt ?? null,
-        endedAt: stopAt ?? view?.endedAt ?? null,
+    const calls = buildTurns(
+      {
+        view: {
+          steps: main,
+          waits,
+          startedAt: view?.startedAt ?? null,
+          endedAt: stopAt ?? view?.endedAt ?? null,
+        },
+        subagentOf,
+        live: running,
+        now,
+        finished: null,
       },
-      subagentOf,
-      live: running,
-      now,
-      finished: null,
-    })
+      callsCache,
+    )
     const workMs = workedMs(
       calls.map((turn) => ({ turn, failedStep: null })),
       now,
@@ -953,19 +1150,26 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
         s.text.trim() !== "" &&
         !(repeats && s === last),
     )
+    const inNotes = new Set(notes)
     const shown = own.filter(
       (s) =>
         s !== answerStep &&
-        !notes.includes(s) &&
+        !inNotes.has(s) &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
+    // An entry with no turn that `byTurn` put here (a `pr.link` or a
+    // `restart.failed`) does not end the time of the turn.
     const end = running
       ? now
-      : (stopAt ?? entries.findLast((e) => e.at !== null)?.at ?? now)
+      : (stopAt ??
+        entries.findLast((e) => e.at !== null && e.turn !== null)?.at ??
+        now)
     const steps = shown.map((s) => threadStep(s, folder, waits, end))
-    // The end of the turn, by the fold that the runner sets `failed` with.
-    const turnEnd = foldTurn(entries.map((e) => e.event))
+    // The end of the turn, by the fold that the runner sets `failed` with,
+    // at the time now.
+    const folded = foldTurn(entries.map((e) => e.event))
+    const turnEnd = foldAt(folded, now)
     const refusals = refusalLines(entries)
     const limit = limitLine(turnEnd, clock)
     const said = entries.map((e) => e.event).filter(isUserMessage)
@@ -974,6 +1178,14 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       return from === null ? [] : [{ from, text: message.text }]
     })
     const stopped = stoppedLine(entries, log.entries, notices)
+    // The stored text of each step, so a text finds it in one lookup.
+    const stepEnds = new Map<number, ThreadEntry>()
+    for (const entry of entries) {
+      const step = field(entry.event, "step")
+      if (entry.event.type === "step.end" && typeof step === "number") {
+        stepEnds.set(step, entry)
+      }
+    }
     const lines = [
       ...refusals,
       ...entries.flatMap(({ event }): ThreadLine[] => {
@@ -1030,7 +1242,7 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
                 (state === "idle" || state === "failed"),
             },
           )
-    return {
+    const turn: ThreadTurn = {
       id,
       messages: said.filter((message) => noticeFromOf(message) === null),
       notices,
@@ -1076,8 +1288,33 @@ export function threadTurns(input: ThreadTurnsInput): ThreadTurn[] {
       answers,
       cut,
       failed,
+      stepEnds,
+      answerStep: answerStep?.step ?? null,
     }
-  })
+    return {
+      turn,
+      // A turn reads the time now while it runs, while a limit of it can
+      // still reset, and when no entry has a time to end its steps.
+      usesNow:
+        running ||
+        folded.limit !== null ||
+        (stopAt === undefined &&
+          entries.every((e) => e.at === null || e.turn === null)),
+    }
+  }
+}
+
+/**
+ * The reset times of the limit lines of a log, in ms on the clock of the
+ * runner, in order: the view draws again at each one, as the line goes then.
+ */
+export function limitResetsOf(entries: readonly ThreadEntry[]): number[] {
+  const resets = new Set<number>()
+  for (const fold of turnEndsOf(entries).turns.values()) {
+    const at = fold.result === null ? null : fold.limit?.resetsAt
+    if (at != null) resets.add(at * 1000)
+  }
+  return [...resets].toSorted((a, b) => a - b)
 }
 
 /** The `thread.start` of the log: the first entry of a thread. */
@@ -1194,5 +1431,12 @@ export function threadStatus(
   // its `result`), the pill shows no time: a "0s" would be false.
   if (working) return { kind: "working", ms: running?.workMs ?? null }
   if (state === "failed") return { kind: "failed" }
+  // After a limit resets, the runner state stays `idle`, and the last turn
+  // ends with its failed line or its cut line with Retry (spec 5.8).
+  const last = turns.at(-1)
+  const limited = last?.lines.some((line) => line.kind === "limit") === true
+  if (last?.failed != null || (last?.cut?.action === "retry" && !limited)) {
+    return { kind: "failed" }
+  }
   return { kind: "done" }
 }

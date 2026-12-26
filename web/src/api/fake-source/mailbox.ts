@@ -16,7 +16,7 @@ import {
   type Command,
   type Mailbox,
   type Receipt,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { ASLEEP_ID } from "./fixtures/asleep"
 import { problem, type FakeModule } from "./http"

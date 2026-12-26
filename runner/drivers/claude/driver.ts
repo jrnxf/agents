@@ -58,7 +58,9 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
 import {
+  EXIT_PLAN_TOOL,
   isStored,
+  OWNER_PLAN_DENY,
   questionItemsSchema,
   type JsonObject,
   type QuestionItem,
@@ -66,12 +68,12 @@ import {
   type StoredEvent,
   type StoredEventBody,
   type ThreadTask,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import {
   createEventMapper,
   initialMapperState,
   type UserContent,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 import { randomUUID, type UUID } from "node:crypto"
 import { lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { resolve as resolvePath } from "node:path"
@@ -145,16 +147,23 @@ export type ClaudeDriverOptions = {
   /**
    * Loads the project and local settings of the folder: its hooks, its MCP
    * servers and its permission rules. False for a thread with no folder,
-   * which runs in the home folder with no trust mark (runner spec 5.11), so
-   * no `~/.mcp.json` and no `~/.claude/settings.local.json` loads, and for
-   * a folder whose mark the owner took back. Read at each query start.
+   * which runs in its own folder with no trust mark (runner spec 5.11), and
+   * for a folder whose mark the owner took back. Read at each query start.
    */
   projectSettings: () => boolean
   /**
-   * The folder the thread belongs to. A thread with no folder runs in the
-   * home folder, and its commands are not commands of a repository.
+   * The folder the thread belongs to. A thread with no folder runs in its
+   * own folder, and its commands are not commands of a repository.
    */
   folder?: string
+  /**
+   * The thread has no folder, so `cwd` is its own empty folder
+   * (`./thread-home.ts`). Each query then turns on the sandbox of Claude
+   * Code for each Bash command, with no way out of it, and refuses each
+   * write of a file tool outside `cwd` and the copies, in every mode (runner
+   * issue 29, case 2). Where the sandbox cannot start, the turn fails.
+   */
+  folderless?: boolean
   /** Read at the start of each query, so a changed option reaches the next turn. */
   options: () => ClaudeThreadOptions
   /**
@@ -402,14 +411,51 @@ const proxyTail = '" cannot be parsed as a URL.'
 // bounds keep a long line linear: the open `\S*@` took 8s on 200k characters.
 const bareUser = /(^|[\s"'(=,;<[])([^\s:/@"'=]{1,1024}):(?!\/\/)\S{0,1024}@/g
 
+// The error result of Claude Code when a sandbox that the settings require
+// cannot start (claude 2.1.332, `startup_failure_reason`
+// `sandbox_required_unavailable`): `Sandbox required but unavailable:
+// <cause>. Set sandbox.failIfUnavailable=false to allow unsandboxed
+// execution.` The SDK throws it with the reason as `startupFailureReason`.
+const sandboxHead = "Sandbox required but unavailable"
+const sandboxTail =
+  ". Set sandbox.failIfUnavailable=false to allow unsandboxed execution."
+
 /**
  * The first line of a failure of Claude Code or the SDK, with no secret:
- * the owner reads it in the thread and can share it.
+ * the owner reads it in the thread and can share it. For a thread with no
+ * folder (`folderless`), which the runner puts in the sandbox, a sandbox
+ * that cannot start gets a text that says what to do. A thread with a
+ * folder gets the text of Claude Code: only the owner's own settings can
+ * ask for the sandbox there.
  */
-function causeOf(error: unknown): string {
+function causeOf(error: unknown, folderless = false): string {
   const text = error instanceof Error ? error.message : String(error)
   const line = hideProxyUser(text.split("\n")[0] ?? text)
-  return scrubSecrets(line, process.env).replace(bareUser, "$1$2:[redacted]@")
+  const safe = scrubSecrets(line, process.env).replace(
+    bareUser,
+    "$1$2:[redacted]@",
+  )
+  if (!folderless || !sandboxUnavailable(error)) return safe
+  return `This thread has no folder, so it runs in a sandbox, and the sandbox cannot start here: ${sandboxCause(safe)}. Start the thread in a folder.`
+}
+
+function sandboxUnavailable(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "startupFailureReason" in error &&
+    error.startupFailureReason === "sandbox_required_unavailable"
+  )
+}
+
+/** The cause that Claude Code gives, with no head and no advice to turn it off. */
+function sandboxCause(line: string): string {
+  const at = line.indexOf(sandboxHead)
+  let cause = at < 0 ? line : line.slice(at + sandboxHead.length)
+  const end = cause.lastIndexOf(sandboxTail)
+  if (end >= 0) cause = cause.slice(0, end)
+  cause = cause.replace(/^:\s*/, "").replace(/\.$/, "").trim()
+  return cause === "" ? "Claude Code gave no cause" : cause
 }
 
 /**
@@ -683,11 +729,10 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // approved ExitPlanMode would change nothing. Claude Code takes a
       // deny of it as "keep planning". A plan that the agent took by itself
       // still asks: options with no mode follow only plan, the owner mode not.
-      if (toolName === "ExitPlanMode" && config.ownerMode?.() === PLAN_MODE) {
+      if (toolName === EXIT_PLAN_TOOL && config.ownerMode?.() === PLAN_MODE) {
         return {
           behavior: "deny",
-          message:
-            "The owner set this thread to plan mode, so stay in plan mode. Give your plan as text and end your turn. Do not call ExitPlanMode again: the owner changes the mode to leave plan.",
+          message: OWNER_PLAN_DENY,
           toolUseID: options.toolUseID,
         }
       }
@@ -1212,7 +1257,11 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       turn,
       failure === null || turn.live.abort.signal.aborted
         ? endResult("driver_failed", unread)
-        : endResult("driver_failed", causeOf(failure), unread),
+        : endResult(
+            "driver_failed",
+            causeOf(failure, config.folderless),
+            unread,
+          ),
     )
     // A Claude Code that did not read a message is stuck: the next message
     // starts a new one.
@@ -1243,7 +1292,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
           "driver_failed",
           failure === null
             ? "The Claude Code process ended with no result."
-            : causeOf(failure),
+            : causeOf(failure, config.folderless),
         ),
       )
     }
@@ -1311,7 +1360,21 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       // (runner spec 5.9). A deny rule holds in every mode, bypass too, and
       // Claude Code adds it to the write rules of the Bash sandbox. The
       // flag settings join the settings of the owner, so their rules stay.
-      settings: { permissions: { deny } },
+      settings: config.folderless
+        ? {
+            // A thread with no folder (issue 29, case 2): each Bash command
+            // runs in the sandbox, which lets it write only in `cwd` and
+            // the copies, and cannot leave it. A file tool writes only
+            // there too, in every mode. Where the sandbox cannot start,
+            // Claude Code refuses to start (`failIfUnavailable`).
+            permissions: { deny, blockWritesOutsideWorkingDirectories: true },
+            sandbox: {
+              enabled: true,
+              failIfUnavailable: true,
+              allowUnsandboxedCommands: false,
+            },
+          }
+        : { permissions: { deny } },
       // The settings of the owner, as Claude Code in the same folder loads
       // them. The default of the SDK, said out loud (runner spec 5.3). A
       // thread with no folder loads the user settings only (spec 5.11).
@@ -1877,7 +1940,7 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
 export class DataFolderRefused extends Error {
   constructor(path: string) {
     super(
-      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set AGENTS_RUNNER_DATA to a folder with no such character above its last one.`,
+      `The data folder ${path} has one of * ? [ ] \\ in a folder above its last one, so the deny rule of a Claude thread cannot hold it. Set TILLER_RUNNER_DATA to a folder with no such character above its last one.`,
     )
     this.name = "DataFolderRefused"
   }

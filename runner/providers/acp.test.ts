@@ -7,7 +7,7 @@ import { makeFakeAcp } from "../drivers/acp/fake-agent"
 import { openStore, type Store } from "../store/store"
 import { makeAcpAgents, type AcpCheck } from "./acp"
 
-import type { RunnerCommand } from "@jrnxf/agents/chat/protocol"
+import type { RunnerCommand } from "@jrnxf/tiller/chat/protocol"
 
 const folders: string[] = []
 const open: Store[] = []

@@ -1,13 +1,13 @@
 // Checks the package as an installer gets it. It packs the app with
 // `bun pm pack` (which runs prepack: the declarations and the console build),
 // installs the tarball into a copy of each example project, and runs the type
-// check, the tests and `agents check` of each copy. Then it starts
-// `agents dev` from the package installed in the starter and loads the
+// check, the tests and `tiller check` of each copy. Then it starts
+// `tiller dev` from the package installed in the starter and loads the
 // console and the fixture agents. A file that the package leaves out, or a
 // type that only resolves inside this repository, fails here.
 //
 // Run it with `bun run pack:check`. It needs the network for `bun install`,
-// or a warm Bun cache, and Postgres 17 for `agents dev` (on PATH or in
+// or a warm Bun cache, and Postgres 17 for `tiller dev` (on PATH or in
 // PG_BIN).
 
 import { $ } from "bun"
@@ -32,9 +32,9 @@ const releaseAge = bunfig.install?.minimumReleaseAge
 if (typeof releaseAge !== "number") {
   throw new Error("bunfig.toml sets no install.minimumReleaseAge")
 }
-const packageName = "@jrnxf/agents"
+const packageName = "@jrnxf/tiller"
 
-// Each example project, and the ids that `agents check` prints for it.
+// Each example project, and the ids that `tiller check` prints for it.
 const examples = [
   { name: "starter", ids: "hello" },
   { name: "daily-digest", ids: "daily-digest" },
@@ -118,7 +118,7 @@ async function waitFor(
   }
 }
 
-const work = await mkdtemp(join(tmpdir(), "agents-pack-check-"))
+const work = await mkdtemp(join(tmpdir(), "tiller-pack-check-"))
 try {
   const packDir = join(work, "pack")
   let tarball = ""
@@ -165,11 +165,11 @@ try {
       await $`bun run test`.cwd(project).quiet()
     })
 
-    await step(`${example.name}: agents check`, async () => {
+    await step(`${example.name}: tiller check`, async () => {
       const output = await $`bun run check`.cwd(project).text()
       if (output.trim() !== example.ids) {
         fail(
-          `agents check printed ${JSON.stringify(output)}, not "${example.ids}"`,
+          `tiller check printed ${JSON.stringify(output)}, not "${example.ids}"`,
         )
       }
     })
@@ -219,11 +219,11 @@ try {
     }
   })
 
-  await step("agents dev serves the console", async () => {
+  await step("tiller dev serves the console", async () => {
     const port = await freePort()
     // The bin of the package, as the host doc runs it, with no `bun run`
     // between, so the stop signal reaches the service.
-    const bin = join(project, "node_modules", ".bin", "agents")
+    const bin = join(project, "node_modules", ".bin", "tiller")
     const dev = Bun.spawn(["bun", bin, "dev"], {
       cwd: project,
       env: { ...process.env, LISTEN_PORT: String(port), FAKE_DELAY_MS: "0" },
@@ -241,14 +241,14 @@ try {
         redirect: "manual",
       })
       const cookie = signIn.headers.get("set-cookie")?.split(";")[0]
-      if (cookie === undefined) fail("agents dev set no sign-in cookie")
+      if (cookie === undefined) fail("tiller dev set no sign-in cookie")
       const agents = await (
         await waitFor(`${origin}/api/agents`, 5_000, dev, {
           headers: { cookie },
         })
       ).text()
       if (!agents.includes('"echo"')) {
-        fail("the fixture agents of agents dev did not load")
+        fail("the fixture agents of tiller dev did not load")
       }
     } catch (error) {
       // SIGTERM, so the service stops its throwaway database too.
@@ -262,7 +262,7 @@ try {
     if (code !== 0) {
       console.error(await new Response(dev.stderr).text())
       fail(
-        `agents dev did not stop cleanly: exit ${code}, signal ${dev.signalCode}`,
+        `tiller dev did not stop cleanly: exit ${code}, signal ${dev.signalCode}`,
       )
     }
   })

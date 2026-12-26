@@ -69,7 +69,7 @@ import {
 import type {
   RateLimitSampleEvent,
   ServiceLineEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { LiveSpend } from "../budget/rules"
 import type { Db } from "../db/pool"

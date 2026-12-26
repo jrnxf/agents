@@ -2,7 +2,7 @@ import { z } from "zod"
 
 import { agentIdPattern } from "./ids"
 
-import type { Json } from "@jrnxf/agents/chat/protocol"
+import type { Json } from "@jrnxf/tiller/chat/protocol"
 
 export type ScheduleOptions = {
   // Five fields: minute, hour, day of month, month, day of week.
@@ -23,7 +23,7 @@ export type ScheduleTrigger = Readonly<{
 
 // `Symbol.for`, so two copies of this module agree. No parsed JSON has a symbol
 // key, so a run input can never look like a grouped input.
-const groupedMark: unique symbol = Symbol.for("@jrnxf/agents.groupedInput")
+const groupedMark: unique symbol = Symbol.for("@jrnxf/tiller.groupedInput")
 
 /** A run input with a group key. `withGroupKey` makes one. */
 export type GroupedInput = Readonly<{

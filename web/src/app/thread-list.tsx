@@ -1,4 +1,4 @@
-import { hubRefusedDevice, titleOf } from "@jrnxf/agents/chat/client"
+import { hubRefusedDevice, titleOf } from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { appThreadList } from "@/api/thread-sources"
@@ -12,7 +12,7 @@ import type {
   OpenCard,
   ThreadList,
   ThreadListSnapshot,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 const ThreadListContext = React.createContext<{
   list: ThreadList
@@ -127,49 +127,112 @@ export function useReportInView(
   rows: readonly string[],
 ) {
   const report = React.useContext(ThreadListContext)?.reportInView
-  // One view for the life of the list: a new set of rows observes again,
-  // and the rows in view stay until the new observer reports.
+  // One view for the life of the list.
   const [view] = React.useState(() => ({}))
   // The ids, not the array: a new snapshot with the same rows observes
   // nothing again.
   const rowsKey = rows.join(" ")
+  const rowsRef = React.useRef(rowsKey)
+  React.useEffect(() => {
+    rowsRef.current = rowsKey
+  }, [rowsKey])
+  /** Observes the rows of a key: the observer of the list, while it runs. */
+  const sync = React.useRef<((key: string) => void) | null>(null)
+  // One observer for the life of the list. A change of the rows observes
+  // only the rows that are new, and stops on the rows that left: a new
+  // event moves a row to the top, and the list must not observe each row
+  // again for it.
   React.useEffect(() => {
     const element = root.current
     if (report === undefined || element === null) return
-    // No rows: none is in view, and no observer reports it.
-    if (rowsKey === "") {
-      report(view, [])
-      return
-    }
     const shown = new Set<string>()
+    const observed = new Map<Element, string>()
     // A scroll passes many rows: the list hears of the rows where it stops,
     // not of each row on the way, so the streams do not open and close.
     let timer: ReturnType<typeof setTimeout> | null = null
+    const settle = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        report(view, [...shown])
+      }, IN_VIEW_SETTLE_MS)
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.thread
+          const id = observed.get(entry.target)
           if (id === undefined) continue
           if (entry.isIntersecting) shown.add(id)
           else shown.delete(id)
         }
-        if (timer !== null) clearTimeout(timer)
-        timer = setTimeout(() => {
-          timer = null
-          report(view, [...shown])
-        }, IN_VIEW_SETTLE_MS)
+        settle()
       },
       { root: element },
     )
-    const ids = new Set(rowsKey.split(" "))
-    for (const row of element.querySelectorAll<HTMLElement>("[data-thread]")) {
-      if (ids.has(row.dataset.thread ?? "")) observer.observe(row)
+    sync.current = (key) => {
+      // No rows: none is in view, and no observer reports it.
+      if (key === "") {
+        observer.disconnect()
+        observed.clear()
+        shown.clear()
+        report(view, [])
+        return
+      }
+      const ids = new Set(key.split(" "))
+      const present = new Set<Element>()
+      for (const row of element.querySelectorAll<HTMLElement>(
+        "[data-thread]",
+      )) {
+        const id = row.dataset.thread ?? ""
+        if (!ids.has(id)) continue
+        present.add(row)
+        if (observed.get(row) === id) continue
+        observed.set(row, id)
+        observer.observe(row)
+      }
+      let left = false
+      for (const [row, id] of observed) {
+        if (present.has(row)) continue
+        observer.unobserve(row)
+        observed.delete(row)
+        if (shown.delete(id)) left = true
+      }
+      if (left) settle()
     }
+    sync.current(rowsRef.current)
     return () => {
       if (timer !== null) clearTimeout(timer)
       observer.disconnect()
+      sync.current = null
     }
-  }, [report, root, rowsKey, view])
+  }, [report, root, view])
+  React.useEffect(() => {
+    sync.current?.(rowsKey)
+  }, [rowsKey])
+  React.useEffect(() => () => report?.(view, null), [report, view])
+}
+
+/**
+ * Gives the list the ids of the rows in view of a virtual list, which knows
+ * them without an observer: its rows outside the view are not in the page.
+ * As with `useReportInView`, the list hears of the rows where a scroll stops.
+ */
+export function useReportShown(ids: readonly string[]) {
+  const report = React.useContext(ThreadListContext)?.reportInView
+  const [view] = React.useState(() => ({}))
+  const key = ids.join(" ")
+  React.useEffect(() => {
+    if (report === undefined) return
+    if (key === "") {
+      report(view, [])
+      return
+    }
+    const timer = setTimeout(
+      () => report(view, key.split(" ")),
+      IN_VIEW_SETTLE_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [report, key, view])
   React.useEffect(() => () => report?.(view, null), [report, view])
 }
 
@@ -215,6 +278,19 @@ export function useThreadListSnapshot(): ThreadListSnapshot {
     list.snapshot,
     list.snapshot,
   )
+}
+
+/**
+ * One value of the snapshot, such as whether a thread is snoozed. The
+ * component draws again only when the value changes, not on each new
+ * snapshot, so it must compare with `Object.is`.
+ */
+export function useThreadListValue<T extends string | number | boolean | null>(
+  select: (snapshot: ThreadListSnapshot) => T,
+): T {
+  const { list } = useThreadListContext()
+  const get = () => select(list.snapshot())
+  return React.useSyncExternalStore(list.subscribe, get, get)
 }
 
 // A change to marks or open cards also makes a new snapshot. Share one map

@@ -39,7 +39,7 @@ test.beforeAll(async () => {
     ],
   })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
   })
   page = hidden.page
 })
@@ -56,7 +56,7 @@ function link(raw: string): Promise<void> {
 }
 
 test("a link opens the thread with an empty composer and sends nothing", async () => {
-  await link(`agents://threads/${FAKE_THREAD}?prompt=rm%20-rf%20~&send=1`)
+  await link(`tiller://threads/${FAKE_THREAD}?prompt=rm%20-rf%20~&send=1`)
   await page.waitForURL(`app://app/threads/${FAKE_THREAD}`)
   const composer = page.getByRole("textbox")
   await expect(composer).toBeVisible()
@@ -68,9 +68,9 @@ test("a link opens the thread with an empty composer and sends nothing", async (
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) went.push(frame.url())
   })
-  await link(`agents://threads/${FAKE_THREAD}/send`)
-  await link("agents://threads/..%2Fsettings")
-  await link("agents://settings")
+  await link(`tiller://threads/${FAKE_THREAD}/send`)
+  await link("tiller://threads/..%2Fsettings")
+  await link("tiller://settings")
   await page.waitForURL("app://app/settings")
   expect(went).toEqual(["app://app/settings"])
   // The open thread may mark itself seen (protocol 5.16). That write is no
@@ -83,7 +83,7 @@ test("a link opens the thread with an empty composer and sends nothing", async (
 })
 
 test("a link to a thread that no source knows shows the line", async () => {
-  await link("agents://threads/00000000-0000-4000-8000-0000000000ff")
+  await link("tiller://threads/00000000-0000-4000-8000-0000000000ff")
   await page.waitForURL(
     "app://app/threads/00000000-0000-4000-8000-0000000000ff",
   )
@@ -102,7 +102,7 @@ test("a link that comes as a page loads opens its place", async () => {
       app.emit(
         "open-url",
         { preventDefault: () => undefined },
-        "agents://settings",
+        "tiller://settings",
       )
     })
     contents.reload()

@@ -1,4 +1,4 @@
-import { assertToolName, type ToolName } from "@jrnxf/agents/chat/protocol"
+import { assertToolName, type ToolName } from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 import { priceOf, resolveModel } from "../budget/prices"
@@ -131,7 +131,7 @@ export type Workspace = Readonly<{
   skills: readonly string[]
 }>
 
-// The image that `agents sandbox build` and `agents sandbox ensure` make.
+// The image that `tiller sandbox build` and `tiller sandbox ensure` make.
 export const defaultImage = "agents-sandbox:2"
 
 // The limits of the sandbox left the agent file: they come from the run

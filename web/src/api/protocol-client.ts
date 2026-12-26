@@ -3,10 +3,12 @@
 // build. It sends the `Protocol-Version` header on each request, and the
 // cursor of a stream in the `Last-Event-ID` header, as the runner reads it.
 import {
+  addRepository,
   parseSseFrame,
   readLimits,
   readProviders,
-} from "@jrnxf/agents/chat/client"
+  readRepositories,
+} from "@jrnxf/tiller/chat/client"
 import {
   PROTOCOL_VERSION,
   PROTOCOL_VERSION_HEADER,
@@ -27,6 +29,7 @@ import {
   type HistoryPage,
   type PlanLimits,
   type ProviderInfo,
+  type Repository,
   type SessionFrame,
   type ArchivedFilter,
   type SessionSource,
@@ -38,7 +41,7 @@ import {
   type TerminalFrame,
   type TerminalRow,
   type TerminalSize,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { z } from "zod"
 
 /** Answers one request: `fetch` of the network, or a source in the page. */
@@ -52,6 +55,18 @@ export type ProtocolClient = {
    * when the source has no such path.
    */
   limits(): Promise<PlanLimits[]>
+  /**
+   * The repository list of the runner, with its trust marks
+   * (`GET /v1/repositories`). Null for a source with no list: a hub, or an
+   * older runner.
+   */
+  repositories(): Promise<Repository[] | null>
+  /**
+   * Adds a folder to the list of the runner, and sets its mark with
+   * `trust` (`POST /v1/repositories`). Only the socket of the Mac takes it.
+   * A non-2xx answer throws a `RepositoryRefusal`.
+   */
+  addRepository(folder: string, trust: boolean): Promise<Repository>
   /**
    * The summaries of the threads of the source: those out of the archive,
    * or only the archived ones with `only` (protocol 5.21).
@@ -233,6 +248,8 @@ export function makeProtocolClient(
     },
     providers: () => readProviders(request),
     limits: () => readLimits(request),
+    repositories: () => readRepositories(request),
+    addRepository: (folder, trust) => addRepository(request, folder, trust),
     async threads(archived = "exclude") {
       const path =
         archived === "only" ? "/v1/threads?archived=only" : "/v1/threads"

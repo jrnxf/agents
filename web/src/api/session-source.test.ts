@@ -1,9 +1,9 @@
-import { follow } from "@jrnxf/agents/chat/client"
+import { follow } from "@jrnxf/tiller/chat/client"
 import {
   SessionGoneError,
   type SessionFrame,
   type SessionInfo,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, describe, expect, test } from "bun:test"
 

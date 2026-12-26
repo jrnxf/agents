@@ -8,7 +8,7 @@
 //
 // Each path family is one module. A later issue adds its module to
 // `modules` with one line, and its fixtures as files of `./fixtures`.
-import { readRequestVersion } from "@jrnxf/agents/chat/protocol"
+import { readRequestVersion } from "@jrnxf/tiller/chat/protocol"
 
 import { acpAgentsModule } from "./acp-agents"
 import { attachmentsModule, seedFile } from "./attachments"
@@ -39,6 +39,7 @@ import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
 import { providersModule } from "./providers"
+import { repositoriesModule, trustAll } from "./repositories"
 import { searchModule } from "./search"
 import { settingsModule } from "./settings"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
@@ -67,6 +68,8 @@ const modules: FakeModule[] = [
   limitsModule,
   // The ACP agents of the owner (more drivers issue 11).
   acpAgentsModule,
+  // The repository list and the trust marks (thread screens issue 12).
+  repositoriesModule,
 ]
 
 /** The fixture threads. */
@@ -107,6 +110,8 @@ export type FakeSource = {
   fetch(request: Request): Promise<Response>
   /** The memory of the source: a test writes entries and states here. */
   store: FakeStore
+  /** Marks each folder, so a check starts a thread with no trust step. */
+  trustAll(): void
   mark: typeof FAKE_SOURCE_MARK
 }
 
@@ -153,6 +158,7 @@ export function createFakeSource(
   return {
     mark: FAKE_SOURCE_MARK,
     store,
+    trustAll: () => trustAll(store),
     async fetch(request) {
       const url = new URL(request.url)
       if (url.pathname !== "/v1/info") {

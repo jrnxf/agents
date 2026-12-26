@@ -1,15 +1,12 @@
 // The ports of the new thread page (thread screens issue 06): the settings
-// of the app, the trust marks and the folder dialog. Each lives in the
-// window for now: the settings until desktop shell issue 10, the trust marks
-// until the runner keeps one (spec 5.14).
+// of the app and the folder dialog. The settings live in the window until
+// desktop shell issue 10. The trust marks live on the runner (issue 12).
 import {
   storedSettings,
-  trustMarks,
   type AppSettings,
   type RunsOn,
   type SettingsPort,
-  type TrustMarks,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
 import { shell } from "../lib/shell"
@@ -35,8 +32,21 @@ export const RUNS_ON_LABELS: Readonly<Record<RunsOn, string>> = {
  */
 export const HOST_SPEAKS = false
 
-/** The folders that the owner trusts. */
-export const appTrust: TrustMarks = trustMarks(windowStorage)
+/**
+ * The key of the trust marks that the window kept before the runner kept
+ * them (issue 12, item 6). The page no longer reads it. The first start of
+ * the runner marked the folder of each old thread, so nothing moves.
+ */
+const OLD_TRUST_KEY = "agents.trusted-folders.v1"
+
+/** Removes the old trust marks of the window, once at start. */
+export function dropOldTrustMarks(): void {
+  try {
+    window.localStorage.removeItem(OLD_TRUST_KEY)
+  } catch {
+    // A private window or a store that refuses: the page reads it no more.
+  }
+}
 
 /** Opens the native folder dialog. Null on cancel. */
 export type ChooseFolder = () => Promise<string | null>

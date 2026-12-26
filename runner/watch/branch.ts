@@ -13,7 +13,7 @@ import { NO_TRACE, SAFE_CONFIG } from "../github/git"
 import { runLimited } from "../github/limited"
 import { ownerTool, trustedPath } from "../system/tools"
 
-import type { ThreadPlace } from "@jrnxf/agents/chat/protocol"
+import type { ThreadPlace } from "@jrnxf/tiller/chat/protocol"
 
 /** The time limit of one git call, in ms. */
 const GIT_LIMIT_MS = 5_000

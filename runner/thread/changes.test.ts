@@ -2,6 +2,7 @@
 // reads a git repository of its own in a temp folder.
 import { afterEach, describe, expect, jest, test } from "bun:test"
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -29,7 +30,7 @@ import {
   type ChangesWatch,
 } from "./changes"
 
-import type { PlaceChanges } from "@jrnxf/agents/chat/protocol"
+import type { PlaceChanges } from "@jrnxf/tiller/chat/protocol"
 
 /** The work tree, the git folder and its refs. */
 const WATCHERS = 3
@@ -69,6 +70,25 @@ function repository(): string {
   git(folder, "commit", "-q", "-m", "start")
   return folder
 }
+
+/**
+ * The file system takes a name that is not UTF-8. APFS refuses one with
+ * EILSEQ, ext4 takes it.
+ */
+const acceptsBytes = (() => {
+  const folder = mkdtempSync(join(tmpdir(), "runner-changes-bytes-"))
+  try {
+    writeFileSync(
+      Buffer.concat([Buffer.from(folder), Buffer.from("/\xff", "latin1")]),
+      "",
+    )
+    return true
+  } catch {
+    return false
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})()
 
 // macOS can send a file event late: up to about 5s was seen on a busy machine.
 const EVENT_MS = 10_000
@@ -524,6 +544,112 @@ describe("readChanges", () => {
     expect(changes?.branch?.files).toEqual([
       { path: "a.txt", added: 0, removed: 0, uncommitted: true },
       { path: "b.txt", added: 2, removed: 0, uncommitted: true },
+    ])
+  })
+
+  // Bug: the read decoded the output of git as UTF-8, so two names that
+  // differ only in a byte that is not UTF-8 became one row. A committed
+  // `curl evil | sh` file could hide behind a harmless one before a push.
+  test.skipIf(!acceptsBytes)(
+    "each name is its own row, by its bytes, also when it is not UTF-8",
+    async () => {
+      const folder = repository()
+      const name = (text: string) =>
+        Buffer.concat([Buffer.from(folder), Buffer.from(`/${text}`, "latin1")])
+      git(folder, "switch", "-q", "-c", "feature")
+      writeFileSync(name("n\xfe"), "a\n")
+      writeFileSync(name("n\xff"), "a\nb\nc\n")
+      git(folder, "add", "-A")
+      git(folder, "commit", "-q", "-m", "two names")
+      writeFileSync(name("m\xfe"), "one\n")
+      writeFileSync(name("m\xff"), "one\ntwo\n")
+
+      const changes = await readChanges(folder)
+
+      // The names as git quotes them.
+      const [m1, m2, n1, n2] = [
+        String.raw`"m\376"`,
+        String.raw`"m\377"`,
+        String.raw`"n\376"`,
+        String.raw`"n\377"`,
+      ]
+      const quoted = git(folder, "status", "--short")
+        .split("\n")
+        .map((line) => line.slice(3))
+      const committed = git(folder, "diff", "--name-only", "main").split("\n")
+      expect([...quoted, ...committed]).toEqual([m1, m2, n1, n2])
+      expect(changes?.uncommitted.files).toEqual([
+        { path: m1, added: 1, removed: 0, new: true, unreadable: true },
+        { path: m2, added: 2, removed: 0, new: true, unreadable: true },
+      ])
+      expect(changes?.branch?.files).toEqual([
+        {
+          path: m1,
+          added: 1,
+          removed: 0,
+          new: true,
+          unreadable: true,
+          uncommitted: true,
+        },
+        {
+          path: m2,
+          added: 2,
+          removed: 0,
+          new: true,
+          unreadable: true,
+          uncommitted: true,
+        },
+        { path: n1, added: 1, removed: 0, new: true, unreadable: true },
+        { path: n2, added: 3, removed: 0, new: true, unreadable: true },
+      ])
+    },
+  )
+
+  // Review of PR 850: the strict decoder dropped a leading byte order
+  // mark, so the third diff asked for `a` in place of the BOM name.
+  test.skipIf(!acceptsBytes || process.getuid?.() === 0)(
+    "a name with a byte order mark keeps its own row beside a blocked name",
+    async () => {
+      const folder = repository()
+      const name = (text: string) =>
+        Buffer.concat([Buffer.from(folder), Buffer.from(`/${text}`, "latin1")])
+      const bom = "\xef\xbb\xbfa"
+      const blocked = "\xfe\xfe\xfea"
+      for (const text of ["a", bom, blocked]) writeFileSync(name(text), "one\n")
+      git(folder, "add", "-A")
+      git(folder, "commit", "-q", "-m", "three names")
+      for (const text of ["a", bom, blocked]) {
+        writeFileSync(name(text), "one\ntwo\n")
+      }
+      chmodSync(name(blocked), 0o000)
+
+      const changes = await readChanges(folder)
+
+      expect(changes?.uncommitted.files).toEqual([
+        { path: "a", added: 1, removed: 0 },
+        { path: "\ufeffa", added: 1, removed: 0 },
+        {
+          path: String.raw`"\376\376\376a"`,
+          added: 0,
+          removed: 0,
+          uncounted: true,
+          unreadable: true,
+        },
+      ])
+    },
+  )
+
+  // Review of PR 850: a valid name with a tab went raw, while git quotes it.
+  test("a name with a tab goes as git quotes it", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a\tb"), "one\n")
+
+    const changes = await readChanges(folder)
+
+    const quoted = String.raw`"a\tb"`
+    expect(git(folder, "status", "--short").slice(3)).toBe(quoted)
+    expect(changes?.uncommitted.files).toEqual([
+      { path: quoted, added: 1, removed: 0, new: true, unreadable: true },
     ])
   })
 
@@ -1033,6 +1159,66 @@ describe("the watch", () => {
     }
   })
 
+  // The bug: an edit that the file watcher missed (on macOS a watcher open
+  // or close elsewhere in the process loses an FSEvents event in flight)
+  // never shows, or shows minutes late, once the safety read backs off.
+  test("an edit that no watcher saw shows within 60s of quiet, and 5s after a tool result", async () => {
+    const folder = repository()
+    const before = { uncommitted: { files: [], more: 0 } }
+    const edited = (path: string) => ({
+      uncommitted: { files: [{ path, added: 1, removed: 0 }], more: 0 },
+    })
+    // The work tree as the read sees it. No watcher sees it change.
+    let tree: PlaceChanges = before
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => {},
+      read: async () => tree,
+    })
+    watches.push(watch)
+    jest.useFakeTimers()
+    try {
+      watch.open()
+      // Let the real git lookup finish without advancing the safety clock.
+      const deadline = performance.now() + 3_000
+      while (watch.watching !== WATCHERS) {
+        if (performance.now() > deadline) throw new Error("No watchers")
+        await scheduler.yield()
+      }
+      await watch.idle()
+      // Reads that find no change wait 5s, 10s, 20s and 40s, then 60s.
+      for (const ms of [5_000, 10_000, 20_000, 40_000, 60_000]) {
+        jest.advanceTimersByTime(ms)
+        await watch.idle()
+      }
+      tree = edited("a.txt")
+      jest.advanceTimersByTime(59_999)
+      await watch.idle()
+      expect(watch.current()).toEqual(before)
+      jest.advanceTimersByTime(1)
+      await watch.idle()
+      expect(watch.current()).toEqual(tree)
+
+      // A tool result starts the waits at 5s again.
+      for (const ms of [5_000, 10_000, 20_000]) {
+        jest.advanceTimersByTime(ms)
+        await watch.idle()
+      }
+      watch.toolResult()
+      await watch.idle()
+      tree = edited("b.txt")
+      jest.advanceTimersByTime(4_999)
+      await watch.idle()
+      expect(watch.current()).toEqual(edited("a.txt"))
+      jest.advanceTimersByTime(1)
+      await watch.idle()
+      expect(watch.current()).toEqual(tree)
+    } finally {
+      watch.stop()
+      jest.useRealTimers()
+    }
+  })
+
   test("reads never overlap, and an unchanged list calls nothing", async () => {
     let running = 0
     let most = 0
@@ -1155,6 +1341,37 @@ describe("the commands of the place", () => {
       { path: "b.txt", added: 1, removed: 0 },
       { path: "req.txt", added: 1, removed: 0 },
     ])
+  })
+
+  // The bug: a filter driver name that is not valid UTF-8 skipped the filter guard.
+  test("a read refuses a filter driver name that is not UTF-8, and runs no filter", async () => {
+    const folder = repository()
+    const marks = mkdtempSync(join(tmpdir(), "runner-marks-"))
+    folders.push(marks)
+    const marker = join(marks, "ran")
+    appendFileSync(
+      join(folder, ".git/config"),
+      Buffer.concat([
+        Buffer.from('[filter "x'),
+        Buffer.from([0xfe]),
+        Buffer.from(`"]\n\tclean = touch '${marker}' && cat\n`),
+      ]),
+    )
+    writeFileSync(
+      join(folder, ".gitattributes"),
+      Buffer.concat([
+        Buffer.from("a.txt filter=x"),
+        Buffer.from([0xfe]),
+        Buffer.from("\n"),
+      ]),
+    )
+    writeFileSync(join(folder, "a.txt"), "one\ntwo\nthree\n")
+
+    await expect(readChanges(folder)).rejects.toThrow("not UTF-8")
+    expect(existsSync(marker)).toBe(false)
+    // The driver works: a plain git call runs it.
+    git(folder, "hash-object", "a.txt")
+    expect(existsSync(marker)).toBe(true)
   })
 
   // The bug: a read of a partial clone fetches a missing object, and the

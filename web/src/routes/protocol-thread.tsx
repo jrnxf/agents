@@ -13,6 +13,7 @@ import {
 } from "@/api/protocol-source"
 import { RunSkeleton } from "@/app/skeletons"
 import { useThreadList, useThreadListSnapshot } from "@/app/thread-list"
+import { threadFaceKey } from "@/components/run/kept-face"
 import {
   blocksThread,
   RunnerDownNotice,
@@ -26,7 +27,7 @@ import { ThreadPanel } from "@/components/thread/thread-panel"
 import { ThreadPlanLine } from "@/components/thread/thread-plan-line"
 import { ThreadView, ThreadViewSkeleton } from "@/components/thread/thread-view"
 
-import type { ThreadRow } from "@jrnxf/agents/chat/client"
+import type { ThreadRow } from "@jrnxf/tiller/chat/client"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -174,5 +175,5 @@ export function ThreadPending({ threadId }: { threadId: string }) {
   if (threads === undefined || archived === undefined) {
     return <div aria-busy className="h-full" />
   }
-  return <RunSkeleton />
+  return <RunSkeleton faceKey={threadFaceKey(threadId)} />
 }

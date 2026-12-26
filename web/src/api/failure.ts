@@ -56,7 +56,7 @@ export function firstCommand(text: string | null): string | null {
   return command === "" ? null : command
 }
 
-// `agents store set <agent> <key> <json>`, or the older `bun run store set`
+// `tiller store set <agent> <key> <json>`, or the older `bun run store set`
 // of a run that failed before. A word in quotes is one word.
 const storeSet =
   /(?:^|\s)store\s+set\s+('[^']*'|"[^"]*"|\S+)\s+('[^']*'|"[^"]*"|\S+)/

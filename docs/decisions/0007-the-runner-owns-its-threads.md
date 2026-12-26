@@ -6,7 +6,7 @@ Status: the owner picked the option on 2026-12-19, in a review of four options. 
 
 The owner wants threads that a person drives, on a Mac, a phone and a desktop app, next to the agents that run alone on the host. Three kinds of parts exist in each option:
 
-- A **hub**: one server that is always on. Today it is the agents service.
+- A **hub**: one server that is always on. Today it is the tiller service.
 - A **runner**: a program on a machine that does the work of a thread there.
 - An **app**: it shows threads and sends the words of the owner. It runs no work.
 

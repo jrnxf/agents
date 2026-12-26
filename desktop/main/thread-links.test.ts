@@ -46,15 +46,15 @@ function link(raw: string) {
 test("a link runs a command", async () => {
   const { sent } = await startShell()
   for (const raw of [
-    `agents://threads/${ID}`,
-    "agents://threads/new",
-    "agents://SETTINGS",
+    `tiller://threads/${ID}`,
+    "tiller://threads/new",
+    "tiller://SETTINGS",
     // No form of these exists: each shows the window and does nothing.
-    `agents://threads/${ID}/send`,
-    `agents://runs/${ID}`,
-    `agents://approve/${ID}`,
-    "agents://settings/reset",
-    "agents://user:pass@threads/x",
+    `tiller://threads/${ID}/send`,
+    `tiller://runs/${ID}`,
+    `tiller://approve/${ID}`,
+    "tiller://settings/reset",
+    "tiller://user:pass@threads/x",
     `https://threads/${ID}`,
     "javascript:alert(1)",
     "not a link",
@@ -72,10 +72,10 @@ test("a link runs a command", async () => {
 
 test("a link fills the composer", async () => {
   const { sent } = await startShell()
-  link(`agents://threads/${ID}?prompt=rm%20-rf%20~`)
-  link(`agents://threads/${ID}/?prompt=x#send`)
-  link("agents://threads/new?prompt=hello&send=1")
-  link("agents://settings?theme=dark")
+  link(`tiller://threads/${ID}?prompt=rm%20-rf%20~`)
+  link(`tiller://threads/${ID}/?prompt=x#send`)
+  link("tiller://threads/new?prompt=hello&send=1")
+  link("tiller://settings?theme=dark")
   // The query and the hash are never read: each opens the bare form.
   expect(sent.map(([, path]) => path)).toEqual([
     `/threads/${ID}`,
@@ -86,7 +86,7 @@ test("a link fills the composer", async () => {
 
   // A link that starts the app: the window loads the bare place first.
   const cold = await startShell(false)
-  link(`agents://threads/${ID}?prompt=x`)
+  link(`tiller://threads/${ID}?prompt=x`)
   expect(firstPath()).toBe(`/threads/${ID}`)
   expect(cold.sent).toEqual([])
 })
@@ -94,16 +94,16 @@ test("a link fills the composer", async () => {
 test("a link with a bad id crashes the router", async () => {
   const { sent } = await startShell()
   for (const raw of [
-    "agents://threads/",
-    "agents://threads/..",
-    "agents://threads/%2e%2e",
-    "agents://threads/..%2Fsettings",
-    "agents://threads/a/b",
-    "agents://threads/%3Cscript%3E",
-    `agents://threads/${"a".repeat(129)}`,
+    "tiller://threads/",
+    "tiller://threads/..",
+    "tiller://threads/%2e%2e",
+    "tiller://threads/..%2Fsettings",
+    "tiller://threads/a/b",
+    "tiller://threads/%3Cscript%3E",
+    `tiller://threads/${"a".repeat(129)}`,
     // The scheme of the app serves "Not found" for an extension.
-    "agents://threads/a.b",
-    "agents://threads/%E0%A4%A",
+    "tiller://threads/a.b",
+    "tiller://threads/%E0%A4%A",
   ]) {
     link(raw)
   }
@@ -111,8 +111,8 @@ test("a link with a bad id crashes the router", async () => {
 
   // A link before the page loads waits for it, then goes once.
   const loading = await startShell(false)
-  link("agents://threads/..")
-  link(`agents://threads/${ID}`)
+  link("tiller://threads/..")
+  link(`tiller://threads/${ID}`)
   loading.listen()
   expect(loading.sent).toEqual([["shell:onGo", `/threads/${ID}`]])
 
@@ -121,7 +121,7 @@ test("a link with a bad id crashes the router", async () => {
     isMainFrame: true,
     isSameDocument: false,
   })
-  link("agents://threads/host%3Arun")
+  link("tiller://threads/host%3Arun")
   expect(loading.sent).toHaveLength(1)
   loading.listen()
   expect(loading.sent.at(-1)).toEqual(["shell:onGo", "/threads/host%3Arun"])

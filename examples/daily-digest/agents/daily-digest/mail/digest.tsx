@@ -1,5 +1,5 @@
 // The digest mail of the daily-digest agent, in the shared agent mail frame
-// of `@jrnxf/agents/mail`. The model gives the items as data. This file turns
+// of `@jrnxf/tiller/mail`. The model gives the items as data. This file turns
 // them into the HTML part and the text part, so every digest has the same look.
 
 import {
@@ -9,7 +9,7 @@ import {
   mailColors,
   monoFont,
   type AgentMailFrame,
-} from "@jrnxf/agents/mail"
+} from "@jrnxf/tiller/mail"
 import { Column, Link, Row, Section, Text } from "@react-email/components"
 
 import { digestSentence } from "../prompt"

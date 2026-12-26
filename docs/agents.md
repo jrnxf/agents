@@ -1,6 +1,6 @@
 # Agents
 
-This page explains how to write an agent for `@jrnxf/agents`. An agent is one folder in the `agents/` folder of your project, such as `agents/weekly-notes/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. The `agents` command loads each `agent.ts` at start. A new agent needs no change to the app or the console.
+This page explains how to write an agent for `@jrnxf/tiller`. An agent is one folder in the `agents/` folder of your project, such as `agents/weekly-notes/`. The folder name is the agent id. The default export of its `agent.ts` is the result of `defineAgent`. The `tiller` command loads each `agent.ts` at start. A new agent needs no change to the app or the console.
 
 [examples/starter](../examples/starter) is the smallest project. [examples/daily-digest](../examples/daily-digest) is a full one, with its own tools, a mail template, a result and tests.
 
@@ -8,7 +8,7 @@ This page explains how to write an agent for `@jrnxf/agents`. An agent is one fo
 
 Your project needs these parts:
 
-- `package.json` with `@jrnxf/agents` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from npm with `bun add --exact @jrnxf/agents@next`.
+- `package.json` with `@jrnxf/tiller` as a dependency. The app has `zod`, `react` and `react-dom` as peer dependencies, so your project installs them too. One copy of each is then shared by the app and your agents. Install it from the `.tgz` file of a GitHub release, with the version of the latest release in both places of the URL: `bun add @jrnxf/tiller@https://github.com/jrnxf/tiller/releases/download/v<version>/jrnxf-tiller-<version>.tgz`. The app is not on npm. The first release with this file name is `0.1.0-pre.36`. Issue 05 of the tiller identifiers spec replaces this pin with a config folder.
 - `tsconfig.json` with a module resolution that reads the `exports` map of the package: `bundler`, `node16` or `nodenext`. The package exports TypeScript source. The starter uses `"moduleResolution": "bundler"`, so copy the `tsconfig.json` of the starter.
 - `agents/`: one folder for each agent.
 - `skills/` (optional): the skills that agents with a workspace can load, one folder for each, as `skills/<name>/SKILL.md` and its support files. See the `skills` field of [Workspace](#workspace).
@@ -26,13 +26,13 @@ agents/weekly-notes/
 
 The id of the agent must be the folder name. A `.ts` file at the top of `agents/` fails the load. Put code that two agents share outside `agents/`, for example in `lib/`. The Source tab of the console shows each file of the folder, except dot files and `node_modules`.
 
-`./node_modules/.bin/agents check` loads all agents and prints their ids. It fails on the first one that is not valid, and it names the file and the field.
+`./node_modules/.bin/tiller check` loads all agents and prints their ids. It fails on the first one that is not valid, and it names the file and the field.
 
 ## defineAgent
 
 ```ts
-import { defineAgent, manual, schedule } from "@jrnxf/agents/define"
-import { fetchPage, kv } from "@jrnxf/agents/tools"
+import { defineAgent, manual, schedule } from "@jrnxf/tiller/define"
+import { fetchPage, kv } from "@jrnxf/tiller/tools"
 
 export default defineAgent({
   id: "weekly-notes",
@@ -101,7 +101,7 @@ With a `workspace`, each run gets its own rootless Podman sandbox with a clone o
 | Field | Required | What it does |
 |---|---|---|
 | `repository` | no | One fixed repository for each run, as `"owner/name"`. With none, each run gets its repository from where it starts: the picker of the start form, the issue of an `issueLabel` trigger, a ticket or a handoff. A schedule or a plain webhook gives no repository, so `defineAgent` rejects it on an agent with no fixed repository. A retry, a resume and a follow-up keep the repository of their run. The GitHub App must be installed on the repository. If it is not, a run does not start, and the start says why. |
-| `image` | no | The sandbox image. The default is `agents-sandbox:2`, which `./node_modules/.bin/agents sandbox ensure` makes. Build a custom image from that image. |
+| `image` | no | The sandbox image. The default is `agents-sandbox:2`, which `./node_modules/.bin/tiller sandbox ensure` makes. Build a custom image from that image. |
 | `maxNetwork` | no | The highest [network level](#the-network-level) of a run: `"none"`, `"limited"` or `"full"`. The default is `"limited"`. |
 | `egress` | no | More host names that a run at the level `limited` can reach, on port 443, beside the platform list. Each entry is a plain host name, with no IP address, pattern or port. The default is an empty list. The model API host, `api.anthropic.com`, is refused: an agent file that lists it fails to load, because model requests pass the model proxy, which holds the spend cap of the run. |
 | `models` | no | More models that the model proxy allows beside `model`, for the subagents of the repository. Ids or aliases. |
@@ -145,7 +145,7 @@ A service with no egress proxy runs only the level `none`. A run at another leve
 
 An agent with a workspace can load skills of your project, beside the skills of the repository. Put each skill in `skills/<name>/`, next to `agents/`, and name it in `workspace.skills`. Only the agents that name a skill get it.
 
-- The load reads each named skill once. It fails, and names the agent and the skill, when the folder or its `SKILL.md` is absent, when `SKILL.md` has no valid front matter or its `name` differs from the folder, when an entry is a symbolic link or not a plain file, or when a cap is passed. The sandbox keeps the executable bit of a file, so a skill can run its script directly. The caps: 64 KiB for `SKILL.md`, 40 files and 512 KiB for one skill. `agents check` runs the same load, so a check in CI catches a renamed skill folder.
+- The load reads each named skill once. It fails, and names the agent and the skill, when the folder or its `SKILL.md` is absent, when `SKILL.md` has no valid front matter or its `name` differs from the folder, when an entry is a symbolic link or not a plain file, or when a cap is passed. The sandbox keeps the executable bit of a file, so a skill can run its script directly. The caps: 64 KiB for `SKILL.md`, 40 files and 512 KiB for one skill. `tiller check` runs the same load, so a check in CI catches a renamed skill folder.
 - At the start of each run, the platform writes the skills into a read-only folder at `/run/skills`, outside the volume, as one plugin named `shared`. So the repository gets no file, its `git status` stays clean, and code of the run cannot change a skill. A follow-up loads the skills that the agent names at its own start.
 - `claude` names each skill `shared:<name>`. A skill of the repository with the same name stays a separate skill, so both can load.
 - A run fails at its start when the init frame of `claude` lacks the plugin `shared` at its folder, or lacks a skill as `shared:<name>`. The reason names what is missing. It also fails when the service has no model proxy, because `claude` then runs on the host and cannot load them.
@@ -256,7 +256,7 @@ The runs of a thread use one branch and one pull request while that pull request
 ```ts
 import { z } from "zod"
 
-import { defineTool, ToolError } from "@jrnxf/agents/define"
+import { defineTool, ToolError } from "@jrnxf/tiller/define"
 
 export const addNote = defineTool({
   name: "notes.add",
@@ -294,7 +294,7 @@ A handler throws `ToolError` for a failure that the model can fix, such as a bad
 
 ## Built-in tools
 
-`@jrnxf/agents/tools` exports these tools:
+`@jrnxf/tiller/tools` exports these tools:
 
 - `fetchPage` (`web.fetch`): reads one public web page. It never reaches a private, loopback or link-local address. `createFetchTool` makes one with other limits. `createGuardedFetch` gives the same address guard to a tool of your own.
 - `kv.get` and `kv.set`: read and write the store of the agent.
@@ -337,14 +337,14 @@ Each agent has a key-value store in Postgres. It keeps its keys from one run to 
 A tool can reach only the store of its own agent. The model reaches the store through `kv.get` and `kv.set`. You reach it in the console (the Store tab of the agent) or with the command:
 
 ```sh
-./node_modules/.bin/agents store list weekly-notes
-./node_modules/.bin/agents store get weekly-notes notes
-./node_modules/.bin/agents store set weekly-notes notes '["Call the bank"]'
+./node_modules/.bin/tiller store list weekly-notes
+./node_modules/.bin/tiller store get weekly-notes notes
+./node_modules/.bin/tiller store set weekly-notes notes '["Call the bank"]'
 ```
 
 ## Mail
 
-`@jrnxf/agents/mail` helps a tool of your own send a mail. The app sends no mail itself.
+`@jrnxf/tiller/mail` helps a tool of your own send a mail. The app sends no mail itself.
 
 - `mailConfig()` reads `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` and `MAIL_TO`. It gives `undefined` when one is missing.
 - `AgentMail` and `MailHeading` are the shared mail frame, as React Email components. `agentMailText` gives the text part of the same frame.
@@ -356,7 +356,7 @@ The app does not send the mail, so your project picks its SMTP library. [example
 ## definePlaceholder
 
 ```ts
-import { definePlaceholder } from "@jrnxf/agents/define"
+import { definePlaceholder } from "@jrnxf/tiller/define"
 
 export default definePlaceholder({
   id: "inbox-triage",
@@ -369,12 +369,12 @@ A placeholder is an agent that you plan and have not written yet. The console li
 
 ## Tests
 
-`@jrnxf/agents/testing` has two levels of test. The first runs one tool as the platform runs it, with no model and no service:
+`@jrnxf/tiller/testing` has two levels of test. The first runs one tool as the platform runs it, with no model and no service:
 
 - `createToolCaller({ ledger, run, agent, store })` gives a function that runs one prepared call through the ledger, as a real run does. Without `store`, the caller uses a store in memory.
 - `prepareCall(agent, tool, callId, input)` checks the input against the schema that the model sees for that agent. It gives `{ call }`, or `{ error }` with the text the model would get.
 - `memoryLedger()` is a ledger in memory.
-- `memoryStore()` (from `@jrnxf/agents/tools`) is a store in memory, for a test that reads the store after a call.
+- `memoryStore()` (from `@jrnxf/tiller/tools`) is a store in memory, for a test that reads the store after a call.
 - `startSmtpServer()`, `smtpTestAuth` and `decodedMail` give a local SMTP server for a test of a mail tool.
 - `startPostgres()` gives the test file its own empty database on a throwaway PostgreSQL 17. The first call of a test run starts the cluster, and each later file reuses it. The cluster stops and its folder goes when the run ends, also on Ctrl-C or a kill. Call `stop()` in `afterAll`: it queues the drops of the databases of the file and returns at once. The first `createDatabase()` of the next file runs the drops that are left, and then makes its database. It needs `initdb` and `pg_ctl` on `PATH`, or their folder in `PG_BIN`. Give the hook `POSTGRES_START_TIMEOUT_MS`.
 
@@ -407,4 +407,4 @@ await platform.close()
 
 `agents/hello/agent.test.ts` of the starter tests one tool. `agents/daily-digest/agent.test.ts` of the daily digest runs the whole agent from a schedule slot, with a local feed server and a local SMTP server.
 
-Run the tests with `bun test`. Run `./node_modules/.bin/agents check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.
+Run the tests with `bun test`. Run `./node_modules/.bin/tiller check` in CI too, so a broken agent file fails before a deploy. The workflow of the starter does both.

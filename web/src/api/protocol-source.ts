@@ -71,6 +71,19 @@ export const protocolProvidersQuery = queryOptions({
   },
 })
 
+/**
+ * The repository list of the protocol source, with its trust marks
+ * (`GET /v1/repositories`). Null for a source with no list. The new thread
+ * page reads it for the trust step, and again after each mark.
+ */
+export const protocolRepositoriesQuery = queryOptions({
+  queryKey: ["protocol", "repositories"],
+  queryFn: async () => {
+    const client = await protocolClient()
+    return client === null ? null : client.repositories()
+  },
+})
+
 /** The archived threads of the protocol source (`archived=only`). */
 export const protocolArchivedThreadsQuery = queryOptions({
   queryKey: ["protocol", "threads", "archived"],

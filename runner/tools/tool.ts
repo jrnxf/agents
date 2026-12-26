@@ -12,7 +12,7 @@ import type {
   Receipt,
   ThreadState,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import type { z } from "zod"
 
 import type { StoredAttachment } from "../attachments/store"

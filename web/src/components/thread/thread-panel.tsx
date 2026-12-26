@@ -38,8 +38,8 @@ import {
   type ThreadTurn,
   modelLabelOf,
   type TonedPart,
-} from "@jrnxf/agents/chat/client"
-import { githubSignInOf } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { githubSignInOf } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   CheckIcon,
@@ -72,7 +72,7 @@ import type {
   Command,
   PlaceChanges,
   SourceInfo,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
 
@@ -587,7 +587,10 @@ function FileMark({
 }
 
 function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
-  const { name, folder } = splitPath(file.path)
+  // A quoted name is one piece: its quotes wrap the folder too.
+  const { name, folder } = file.unreadable
+    ? { name: file.path, folder: "" }
+    : splitPath(file.path)
   const open = view === "branch" && file.uncommitted
   // "Open in" (desktop shell issue 17): in the shell, for a thread of this
   // Mac. The path is relative to the top of the repository. A click on the
@@ -609,6 +612,11 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
           className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
         />
       )}
+      {file.unreadable && (
+        <span data-slot="thread-panel-unreadable" className="contents">
+          <FileMark tone="fail">name not readable</FileMark>
+        </span>
+      )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
       {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
       <span className="min-w-0 flex-1 truncate meta-size text-muted-foreground">
@@ -622,7 +630,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
         <Counts added={file.added} removed={file.removed} className={COUNTS} />
       )}
       {openPath !== null &&
-        (file.isDeleted ? (
+        (file.isDeleted || file.unreadable ? (
           <span aria-hidden className="size-6 shrink-0" />
         ) : (
           <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
@@ -772,7 +780,11 @@ function Changes({
           ) : (
             <ul className="flex flex-col">
               {panel.list.files.map((file) => (
-                <FileRow key={file.path} file={file} view={panel.view} />
+                <FileRow
+                  key={`${file.unreadable ? "u:" : "p:"}${file.path}`}
+                  file={file}
+                  view={panel.view}
+                />
               ))}
             </ul>
           )}

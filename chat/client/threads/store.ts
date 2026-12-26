@@ -220,8 +220,6 @@ const MAX_RETRY_MS = 15_000
  * list must come back soon after the runner does (spec 5.5).
  */
 const MAX_RUNNER_RETRY_MS = 2000
-/** The longest delay of `setTimeout`: a longer one fires at once. */
-const MAX_TIMEOUT_MS = 2_147_483_647
 
 /**
  * A source gave its list once, or failed once: it holds no skeleton. A
@@ -243,8 +241,11 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** The first time after `now` at which a snooze ends, or null. */
-function nextSnoozeEnd(
+/**
+ * The first time after `now` at which a snooze or a limit ends, or null. At
+ * the reset of a limit, its case of the owner label ends (spec 5.8).
+ */
+function nextWakeAt(
   all: readonly ListThread[],
   marks: LocalMarks,
   now: number,
@@ -252,6 +253,10 @@ function nextSnoozeEnd(
   const ends = [
     ...Object.values(marks.snoozes).map((snooze) => snooze.until),
     ...all.map((thread) => thread.summary.snoozedUntil ?? null),
+    ...all.map((thread) => {
+      const at = thread.summary.limit?.resetsAt
+      return at == null ? null : at * 1000
+    }),
   ].filter((at): at is number => at !== null && at > now)
   return ends.length === 0 ? null : Math.min(...ends)
 }
@@ -306,11 +311,35 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return configs.filter((config) => config.kind !== "host")
   }
 
+  /**
+   * The rows of the last snapshot, by thread id. A row whose source, place
+   * and summary did not change keeps its object, so a screen that compares
+   * rows draws again only the row that changed.
+   */
+  let heldRows: ReadonlyMap<string, ListThread> = new Map()
+  function keepRows(rows: readonly ListThread[]): ListThread[] {
+    const next = new Map<string, ListThread>()
+    const kept = rows.map((row) => {
+      const held = heldRows.get(row.summary.id)
+      const same =
+        held !== undefined &&
+        held.summary === row.summary &&
+        held.source === row.source &&
+        held.sourceKind === row.sourceKind &&
+        held.place === row.place
+      const keep = same ? held : row
+      next.set(row.summary.id, keep)
+      return keep
+    })
+    heldRows = next
+    return kept
+  }
+
   function build(): ThreadListSnapshot {
     const at = now()
     const sources = [...states.values()]
     const ownRunner = runnerSourceOf({ sources })?.info?.id ?? null
-    const all = joinLists(
+    const joined = joinLists(
       sources.map((state) => ({
         source: state.config.key,
         kind: state.config.kind,
@@ -319,6 +348,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       })),
       ownRunner,
     )
+    const all = keepRows(joined)
     const threads = all.filter(isVisible)
     const archived = archivedThreads(
       joinLists(
@@ -361,16 +391,24 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return cached
   }
 
-  /** A snooze that ends changes the set with no frame: wake the list then. */
+  /**
+   * A snooze or a limit that ends changes the set with no frame: wake the
+   * list then.
+   */
   function armWake(snap: ThreadListSnapshot) {
     if (wakeTimer !== null) clearTimeout(wakeTimer)
     wakeTimer = null
-    const at = nextSnoozeEnd(snap.all, snap.marks, snap.now)
+    const at = nextWakeAt(snap.all, snap.marks, snap.now)
     if (at === null || listeners.size === 0) return
-    // A snooze can end weeks away: past the longest delay, the timer wakes
-    // the list early, and the next snapshot arms it again.
-    const delay = Math.max(0, at - now()) + 1
-    wakeTimer = setTimeout(changed, Math.min(delay, MAX_TIMEOUT_MS))
+    // A timer can fire late: its delay may not count the time that the
+    // computer sleeps. So the timer checks the time at least once a second,
+    // and wakes the list only once `at` passed.
+    const check = () => {
+      const left = at - now()
+      if (left < 0) changed()
+      else wakeTimer = setTimeout(check, Math.min(left + 1, 1000))
+    }
+    wakeTimer = setTimeout(check, Math.min(Math.max(0, at - now()) + 1, 1000))
   }
 
   /**

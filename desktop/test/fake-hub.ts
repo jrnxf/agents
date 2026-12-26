@@ -1,5 +1,5 @@
 // The fake hub of the hidden Electron checks: HTTPS on loopback, with a
-// self-signed certificate that the app trusts through AGENTS_DESKTOP_HUB_CA.
+// self-signed certificate that the app trusts through TILLER_DESKTOP_HUB_CA.
 // It pairs a device, makes a runner pairing, and serves any other path that
 // a device credential reads.
 
@@ -8,7 +8,7 @@ import {
   PROTOCOL_VERSION,
   readArchived,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"

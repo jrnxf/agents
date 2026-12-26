@@ -6,12 +6,18 @@ import {
   type ApprovalCardState,
   type Connection,
   type RunView as RunStream,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { ExternalLinkIcon, PencilIcon, RotateCcwIcon } from "lucide-react"
 import * as React from "react"
 
 import { SandboxChip, sandboxOf } from "./chat-parts"
-import { Composer } from "./composer"
+import {
+  Composer,
+  isChatTip,
+  runComposerFace,
+  runGoesOn,
+  runHasComposer,
+} from "./composer"
 import {
   RunControlsProvider,
   useRunControls,
@@ -20,6 +26,7 @@ import {
 import { liveThinking, useRowHold } from "./end-hold"
 import { causeOf } from "./failure-view"
 import { HoldBlock } from "./hold-block"
+import { threadFaceKey, useKeptFace } from "./kept-face"
 import {
   overlayHeight,
   PinnedBar,
@@ -145,6 +152,7 @@ function RunHeader({
   followUp,
   docked,
   pullRequest,
+  rowRef,
 }: {
   run: ApiRun
   /** The title of the thread: the same in every state and every run. */
@@ -158,6 +166,8 @@ function RunHeader({
   docked: boolean
   /** The pull request of the chat, for the pill beside the title. */
   pullRequest: { url: string; number: number } | null
+  /** The top row, which the run skeleton takes the height of. */
+  rowRef?: React.Ref<HTMLDivElement>
 }) {
   const context = contextTokens(view.steps)
   const head = headLine({ run, view, model, now })
@@ -185,7 +195,10 @@ function RunHeader({
       className="@container/header shrink-0 border-b px-4 md:px-5"
     >
       <Collapsible>
-        <div className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2">
+        <div
+          ref={rowRef}
+          className="mx-auto flex w-full max-w-3xl items-start gap-2 pt-2.5 pb-2"
+        >
           <div className="-my-0.5 -ml-1.5 md:hidden">
             <SidebarButton />
           </div>
@@ -397,11 +410,7 @@ function RunViewInner({
     chain.find((entry) => entry.id === run.chain)?.title ?? run.title
   // Only the tip of a chat takes a follow-up (interactive session 5.2). The
   // API names it: a later run that ended with no step of its own is not it.
-  const tip =
-    followingUp ||
-    (chat?.tip == null
-      ? chain.length === 0 || chain.at(-1)?.id === run.id
-      : chat.tip === run.id)
+  const tip = followingUp || isChatTip(run.id, chain, chat?.tip)
   // All runs of a chat share one skill list, from the base commit of the chat
   // (interactive session 5.4). So read it from the first run that left the queue.
   const skillRun = chain.find((entry) => entry.state !== "queued")
@@ -522,18 +531,26 @@ function RunViewInner({
   // A message after the end starts a follow-up in a copy of the workspace
   // (interactive session spec 5.2). A ticket run never takes one. The route
   // checks the rest, such as a newer run of the chat.
-  const goesOn =
-    (state === "succeeded" || state === "failed" || state === "cancelled") &&
-    run.trigger.kind !== "ticket" &&
-    tip &&
-    // An agent with no workspace goes on too. The route refuses the rest.
-    (run.workspace === null || run.workspace.state !== "removed")
+  const goesOn = runGoesOn(run, state, tip)
   const followUp = goesOn && view.ended
   // The state ends a frame or more before the view reads the end. The
   // composer holds its place then, inert: to let it go for that frame grew
   // the transcript, and the browser clamped its scroll to the top.
   const ending = goesOn && !view.ended
-  const composer = live || goesOn || queued
+  const composer = runHasComposer(run, state, tip)
+  const face = runComposerFace(run, state)
+  const { headerRow, composerBox, composerRest } = useKeptFace({
+    // The approval screen has no chat, and is not the run page.
+    keys:
+      chat === undefined
+        ? null
+        : tip
+          ? [run.id, threadFaceKey(run.chain)]
+          : [run.id],
+    composer,
+    placeholder: face.placeholder,
+    skills: face.skills,
+  })
   // The bar lies over the end of the transcript, with or without a composer.
   // It holds a room there only while useLeftAtEnd is true (useBarRoom). When
   // it shows at the end, it stays in the page hidden while its buttons are in
@@ -652,6 +669,7 @@ function RunViewInner({
           followUp={followUp}
           docked={docked}
           pullRequest={pullRequestOf(items)}
+          rowRef={headerRow}
         />
         <CallSheetProvider turns={turns}>
           <div className="relative flex min-h-0 flex-1 flex-col">
@@ -696,21 +714,16 @@ function RunViewInner({
             className="@container/composer relative shrink-0 px-4 pt-1 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5"
           >
             {bar}
-            <div className="mx-auto w-full max-w-3xl">
+            <div ref={composerBox} className="mx-auto w-full max-w-3xl">
               {/* A queued run takes no steer yet, and an ending run no
                   follow-up. The composer holds its place, so it does not
                   pop in or out when the state changes. */}
               <div inert={queued || ending} className="contents">
                 <Composer
                   run={run}
-                  mode={
-                    state === "running" || queued
-                      ? "steer"
-                      : state === "waiting"
-                        ? "note"
-                        : "follow-up"
-                  }
+                  state={state}
                   view={view}
+                  onRest={composerRest}
                 />
               </div>
             </div>

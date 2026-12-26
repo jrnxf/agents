@@ -6,7 +6,7 @@ import {
   checkEvent,
   deltaEventSchema,
   isStored,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { mapRun, runs } from "./support/sdk-runs"

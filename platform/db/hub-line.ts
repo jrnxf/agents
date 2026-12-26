@@ -7,7 +7,7 @@ import { eq, inArray } from "drizzle-orm"
 import { run, type Db } from "./pool"
 import { hubRunners, threadSeen } from "./schema"
 
-import type { LineMachine } from "@jrnxf/agents/chat/protocol"
+import type { LineMachine } from "@jrnxf/tiller/chat/protocol"
 
 /**
  * Writes the row of a runner whose line the hub welcomed: its name and the

@@ -11,7 +11,7 @@ import {
   runnerCommandSchema,
   type ProviderInfo,
   type Receipt,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { problem, type FakeModule } from "./http"
 

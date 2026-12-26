@@ -2,7 +2,7 @@
 // the limits against the approved ones, and each file against its approved
 // text. Pure, so the page only draws.
 
-import { parseHunks, type DiffLine } from "@jrnxf/agents/chat/client"
+import { parseHunks, type DiffLine } from "@jrnxf/tiller/chat/client"
 import { createTwoFilesPatch } from "diff"
 
 import type {

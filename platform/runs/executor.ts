@@ -59,7 +59,7 @@ import {
   type PlatformEvent,
   type StoredEvent,
   type TokenCounts,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { randomUUID } from "node:crypto"
 
 import { bashBlock, type BlockedAttempt } from "../blocked/detect"

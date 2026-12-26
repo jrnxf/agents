@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { InputGroupButton } from "@/components/ui/input-group"
 
-import type { RepositoryItem, RunsOn } from "@jrnxf/agents/chat/client"
+import type { RepositoryItem, RunsOn } from "@jrnxf/tiller/chat/client"
 
 /** The chevron of a chip, as the picks of the composer draw it. */
 function Chevron() {

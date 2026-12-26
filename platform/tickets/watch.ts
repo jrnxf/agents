@@ -1,7 +1,7 @@
 // The automatic propose (ticket loop spec 5.1.1). It finds each open spec
 // with the ready label from the owner, 1 or more open sub-issues, and no list
 // in any state, and proposes its open sub-issues in blocker order, through
-// the same code as `agents tickets propose`. Two paths lead here:
+// the same code as `tiller tickets propose`. Two paths lead here:
 //
 // 1. The sub_issues webhook schedules `proposeSpec` 15s after the last change
 //    of the spec (platform/triggers/webhook.ts). It reads the spec once and

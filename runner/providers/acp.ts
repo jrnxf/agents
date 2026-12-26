@@ -19,7 +19,7 @@ import {
   type ProviderInfo,
   type Receipt,
   type RunnerCommand,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
@@ -181,7 +181,7 @@ export async function checkAcpAgent(
       .request("initialize", {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: "agents", version: "1" },
+        clientInfo: { name: "tiller", version: "1" },
       })
       .then(
         (init): AcpCheck =>

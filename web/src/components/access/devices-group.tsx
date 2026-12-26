@@ -2,12 +2,12 @@
 // that can reach the hub, with Rename and Remove, and "Pair a device", which
 // opens the pairing sheet. No row shows a credential: the list has none
 // (`deviceRowSchema`).
-import { shortAge } from "@jrnxf/agents/chat/client"
+import { shortAge } from "@jrnxf/tiller/chat/client"
 import {
   deviceClientOf,
   type DeviceClient,
   type DeviceRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { useQuery } from "@tanstack/react-query"
 import {
   EllipsisIcon,
@@ -59,6 +59,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
 import { useNow } from "@/hooks/use-now"
+import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 import { PAIR_PATH } from "@/routes/sign-in"
 
@@ -298,9 +299,21 @@ function RenameDeviceDialog({
   )
 }
 
-/** One row in the shape of a device row, while the list loads. Most hubs
- * list one device, so the list then takes no new space. */
+/** The number of devices on the last visit, kept for the skeleton. */
+const DEVICE_ROWS = "settings-device-rows"
+
+/** One skeleton row for each device of the last visit, or one row on a
+ * first visit. So the list takes no new space when it loads. */
 function DeviceRowsSkeleton() {
+  const saved = recall<number>(DEVICE_ROWS) ?? 1
+  const count = Number.isInteger(saved) ? Math.min(Math.max(1, saved), 100) : 1
+  return Array.from({ length: count }, (_, index) => (
+    <DeviceRowSkeleton key={index} />
+  ))
+}
+
+/** One row in the shape of a device row. */
+function DeviceRowSkeleton() {
   return (
     <div
       aria-hidden
@@ -323,6 +336,9 @@ function DeviceRowsSkeleton() {
 function DeviceRows() {
   const { data, isPending, isError, refetch } = useQuery(devicesQuery)
   const now = useNow()
+  React.useEffect(() => {
+    if (data) remember(DEVICE_ROWS, data.length)
+  }, [data])
   if (isPending) return <DeviceRowsSkeleton />
   if (isError) {
     return (

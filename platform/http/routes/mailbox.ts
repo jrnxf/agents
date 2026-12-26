@@ -27,7 +27,7 @@ import {
   type Receipt,
   REFUSAL,
   refuseUnknownCommand,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { readDevice } from "../../db/access"
 import { readCopyRow } from "../../db/copy-reads"

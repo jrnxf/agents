@@ -381,6 +381,13 @@ export const REFUSAL = {
    * 29).
    */
   gitFolderExposed: "git_folder_exposed",
+  /**
+   * A setting of the repository of the folder runs a shell command that has
+   * no approval of the owner: a command of its git config that is not one of
+   * the known tool shapes. Only the Mac approves one. On `thread.create`, and
+   * on each command that starts a turn.
+   */
+  gitCommandUnapproved: "git_command_unapproved",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an

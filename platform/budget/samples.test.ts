@@ -28,7 +28,7 @@ import { resetDb } from "@/platform/testing/reset-db"
 import { listRunSamples } from "@/tests/support/samples"
 import { fetchAs, signIn } from "@/tests/support/sign-in"
 
-import type { RateLimitSampleEvent } from "@jrnxf/agents/chat/protocol"
+import type { RateLimitSampleEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { UsageResponse } from "../http/api-types"
 import type { Registry } from "../registry"
@@ -675,7 +675,7 @@ describe("the query of the newest samples", () => {
 })
 
 describe("GET /api/usage", () => {
-  const origin = "https://agents.example.com"
+  const origin = "https://tiller.example.com"
   let own: Db
   let executor: Executor
   let server: HttpServer

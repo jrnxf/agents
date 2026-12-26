@@ -2,7 +2,7 @@
 // shows, the app has no Dock icon, and the data folder is new. Each spec
 // file starts one app and keeps it for its tests.
 //
-// AGENTS_DESKTOP_APP runs the checks on a package in place of the dev build:
+// TILLER_DESKTOP_APP runs the checks on a package in place of the dev build:
 // the path of the executable in the `.app` (desktop/scripts/package.ts), as
 // `build/desktop/tiller-darwin-arm64/tiller.app/Contents/MacOS/tiller`.
 
@@ -44,18 +44,18 @@ export async function startHiddenApp(
   } = {},
 ): Promise<HiddenApp> {
   const dataDir = await mkdtemp(join(tmpdir(), "agents-desktop-"))
-  const packaged = process.env.AGENTS_DESKTOP_APP
+  const packaged = process.env.TILLER_DESKTOP_APP
   const app = await _electron.launch({
     ...(packaged === undefined || packaged === ""
       ? { executablePath: await electronBinary(), args: [desktop] }
       : { executablePath: packaged, args: [] }),
     env: {
       ...process.env,
-      AGENTS_DESKTOP_HIDDEN: "1",
-      AGENTS_DESKTOP_DATA: dataDir,
+      TILLER_DESKTOP_HIDDEN: "1",
+      TILLER_DESKTOP_DATA: dataDir,
       // No check reaches the real runner of the Mac: with no fake runner,
       // the bridge points at a socket that does not exist.
-      AGENTS_DESKTOP_RUNNER_SOCKET: join(dataDir, "no-runner.sock"),
+      TILLER_DESKTOP_RUNNER_SOCKET: join(dataDir, "no-runner.sock"),
       ...options.env,
     },
   })

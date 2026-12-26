@@ -2,9 +2,9 @@
 // owner. The Store tab of the UI does the same. Both use the checks in
 // ./store-checks.ts, so they agree on what a valid write is.
 //
-//   agents store list <agent>
-//   agents store get <agent> <key>
-//   agents store set <agent> <key> <json>
+//   tiller store list <agent>
+//   tiller store get <agent> <key>
+//   tiller store set <agent> <key> <json>
 //
 // platform/cli.ts runs it, with the agents of ./agents.
 
@@ -20,9 +20,9 @@ import type { Registry } from "../registry"
 import type { Db } from "./pool"
 
 export const storeUsage = `Usage:
-  agents store list <agent>
-  agents store get <agent> <key>
-  agents store set <agent> <key> <json>`
+  tiller store list <agent>
+  tiller store get <agent> <key>
+  tiller store set <agent> <key> <json>`
 
 /** The outcome of one command: the text to print and the exit code. */
 export type StoreCommandResult = { output: string; code: 0 | 1 }

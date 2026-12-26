@@ -597,7 +597,7 @@ export function ticketRoutes(deps: {
     {
       method: "POST",
       path: "/api/ticket-lists",
-      // `agents tickets propose` sends the runs token (sign-in spec 5.13). A
+      // `tiller tickets propose` sends the runs token (sign-in spec 5.13). A
       // proposal is not an owner control: the list waits for the answer.
       acceptsRunsToken: true,
       handler: async ({ request }) => {

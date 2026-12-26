@@ -123,7 +123,7 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 
 ```text
  phone, browser ── HTTPS + SSE, cookie ──┐
- Mac app (main process) ── bearer ───────┤      hub (the agents service)
+ Mac app (main process) ── bearer ───────┤      hub (the tiller service)
                                          ├──►  /v1 routes ─ copy ─ Postgres
  Mac runner ── WebSocket, runner bearer ─┘      line ─ mailbox ─ files ─ push
 ```
@@ -144,15 +144,17 @@ The terms of the [protocol spec](../thread-protocol/spec.md) section 3 hold. Thi
 - Each frame is one text message of JSON. No binary message. One message holds one frame of `chat/protocol/line.ts`.
 - The hub sets `maxPayloadLength` to 4 MB. A batch is at most 1 MB, and a `state` or a `snapshot` fits in the rest. A larger message closes the line with 1009 (Bun). The entry limit of 64 KiB (protocol section 5.15) does not change it.
 - The runner sends `hello` first. The hub answers `welcome` or closes the line. Each other frame before `welcome` closes the line with 4400.
+- Each frame of the hub other than `ping` or `pong` before `welcome` makes the runner close the line with 4400.
 - The hub keeps the line of each runner in a map by runner id. A new line of the same runner closes the old one with 4409 (rule 2).
 - The hub reads frames of one line in order, one at a time. Each frame that changes the store is one transaction.
 - Under backpressure (`send` gives -1), the hub sends no more `command` frames until `drain`. `entries` frames need no such rule: the runner sends a batch only after a `want` or an `ack` (protocol section 5.7).
+- The runner keeps at most 24 frames that the hub may not have read yet, under the 32 of the 1013 close. It sends a `ping` after each 8 frames. The hub reads in order and answers each `ping` with a `pong`, so a `pong` counts each frame before its `ping` as read. Live frames, receipts and pings go before the frames of the copy. A new line sends a `state` only when it differs from the last one that the hub read on this pairing, or after a `want` from 0.
 
 The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 
 | Code | Reason | The runner then |
 |---|---|---|
-| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome` | Connects again with the backoff |
+| 4400 | `frame_invalid`: a frame fails its schema, or comes before `welcome`. The hub closes with it, and the runner too on a frame of the hub before `welcome` other than `ping` or `pong` | Connects again with the backoff |
 | 4401 | `signin_required`: the credential was removed while the line was open | Stops. Reports `refused` (sign-in spec) |
 | 4403 | `runner_mismatch` (sign-in spec) | Stops. Reports `refused` |
 | 4409 | `replaced`: a newer line of the same runner opened | Does not connect again from this line |
@@ -166,7 +168,7 @@ The close codes. RFC 6455 keeps 4000 to 4999 for an application:
 The known flaw of a long socket is a socket that died in a sleep and gives no close event (protocol question 7.1). A Mac sleeps. So each side checks the other.
 
 - **The hub** sets `idleTimeout: 60` on the WebSocket. Bun pings before the timeout and closes a line that gives no pong (section 2.4).
-- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too.
+- **The runner** sends a `ping` frame each 20s. When no frame came for 45s, it closes the socket with `terminate()` and connects again. A frame before `welcome` does not count, so a line with no `welcome` 45s after the connect is dropped too: a server that is silent, or that sends only `ping` or `pong`.
 - **A wake.** The runner runs a timer each 5s. When the wall clock moved 15s more than the timer, the Mac slept. The runner then closes the line and connects at once, with no backoff. So a wake reconnects in about 5s, not 45s.
 - **The backoff.** 1s, then double, at most 5s. The jitter is full: each wait is a random time from 0 up to the cap of its step (1s, 2s, 4s, then 5s), so many runners do not connect in step after a restart. The backoff resets at `welcome`, as socket.io does in `onreconnect` ([manager.ts](https://github.com/socketio/socket.io/blob/main/packages/socket.io-client/lib/manager.ts)) and Phoenix in `onConnOpen` ([socket.js](https://github.com/phoenixframework/phoenix/blob/main/assets/js/phoenix/socket.js)). gRPC resets at the SETTINGS frame too ([connection-backoff.md](https://github.com/grpc/grpc/blob/master/doc/connection-backoff.md)). The reset needs a line that stayed open 5s from its `welcome`. So a hub that welcomes each line and closes it at once, with any code, gets the growing wait, not a try each 0.5s. Such a hub gets one try each 2.5s on average, and a single wait can be near 0. A hub that holds each line 5s before it closes it gets at most one try each 5s. A close with 4400 (`frame_invalid`) or 1013 (`busy`) keeps the backoff, even after 5s. The 5s cap follows socket.io (`reconnectionDelayMax`) and Phoenix (`reconnectAfterMs`). Issue 16 has the measures.
 - **The log.** The runner logs "The line to the hub <name> is open." at a `welcome`. A close within 5s of a `welcome` starts a run of short lines. The first one logs that the hub closed the line right after it opened. The rest of the run logs nothing. The next line that stays open 5s logs "open" with the count of short lines: at 5s, or at its close if its timer is late. A new pairing ends the run. So a hub that welcomes each line and closes it at once gives two log lines, not one at each try.
@@ -299,11 +301,11 @@ The hub pushes for runner threads with the Web Push of today. The push of host r
 |---|---|---|
 | `needsYou` became true: an approval | Title, then "Wants to <tool summary>", or "Wants approval" when the name does not have the shape of a tool name | "Push to the phone" |
 | `needsYou` became true: a question | Title, then "Asks a question" | "Push to the phone" |
-| `needsYou` became true with the state `failed` and no open card newer than the last result: a failed turn (a cut turn with no session to resume counts as one), or a host stop (a failed turn or a host stop pushes even when a card from before the last result is still open). A cut turn that waits and a limit stop do not fail the turn, and a failed check that no agent fixes does not set `needsYou`, so none of the three pushes. They wait on thread-protocol issue 11. A provider that is gone sends no push: the summary carries its `reason`, and the lists show the failed state | Title, then "Failed" | "Push to the phone" |
+| `needsYou` became true with the state `failed` and no open card newer than the last result: a failed turn (a cut turn with no session to resume counts as one), or a host stop, also one that a failed restart check made (a failed turn or a host stop pushes even when a card from before the last result is still open). A cut turn that waits and a limit stop do not fail the turn, and a failed check that no agent fixes does not set `needsYou`, so none of the three pushes. They wait on thread-protocol issue 11. A provider that is gone sends no push: the summary carries its `reason`, and the lists show the failed state | Title, then "Failed" | "Push to the phone" |
 | A turn ended with `result` and no card waits | Title, then "Done" | "Push when a thread ends" |
 | A waiting command was refused | Title, then "The Mac refused your message" | "Push to the phone" |
 
-- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A host stop writes no entry, so its key is `stop:<log id>:<seq>`, with the `seq` of the newest entry that is not a `thread.update`. A rename or a model change on a stopped host writes a `thread.update`, which is no new fact. The age of a stop is from `stateSince` when the source sends it. A stop pushes only when the thread had an entry in the last 24h: a runner start marks each thread failed when its provider is gone or its restart check fails.
+- One push for each fact: the key is the thread id and the `seq` of the entry that made it. A failed restart check writes one `restart.failed` entry. When it is the newest entry that is not a `thread.update`, it is the fact, with the key `entry:<log id>:<seq>`. The age rule of a stop holds for it too. A later failed start writes no second one, so it sends no second push. Any other host stop writes no entry, and neither does a restart check whose write failed, so its key is `stop:<log id>:<seq>:<stateSince>`, with the `seq` of the newest entry that is not a `thread.update`, and the `stateSince` part when the source sends it. A rename or a model change on a stopped host writes a `thread.update`, which is no new fact. The age of a stop is from `stateSince` when the source sends it. A stop pushes only when the thread had an entry in the last 24h (a `restart.failed` entry does not count: it leaves `lastAt`): a runner start marks each thread failed when its provider is gone or its restart check fails.
 - The hub sends no push while an app streams that thread on the hub. The owner is looking at it.
 - The URL opens the thread: `/threads/:thread`.
 - The settings are the two switches of today (desktop shell spec section 5.14, Notifications).

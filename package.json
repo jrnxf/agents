@@ -1,13 +1,13 @@
 {
-  "name": "@jrnxf/agents",
+  "name": "@jrnxf/tiller",
   "version": "0.1.0-pre.35",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jrnxf/agents.git"
+    "url": "git+https://github.com/jrnxf/tiller.git"
   },
   "bin": {
-    "agents": "./platform/cli.ts"
+    "tiller": "./platform/cli.ts"
   },
   "workspaces": [
     "desktop"
@@ -40,59 +40,61 @@
   ],
   "exports": {
     "./define": {
-      "agents-source": "./platform/define/index.ts",
+      "tiller-source": "./platform/define/index.ts",
       "types": "./dist/types/platform/define/index.d.ts",
       "default": "./platform/define/index.ts"
     },
     "./tools": {
-      "agents-source": "./platform/tools/index.ts",
+      "tiller-source": "./platform/tools/index.ts",
       "types": "./dist/types/platform/tools/index.d.ts",
       "default": "./platform/tools/index.ts"
     },
     "./mail": {
-      "agents-source": "./platform/mail/index.ts",
+      "tiller-source": "./platform/mail/index.ts",
       "types": "./dist/types/platform/mail/index.d.ts",
       "default": "./platform/mail/index.ts"
     },
     "./testing": {
-      "agents-source": "./platform/testing/index.ts",
+      "tiller-source": "./platform/testing/index.ts",
       "types": "./dist/types/platform/testing/index.d.ts",
       "default": "./platform/testing/index.ts"
     },
     "./chat/protocol": {
-      "agents-source": "./chat/protocol/index.ts",
+      "tiller-source": "./chat/protocol/index.ts",
       "types": "./dist/types/chat/protocol/index.d.ts",
       "default": "./chat/protocol/index.ts"
     },
     "./chat/client": {
-      "agents-source": "./chat/client/index.ts",
+      "tiller-source": "./chat/client/index.ts",
       "types": "./dist/types/chat/client/index.d.ts",
       "default": "./chat/client/index.ts"
     },
     "./chat/server": {
-      "agents-source": "./chat/server/index.ts",
+      "tiller-source": "./chat/server/index.ts",
       "types": "./dist/types/chat/server/index.d.ts",
       "default": "./chat/server/index.ts"
     },
     "./diagram": {
-      "agents-source": "./platform/diagram/index.ts",
+      "tiller-source": "./platform/diagram/index.ts",
       "types": "./dist/types/platform/diagram/index.d.ts",
       "default": "./platform/diagram/index.ts"
     },
     "./chat/client/providers": {
-      "agents-source": "./chat/client/providers.ts",
+      "tiller-source": "./chat/client/providers.ts",
       "types": "./dist/types/chat/client/providers.d.ts",
       "default": "./chat/client/providers.ts"
     }
   },
   "scripts": {
     "dev": "vite --config web/vite.config.ts",
+    "eval": "bun evals/agent/eval.ts",
     "tape": "bun scripts/tape.ts",
     "replay": "bun e2e/replay.ts",
+    "shape": "bun e2e/shape.ts",
     "build": "vite build --config web/vite.config.ts",
     "db:migrate": "bun platform/cli.ts migrate",
     "db:reset": "bun platform/cli.ts reset",
-    "typecheck": "tsc --noEmit -p platform/tsconfig.json && tsc --noEmit -p chat/tsconfig.json && tsc --noEmit -p runner/tsconfig.json && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json && tsc --noEmit -p desktop/tsconfig.json",
+    "typecheck": "bun node_modules/typescript-native/bin/tsc --noEmit -p platform/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p chat/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p runner/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p web/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p e2e/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p desktop/tsconfig.json && bun node_modules/typescript-native/bin/tsc --noEmit -p evals/tsconfig.json",
     "types:build": "rm -rf dist/types && tsc -p tsconfig.types.json && tsc -p tsconfig.types.chat.json",
     "prepack": "bun run types:build && bun run build",
     "pack:check": "bun scripts/pack-check.ts",
@@ -101,7 +103,7 @@
     "lint": "oxlint --max-warnings 574 --report-unused-disable-directives-severity=error --disable-nested-config",
     "format": "oxfmt --write",
     "format:check": "oxfmt --check",
-    "test": "bun test --isolate --pass-with-no-tests",
+    "test": "bun test --parallel=4 --timeout=20000 --pass-with-no-tests",
     "test:e2e": "bunx --bun playwright test",
     "sandbox:build": "bun platform/cli.ts sandbox build",
     "runner:build": "bun scripts/build-runner.ts",
@@ -132,6 +134,7 @@
     "@tanstack/react-pacer": "0.24.1",
     "@tanstack/react-query": "5.108.4",
     "@tanstack/react-router": "1.170.46",
+    "@tanstack/react-virtual": "3.15.4",
     "@tiptap/core": "3.35.2",
     "@tiptap/pm": "3.35.2",
     "@types/pg": "8.23.1",
@@ -182,6 +185,7 @@
     "react-dom": "19.3.1",
     "shadcn": "4.23.1",
     "typescript": "6.0.3",
+    "typescript-native": "npm:typescript@7.1.2",
     "vite": "8.4.0",
     "zod": "4.6.7"
   },

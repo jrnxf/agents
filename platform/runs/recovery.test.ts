@@ -5,7 +5,7 @@
 // run with no user action. The races run on deferred promises, never on
 // sleeps.
 
-import { toSdkName } from "@jrnxf/agents/chat/protocol"
+import { toSdkName } from "@jrnxf/tiller/chat/protocol"
 import {
   afterAll,
   afterEach,
@@ -66,7 +66,7 @@ import type {
   RunStartEvent,
   StoredEvent,
   StoredEventBody,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Registry } from "../registry"
 import type {

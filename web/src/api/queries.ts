@@ -1,4 +1,4 @@
-import { SessionGoneError } from "@jrnxf/agents/chat/protocol"
+import { SessionGoneError } from "@jrnxf/tiller/chat/protocol"
 import {
   QueryClient,
   infiniteQueryOptions,
@@ -954,6 +954,18 @@ export function useDeleteRepositoryMark() {
  */
 export function useRepositories(enabled: boolean) {
   return useQuery({ ...repositoriesQuery, enabled })
+}
+
+/**
+ * Every read of the repository list so far failed. A read again resets the
+ * query to pending while it has no data, so this keys on a past error: each
+ * caller keeps the error and its Try again in place, with the focus, while
+ * the read runs, and draws no skeleton.
+ */
+export function repositoriesFailed(
+  list: Pick<ReturnType<typeof useRepositories>, "data" | "errorUpdateCount">,
+): boolean {
+  return list.data === undefined && list.errorUpdateCount > 0
 }
 
 /**

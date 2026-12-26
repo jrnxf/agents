@@ -8,30 +8,32 @@
 // the text of `git config` is pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
 
-import { ownerTool, trustedPath } from "../system/tools"
+import { ownerTool, trustedFile, trustedPath } from "../system/tools"
 
 /**
  * The paths of the config of one repository, as git names them: each one is
  * absolute, or relative to the folder where git runs. A relative path keeps
  * its `..` parts, because a `..` after a link goes to the folder above the
- * target of the link. `unsafe` is true when a command holds a word whose
- * path the rule cannot know before the shell runs it: a `$` other than
- * `$#` and `$?`, which can make a `/` with no `/` in sight
- * (`${PWD%${PWD#?}}`, `set -- ~; x$1`, a `$'\x2f'` of bash, and the
- * work-tree file that git gives a diff program as `$1`), a backtick, a
- * `~name` or a backslash at the end of a line,
- * when the config holds an `includeIf`, whose file git may take later, and
- * when an include path or `core.hooksPath` starts with `~name`, `%(` or
- * `:(`, which git expands or strips to a path that the rule does not know,
- * when a command starts with `%(` or `:(`, and when the base of an
- * `insteadOf` is the start of `ext::`, which makes an `ext::` address from
- * the rest of a remote address, and when the config sets `protocol.allow`
- * or `protocol.ext.allow` to a value other than `never`, which lets git
- * run an `ext::` address from any key that names a remote, and when a
- * `remote.<name>.vcs` holds a `/`, which makes git run `git-remote-<vcs>`
- * as a path. `commands` is true when the config holds a command: a key
+ * target of the link. `programs` gives the program of each command of a
+ * known tool (`commandPaths`) that names it by its path, each path that
+ * the reader finds in each other command (`addCommand`), and each path of
+ * an `ext::` address. `asks` gives each shell setting: a command that is
+ * not one of the known tool shapes, with its key, its file and its text.
+ * `tools` gives the setting of each program of a known tool by its path
+ * (`commandPaths`), so that the trust rule can check where it is.
+ * `unsafe` is true when the config holds an `includeIf`, whose file git may
+ * take later, when an include path or `core.hooksPath` starts with
+ * `~name`, `%(` or `:(`, which git expands or strips to a path that the
+ * rule does not know, when an `ext::` address holds a word that the rule
+ * cannot read, when the base of an `insteadOf` is the start of `ext::`,
+ * which makes an `ext::` address from the rest of a remote address, when
+ * the config sets `protocol.allow` or `protocol.ext.allow` to a value
+ * other than `never`, which lets git run an `ext::` address from any key
+ * that names a remote, and when a `remote.<name>.vcs` holds a `/`, which
+ * makes git run `git-remote-<vcs>` as a path. `commands` is true when the config holds a command: a key
  * whose value git runs, or an `ext::` address, whose words git runs.
- * `keys` gives the first key that names each path, as git spells it: the
+ * `keys` gives each key that names each path, with the config file that
+ * sets it (`Setting`), in config order. A key is as git spells it: the
  * section and the name in lower case, and a quoted subsection as the config
  * spells it (`core.hookspath`, `filter.LFSx.clean`). Git folds an old-style
  * subsection (`[filter.LFSx]`) to lower case, and the key follows git.
@@ -43,12 +45,27 @@ export type ConfigPaths = {
   files: string[]
   hooks: string[]
   programs: string[]
+  asks: CommandSetting[]
+  tools: Map<string, CommandSetting[]>
   unsafe: boolean
   commands: boolean
-  keys: Map<string, string>
+  keys: Map<string, Setting[]>
   remotes: string[]
   legacy: Map<string, string>
 }
+
+/**
+ * A key of the config, and the absolute path of the config file that sets
+ * it, as `git config --show-origin` gives it: `git config --file <file>
+ * --unset-all <key>` removes it.
+ */
+export type Setting = { key: string; file: string }
+
+/**
+ * A setting of a command key, with `value`, the command as the config file
+ * holds it.
+ */
+export type CommandSetting = Setting & { value: string }
 
 /**
  * The keys whose value is a command that git runs (git-config(1)): a
@@ -80,21 +97,34 @@ const COMMAND_KEY = new RegExp(
       "imap\\.tunnel",
       "instaweb\\.httpd",
       "svn(-remote\\..+)?\\.authorsprog",
+      "lfs\\.extension\\..+\\.(clean|smudge)",
+      "lfs\\.customtransfer\\..+\\.path",
     ].join("|") +
     ")$",
+  "s",
 )
 
 /**
- * The keys whose value runs as a shell command only when it starts with
- * `!`: an alias, and the update mode of a submodule.
+ * The keys of an alias. Each alias of a repository config counts as a
+ * command, with a `!` or with none.
  */
-const BANG_KEY = /^(alias\..+|submodule\..+\.update)$/
+const ALIAS_KEY = /^alias\..+$/s
+
+/**
+ * The keys whose value runs as a shell command only when it starts with
+ * `!`: the update mode of a submodule.
+ */
+const BANG_KEY = /^submodule\..+\.update$/s
+
+/** The keys whose value git runs as one path, with no shell (git 2.54). */
+const PATH_KEY =
+  /^(core\.(askpass|gitproxy)|gpg(\..+)?\.program|(difftool|mergetool|browser|man)\..+\.path|sendemail\.(.+\.)?smtpserver|svn\.authorsprog)$/s
 
 /**
  * The keys whose value is a remote address: an `ext::` address is a command
  * that git runs (git-remote-ext(1)).
  */
-const URL_KEY = /^remote\..+\.(url|pushurl)$/
+const URL_KEY = /^remote\..+\.(url|pushurl)$/s
 
 /** The prefix of an address of the `ext` transport. */
 const EXT = "ext::"
@@ -103,31 +133,147 @@ const EXT = "ext::"
 const MAX_DEPTH = 8
 
 /**
- * The words of a command as the shell splits them: at a space and at each
- * of ``;&|()<>` ``, with the quotes and the backslashes removed. A leading
- * `!` (a shell command of git) is not part of a word.
+ * A value of `core.fsmonitor` that git reads as a switch, not as a command:
+ * a boolean, `0`, or a whole number of at most 9 digits that does not start
+ * with `0`. Each other value counts as a command.
  */
-function wordsOf(command: string): string[] {
-  const text = command.trim().replace(/^!/, "")
+const SWITCH = /^(true|false|yes|no|on|off|[+-]?(0|[1-9]\d{0,8}))$/i
+
+/** One word of a command: `word` as the shell reads it, `raw` as written. */
+type Word = { word: string; raw: string }
+
+/**
+ * The words of a command, when the shell reads it as plain words: split at
+ * a space and a tab, with single quotes, double quotes and a backslash read
+ * as the shell reads them. Null for each other command: one with a `$`, a
+ * backtick, a line break or a NUL anywhere, one with one of `;&|()<>`, a
+ * glob or a brace outside quotes, a `#` at the start of a word, a `~` other
+ * than a `~/` at the start of a word, a quote that does not close, or a
+ * backslash at the end.
+ */
+function literalWords(command: string): Word[] | null {
+  if (/[$`\r\n\0]/.test(command)) return null
+  const words: Word[] = []
+  let word = ""
+  let start = -1
+  let quote: string | null = null
+  for (let at = 0; at < command.length; at += 1) {
+    const char = command[at] ?? ""
+    const next = command[at + 1] ?? ""
+    if (quote === "'") {
+      if (char === quote) quote = null
+      else word += char
+    } else if (quote === '"') {
+      if (char === quote) quote = null
+      else if (char === "\\" && (next === '"' || next === "\\")) {
+        word += next
+        at += 1
+      } else word += char
+    } else if (char === " " || char === "\t") {
+      if (start >= 0) words.push({ word, raw: command.slice(start, at) })
+      word = ""
+      start = -1
+    } else {
+      if (start < 0) {
+        if (char === "#" || (char === "~" && next !== "/")) return null
+        start = at
+      } else if (char === "~") return null
+      if (/[;&|()<>*?[\]{}]/.test(char)) return null
+      if (char === "'" || char === '"') quote = char
+      else if (char === "\\") {
+        if (at + 1 >= command.length) return null
+        word += next
+        at += 1
+      } else word += char
+    }
+  }
+  if (quote !== null) return null
+  if (start >= 0) words.push({ word, raw: command.slice(start) })
+  return words
+}
+
+/**
+ * A tool whose own commands count as safe: the program word, the word after
+ * it for each key that the tool writes (by section and name, `filter.clean`),
+ * and each word that the tool writes after that one. Only the program word
+ * may be quoted.
+ */
+type Tool = {
+  program: (word: string) => boolean
+  second: Readonly<Record<string, string>>
+  later: RegExp
+}
+
+/**
+ * The commands that git-lfs and git-crypt write to the config of a
+ * repository. git-lfs writes its plain name under the keys of a filter.
+ * git-crypt writes its own path in double quotes under the keys of a filter
+ * and the text converter of a diff, with the name of a key after a
+ * `--key-name=`.
+ */
+const TOOLS: readonly Tool[] = [
+  {
+    program: (word) => word === "git-lfs",
+    second: {
+      "filter.clean": "clean",
+      "filter.smudge": "smudge",
+      "filter.process": "filter-process",
+    },
+    later: /^(--skip|--|%f)$/,
+  },
+  {
+    program: (word) =>
+      word.endsWith("/git-crypt") &&
+      !word.includes("%") &&
+      trustedFile(word) !== null,
+    second: {
+      "filter.smudge": "smudge",
+      "filter.clean": "clean",
+      "diff.textconv": "diff",
+    },
+    later: /^--key-name=[A-Za-z0-9_-]+$/,
+  },
+]
+
+/**
+ * The words of a command as the shell splits them: at a space, a tab, a
+ * newline and each of ``;&|()<>` ``, with the quotes and the backslashes
+ * removed.
+ */
+function wordsOf(command: string, comments = false): string[] {
+  const text = command.replace(/^[ \t\n]+|[ \t\n]+$/g, "")
   const words: string[] = []
   let word = ""
   let quote: string | null = null
+  let quoted = false
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
     if (quote !== null) {
       if (char === quote) quote = null
-      else if (char === "\\" && quote === '"' && at + 1 < text.length) {
+      else if (char === "\\" && quote === '"' && text[at + 1] === "\n") {
+        at += 1
+      } else if (
+        char === "\\" &&
+        quote === '"' &&
+        /[$`"\\\n]/.test(text[at + 1] ?? "")
+      ) {
         at += 1
         word += text[at] ?? ""
       } else word += char
     } else if (char === '"' || char === "'") {
       quote = char
+      quoted = true
+    } else if (comments && char === "#" && word === "" && !quoted) {
+      while (at + 1 < text.length && text[at + 1] !== "\n") at += 1
+    } else if (char === "\\" && text[at + 1] === "\n") {
+      at += 1
     } else if (char === "\\" && at + 1 < text.length) {
       at += 1
       word += text[at] ?? ""
-    } else if (/[\s;&|()<>`]/.test(char)) {
+    } else if (/[ \t\n;&|()<>`]/.test(char)) {
       if (word !== "") words.push(word)
       word = ""
+      quoted = false
     } else {
       word += char
     }
@@ -146,6 +292,38 @@ function extWordsOf(command: string): string[] | null {
   const words = command.split(" ").filter((word) => word !== "")
   if (words.some((word) => /(^|[^%])(%%)*%$/.test(word))) return null
   return words.map((word) => word.replaceAll("%%", "%"))
+}
+
+/**
+ * The words that git runs from the value of the key `key` with no shell, as
+ * git splits them: the value as one path for a `PATH_KEY` key (a proxy up
+ * to the host part), and the words of a key that git splits itself. None
+ * for a key that git runs with a shell.
+ */
+function plainWordsOf(key: string, value: string): string[] {
+  if (key === "core.gitproxy") return [value.split(" for ")[0] ?? ""]
+  if (PATH_KEY.test(key)) return [value]
+  if (key === "instaweb.httpd") return value.split(/[ \t\n]+/)
+  if (key !== "gpg.ssh.defaultkeycommand") return []
+  const words: string[] = []
+  let word = ""
+  let quote: string | null = null
+  for (let at = 0; at < value.length; at += 1) {
+    const char = value[at] ?? ""
+    if (quote === null && /[ \t\n\r]/.test(char)) {
+      words.push(word)
+      word = ""
+    } else if (quote === null && (char === '"' || char === "'")) {
+      quote = char
+    } else if (char === quote) {
+      quote = null
+    } else {
+      if (char === "\\" && quote !== "'") at += 1
+      word += value[at] ?? ""
+    }
+  }
+  words.push(word)
+  return words
 }
 
 /**
@@ -168,14 +346,16 @@ function addPrograms(
   depth = 0,
 ): boolean {
   for (const word of words) {
-    // A word with a space is split again, and its own words get the check
-    // of a `$`: `sh -c './bin/x "$@"' --` runs `./bin/x`. As one word it
-    // is a path with a space that no shell expands.
-    const split = /\s/.test(word)
+    // A word with a blank, a shell operator, a quote or a backslash is split
+    // again, and its own words get the check of a `$`: `sh -c './bin/x "$@"'
+    // --` runs `./bin/x`. As one word it is a path that no shell expands.
+    const split = /[ \t\n;&|()<>'"\\]/.test(word)
+    if (/^~[^/]/.test(word)) return false
     if (split) {
       if (depth >= MAX_DEPTH) return false
-      if (!addPrograms(wordsOf(word), home, programs, depth + 1)) return false
-    } else if (/^~[^/]/.test(word)) return false
+      const parts = new Set([...wordsOf(word), ...wordsOf(word, true)])
+      if (!addPrograms([...parts], home, programs, depth + 1)) return false
+    }
     // The shell expands a glob or a brace to paths that the rule does not
     // read (`/tm?/x`, `.{.,}/x`), and a word that starts with `.` can make
     // `..` with no `/` (`cd .?`, `cd .$E.`).
@@ -185,11 +365,17 @@ function addPrograms(
     ) {
       return false
     }
-    for (const path of pathsOf(word)) {
+    const paths = pathsOf(word)
+    if (paths === null) return false
+    for (const path of paths) {
       if (!split && (/[$`]/.test(path) || /(^|:)~[^/]/.test(path))) {
         return false
       }
       programs.add(expandHome(path, home))
+      // A shell does not expand a quoted `~`, and the rule reads the word
+      // with its quotes removed, so the path also counts from the folder
+      // where the command runs.
+      if (path.startsWith("~/")) programs.add(path)
     }
   }
   return true
@@ -197,13 +383,24 @@ function addPrograms(
 
 /**
  * The paths that one word can name: the word, the part after each `=`
- * (`-oProxyCommand=/srv/x`), and in a word that starts with `-`, the part
- * after each letter before the first `/` (`-S/srv/x`, `-vF/srv/x`), when
- * no `=` comes first. Only a part with a `/` names a path.
+ * (`-oProxyCommand=/srv/x`) and each item of a list there, and in a word
+ * that starts with `-`, the part after each letter before the first `/`
+ * (`-S/srv/x`, `-vF/srv/x`), when no `=` comes first. Only a part with a
+ * `/` names a path. Null when the word sets the search path with a folder
+ * that is not absolute, as that folder depends on where the command runs.
  */
-function pathsOf(word: string): string[] {
+function pathsOf(word: string): string[] | null {
+  const path = /^PATH\+?=(.*)$/s.exec(word)?.[1]
+  if (path?.split(":").some((folder) => !/^~?\//.test(folder))) return null
   const parts = word.split("=")
   const paths = new Set(parts.map((_, at) => parts.slice(at).join("=")))
+  for (const tail of [...paths].slice(1)) {
+    for (const item of tail.split(":")) paths.add(item)
+  }
+  // A git in the command drops the leading mark of its own alias.
+  for (const part of paths) {
+    if (part.startsWith("!")) paths.add(part.slice(1))
+  }
   const stop = word.search(/[/=]/)
   if (word.startsWith("-") && word[stop] === "/") {
     for (let at = 1; at <= stop; at += 1) paths.add(word.slice(at))
@@ -228,7 +425,48 @@ function addCommand(
 ): boolean {
   if (/\\\r?\n/.test(command) || /`/.test(command)) return false
   if (/\$(?![#?])/.test(command)) return false
-  return addPrograms(wordsOf(command), home, programs)
+  // Git drops a leading `!` of an alias, a submodule update and a credential
+  // helper, and keeps it for each other key, so both readings count.
+  const text = command.trimStart()
+  const bang = text.startsWith("!") ? wordsOf(text.slice(1)) : []
+  return addPrograms([...wordsOf(command), ...bang], home, programs)
+}
+
+/**
+ * Adds the path of the program of the command `command` of the key `key`
+ * to `programs` when the command is one of the known tool shapes (`TOOLS`):
+ * plain words (`literalWords`), the program of a tool, the word that the
+ * tool writes for this key, and then only words that the tool writes, with
+ * no quote. git-lfs names no path: the shell finds it on the `PATH`. The
+ * path of git-crypt is one word, also with a space in it, and must be a
+ * file that no agent can write (`trustedFile`): the path as written and its
+ * real path both get the check. False for each other command: a shell
+ * setting.
+ */
+function commandPaths(
+  key: string,
+  command: string,
+  programs: Set<string>,
+): boolean {
+  const [program, second, ...later] = literalWords(command) ?? []
+  if (program === undefined || second === undefined) return false
+  const first = key.indexOf(".")
+  const last = key.lastIndexOf(".")
+  if (first === last) return false
+  const slot = `${key.slice(0, first)}.${key.slice(last + 1)}`
+  const tool = TOOLS.find(
+    (one) => one.program(program.word) && one.second[slot] === second.raw,
+  )
+  if (tool === undefined) return false
+  const plain = later.every(
+    (one) => one.raw === one.word && tool.later.test(one.word),
+  )
+  if (!plain) return false
+  if (program.word.includes("/")) {
+    programs.add(program.word)
+    programs.add(trustedFile(program.word) ?? program.word)
+  }
+  return true
 }
 
 /** A path that git reads from a config value: `~/` is the home folder. */
@@ -259,7 +497,7 @@ function folderOf(path: string): string {
  * when it is not the name of a remote.
  */
 const REMOTE_KEY =
-  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/
+  /^(remote\..+\.(url|pushurl)|branch\..+\.(remote|pushremote)|remote\.pushdefault)$/s
 
 /**
  * The path of the local repository that a remote address names, or null
@@ -314,16 +552,25 @@ export function configPaths(
   const files = new Set<string>()
   const hooks = new Set<string>()
   const programs = new Set<string>()
-  const keys = new Map<string, string>()
+  const asks: CommandSetting[] = []
+  const tools = new Map<string, CommandSetting[]>()
+  const keys = new Map<string, Setting[]>()
   const remotes = new Set<string>()
-  // Each address with the key that names it, or the old remote file.
-  const addresses: [string, string, boolean][] = legacy.map(
-    ([address, file]) => [address, file, true],
+  // Each address with the key that names it and the config file that sets
+  // the key, or with the old remote file.
+  const addresses: [string, Setting | string][] = legacy.map(
+    ([address, file]) => [address, file],
   )
   const legacyFiles = new Map<string, string>()
-  const rewrites: [string, string, string][] = []
-  const keyOf = (paths: Iterable<string>, key: string) => {
-    for (const path of paths) if (!keys.has(path)) keys.set(path, key)
+  const rewrites: [string, string, Setting][] = []
+  const keyOf = (paths: Iterable<string>, key: string, file: string) => {
+    for (const path of paths) {
+      const list = keys.get(path) ?? []
+      if (!list.some((one) => one.key === key && one.file === file)) {
+        list.push({ key, file })
+      }
+      keys.set(path, list)
+    }
   }
   let unsafe = false
   let commands = false
@@ -342,7 +589,7 @@ export function configPaths(
     const named = cut < 0 ? entry : entry.slice(0, cut)
     const key = named.toLowerCase()
     const value = cut < 0 ? "" : entry.slice(cut + 1)
-    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/i.exec(named)?.[1]
+    const base = /^url\.(.*)\.(insteadof|pushinsteadof)$/is.exec(named)?.[1]
     const ext = base?.startsWith(EXT)
       ? base
       : URL_KEY.test(key) && value.startsWith(EXT)
@@ -368,21 +615,24 @@ export function configPaths(
       continue
     }
     if (ext !== null) {
+      // The paths of this entry alone, so the key names no earlier program.
+      const mine = new Set<string>()
       const words = extWordsOf(ext.slice(EXT.length))
-      if (words === null || !addPrograms(words, home, programs)) unsafe = true
-      keyOf(programs, named)
+      if (words === null || !addPrograms(words, home, mine)) unsafe = true
+      for (const path of mine) programs.add(path)
+      keyOf(mine, named, file)
       commands = true
       continue
     }
     // A push to a local repository runs its hooks. Git rewrites an address
     // that starts with the value of an `insteadOf` (an empty one matches
     // each address) to start with its base.
-    if (REMOTE_KEY.test(key)) addresses.push([value, named, false])
-    if (base !== undefined) rewrites.push([base, value, named])
+    if (REMOTE_KEY.test(key)) addresses.push([value, { key: named, file }])
+    if (base !== undefined) rewrites.push([base, value, { key: named, file }])
     if (value === "") continue
     // Git runs `git-remote-<vcs>` for a remote with a `vcs`, and a name with
     // a `/` runs as a path from the work tree, which the rule does not read.
-    if (/^remote\..+\.vcs$/.test(key) && value.includes("/")) {
+    if (/^remote\..+\.vcs$/s.test(key) && value.includes("/")) {
       unsafe = true
       commands = true
       continue
@@ -392,7 +642,7 @@ export function configPaths(
     // remotes (`hasconfig:`) and the path of the agent's folder (`gitdir:`
     // through a link) can differ at the agent's git call, so the rule cannot
     // know that the file stays out.
-    if (/^includeif\..+\.path$/.test(key)) {
+    if (/^includeif\..+\.path$/s.test(key)) {
       unsafe = true
       continue
     }
@@ -407,55 +657,86 @@ export function configPaths(
     if (key === "include.path") {
       const included = path.startsWith("/") ? path : `${folderOf(file)}/${path}`
       files.add(included)
-      keyOf([included], named)
+      keyOf([included], named, file)
     } else if (key === "core.hookspath") {
       hooks.add(path)
-      keyOf([path], named)
+      keyOf([path], named, file)
     } else if (
       COMMAND_KEY.test(key) ||
+      ALIAS_KEY.test(key) ||
       (BANG_KEY.test(key) && value.trimStart().startsWith("!"))
     ) {
-      // Git runs `%(prefix)/bin/x` of a monitor or a key program from the
-      // folder of git itself, after it strips a leading `:(optional)`.
-      if (/^[%:]\(/.test(value) || !addCommand(value, home, programs)) {
+      // Git reads a switch value of `core.fsmonitor` and runs nothing.
+      if (key === "core.fsmonitor" && SWITCH.test(value)) continue
+      const mine = new Set<string>()
+      if (!commandPaths(key, value, mine)) {
+        asks.push({ key: named, file, value })
+        // The paths that the reader finds keep their check, for each
+        // command that it read before: an alias with no `!` is not one.
+        if (!ALIAS_KEY.test(key) || value.trimStart().startsWith("!")) {
+          addCommand(value, home, mine)
+        }
+      } else {
+        for (const path of mine) {
+          const settings = tools.get(path) ?? []
+          tools.set(path, [...settings, { key: named, file, value }])
+        }
+      }
+      // Git expands `~/` in some of these keys only, so each path counts
+      // with and without it.
+      for (const word of plainWordsOf(key, value)) {
+        const paths = pathsOf(word)
+        if (paths === null) unsafe = true
+        for (const path of paths ?? []) {
+          mine.add(path).add(expandHome(path, home))
+        }
+      }
+      // Git runs a helper with no mark that is not an absolute path as a
+      // command of its own, which reads a name with a folder in it from the
+      // folder where git runs.
+      if (
+        /^credential(\..+)?\.helper$/s.test(key) &&
+        !/^[!/]/.test(value) &&
+        !addCommand(`git-credential-${value}`, home, mine)
+      ) {
         unsafe = true
       }
-      keyOf(programs, named)
+      for (const path of mine) programs.add(path)
+      keyOf(mine, named, file)
       commands = true
     }
   }
   // Each address counts as it is and with each rewrite, and so does each
-  // base, as the rest of an address may come from another config.
-  const candidates: [string, string, boolean][] = [
-    ...addresses.flatMap(([address, key, old]) => [
-      [address, key, old] as [string, string, boolean],
+  // base, as the rest of an address may come from another config. A
+  // rewritten address names the key of the rewrite: without that line, git
+  // takes the address as it is, which counts on its own.
+  const candidates: [string, Setting | string][] = [
+    ...addresses.flatMap(([address, by]) => [
+      [address, by] as [string, Setting | string],
       ...rewrites
         .filter(([, prefix]) => address.startsWith(prefix))
-        .map(([base, prefix, rewrite]): [string, string, boolean] => [
+        .map(([base, prefix, rewrite]): [string, Setting] => [
           base + address.slice(prefix.length),
           rewrite,
-          false,
         ]),
     ]),
-    ...rewrites.map(([base, , key]): [string, string, boolean] => [
-      base,
-      key,
-      false,
-    ]),
+    ...rewrites.map(([base, , rewrite]): [string, Setting] => [base, rewrite]),
   ]
-  for (const [address, key, old] of candidates) {
+  for (const [address, by] of candidates) {
     const path = localPath(address, home)
     if (path === false) unsafe = true
     else if (path !== null) {
       remotes.add(path)
-      if (!old) keyOf([path], key)
-      else if (!legacyFiles.has(path)) legacyFiles.set(path, key)
+      if (typeof by !== "string") keyOf([path], by.key, by.file)
+      else if (!legacyFiles.has(path)) legacyFiles.set(path, by)
     }
   }
   return {
     files: [...files],
     hooks: [...hooks],
     programs: [...programs],
+    asks,
+    tools,
     unsafe,
     commands,
     keys,
@@ -570,6 +851,24 @@ export function findRepository(folder: string): Repository | "none" | null {
   if (!top.ok) return null
   const path = top.out.replace(/\n$/, "")
   return path === "" ? null : { top: path, gitDir, common }
+}
+
+/**
+ * The value of `core.worktree` in the config of the git folder `common`, as
+ * git reads it there, "" when the key is not set, or null when git fails.
+ * The config of a linked worktree does not hold the `config.worktree` file
+ * of the main work tree, so the call reads the common git folder itself.
+ */
+export function configWorkTree(common: string): string | null {
+  const run = git(common, [
+    "--git-dir=.",
+    "config",
+    "--default",
+    "",
+    "--get",
+    "core.worktree",
+  ])
+  return run.ok ? run.out.replace(/\n$/, "") : null
 }
 
 /**

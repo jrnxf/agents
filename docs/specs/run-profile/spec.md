@@ -5,6 +5,8 @@ Date: 2026-12-10.
 
 This is a delta spec on [SPEC.md](../../../SPEC.md) and [the coding agent spec](../m4-coding-agent.md). It changes only what it names. "M4 6.9" means section 6.9 of the coding agent spec.
 
+Each task has its own file in [issues/](issues/). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
+
 ## 1. Objective
 
 Today the agent file holds the image, the memory and the other limits of a sandbox (M4 7, `platform/define/agent.ts`). One builder agent works on every repository of the owner (M4 6.15). So one agent file must fit the largest repository, and the agent cannot know what a repository needs. Run 17 of the builder agent died from a memory kill at the 2048 MB of its agent file while it ran the check command of this repository.
@@ -19,13 +21,13 @@ The platform applies a profile only after the owner approves its exact content. 
 
 The success points:
 
-1. A run on `jrnxf/agents` gets 4 GiB, the Postgres 17 programs and a check command that runs the checks one after the other. No agent file names any of them.
+1. A run on `jrnxf/tiller` gets 4 GiB, the Postgres 17 programs and a check command that runs the checks one after the other. No agent file names any of them.
 2. A profile change that a run makes has no effect until the owner merges it and approves the new content.
 3. A failed check command shows which step failed, and a memory kill in it shows as a memory kill.
 
 ## 2. Facts
 
-Each fact has a plain name. "No data" means that nothing was measured and no source was found.
+Each fact has a plain name. Each fact held on 2026-12-10, before the tasks of section 10, unless its row names a later date. "No data" means that nothing was measured and no source was found.
 
 | Name | Fact | Source |
 |---|---|---|
@@ -33,7 +35,7 @@ Each fact has a plain name. "No data" means that nothing was measured and no sou
 | Parallel checks | `bun preflight` starts five checks at once: lint, format, typecheck, tests and the registry build | `scripts/preflight.ts:8-14` |
 | Custom image | The agent file can already name another image (`workspace.image`). Its labels come from the default image that it is built from. A run fails at its start when the labels do not match the service | `platform/define/agent.ts:103`, `platform/runs/workspace.ts:459-476` |
 | Image hash | The build of the default image writes a hash of every file of `sandbox/` into the label `agents.build` | `platform/sandbox/image-fit.ts:55-96` |
-| Limit bounds | The platform default and maximum of each limit: memory 2048 MB (max 8192), processors 2 (max 9), processes 512 (max 512), disk 4 GB (max 9), command 120 s (max 600) | `platform/define/agent.ts:150-160` |
+| Limit bounds | The platform default and maximum of each limit (before PR 418, 2026-12-18): memory 2048 MB (max 8192), processors 2 (max 9), processes 512 (max 512), disk 4 GB (max 9), command 120 s (max 600) | `platform/define/agent.ts:150-160` at `77cd0c9ea`. PR 407 moved the bounds to `platform/profile/limits.ts`. |
 | Admission | Admission adds the memory limits of the live sandboxes and holds a run when the sum is over `SANDBOX_MEMORY_TOTAL_MB` (default 8192). It reads the limit from the agent | `platform/runs/admission.ts:153-198`, `platform/sandbox/defaults.ts:6` |
 | A repository setting | The network level is already a setting of the repository, kept in `repository_networks` and set only by the owner in the web app | M4 6.15, migration 0051 |
 | Postgres layer | A layer that installs `postgresql-17` on top of `agents-sandbox:2` built in 15 s, and in 1 s from the cache. It added 313 MB (1.196 GB to 1.509 GB). The labels of the base stayed | Measured on the development machine, 2026-12-10, rootless Podman |
@@ -57,7 +59,7 @@ A profile is two files in the folder `.tiller/` of the repository (choice 1):
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   "limits": { "memoryMb": 4096, "cpus": 2, "pids": 512, "diskGb": 4, "commandSec": 600 },
   "check": [
@@ -83,7 +85,7 @@ The file format:
 The JSON Schema file:
 
 - A script of the platform writes it from the zod schema with `z.toJSONSchema(schema, { target: "draft-7" })`, as the platform already does for agent results (fact "Result schema"). Draft 7 is the dialect of the result schemas too. No data on which dialect each editor reads best.
-- It lives in the repository at `schemas/run-profile.v1.schema.json`, and the package publishes it (`files` in `package.json` gets `schemas/`). Its public address is `https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json`. A profile names this address in `$schema`.
+- It lives in the repository at `schemas/run-profile.v1.schema.json`, and the package publishes it (`files` in `package.json` gets `schemas/`). Its public address is `https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json`. A profile names this address in `$schema`.
 - The `v1` in the name is the `version` of the profile. A new version gets a new file, so the address of an old version never breaks.
 - The check of this repository (`bun preflight`) writes the schema again and fails when it differs from the file in the repository. So the file cannot drift from the zod schema.
 
@@ -165,12 +167,12 @@ A run that reaches its time limit or its spend cap in the check fails with that 
 The service builds the image of a profile when the owner approves it, and again at the start of a run when the image is missing (choice 4).
 
 - The tag is `agents-profile:<first 16 characters of the build key>`. The repository name is not in the tag: an image name must be lower case, and a repository name may hold upper case or start with a dot. The build key is the SHA-256 of the profile hash and the image id of the base.
-- The build runs rootless Podman on the host, like `agents sandbox build`, with the empty context of 3.1.
+- The build runs rootless Podman on the host, like `tiller sandbox build`, with the empty context of 3.1.
 - The build has the network of Podman by default. It needs it to download packages. The runs never get it: a run keeps the network level of its repository (M4 6.15). The `RUN` lines are approved content, so the build runs only text that the owner read.
 - A build at the start of a run shows a "Building the image of the profile" step in the transcript. A failed build fails the run with kind `start`, with the last lines of the build output as the detail of the failure. The **Build again** button is not built: a retry of the run builds again.
 - The profile image replaces only the base image. An agent with an image of its own keeps it, and the service logs that the image file does not apply.
 - Before pre.35 (2026-12-18) the service built no profile image at an approval or a run start, and every run started from the base image.
-- A deploy that changes the base image (a new SDK, a change of `sandbox/`) changes the build key of every profile. The next run of each repository builds its image. For this repository that costs 15 s (fact "Postgres layer"). `agents sandbox ensure` gets a flag `--profiles` that builds every approved profile, for a deploy that wants no wait at the next start.
+- A deploy that changes the base image (a new SDK, a change of `sandbox/`) changes the build key of every profile. The next run of each repository builds its image. For this repository that costs 15 s (fact "Postgres layer"). `tiller sandbox ensure` gets a flag `--profiles` that builds every approved profile, for a deploy that wants no wait at the next start.
 - The sweeper removes a profile image that no live or kept workspace uses and that is not the image of the current build key. One profile image on the host costs about 313 MB over the base for this repository. No data for other repositories.
 
 ### 3.7 A repository with no profile, or a profile that waits
@@ -183,13 +185,13 @@ The service builds the image of a profile when the owner approves it, and again 
 | An approved profile, and the default branch has no profile files | The approved profile, as for a change (choice 7). The transcript says "The profile changed and waits for approval". The settings page says "Profile: removed, awaits approval", shows the approved files as removed, and the repository is in Needs you. **Approve removal** ends the approval, and the next runs get the base image, the platform defaults and no check |
 | Profile files, and no approval yet | The base image and the platform defaults, no check. The start form and the transcript say "The profile waits for approval" |
 
-## 4. The first profile: `jrnxf/agents`
+## 4. The first profile: `jrnxf/tiller`
 
 `.tiller/profile.jsonc`:
 
 ```jsonc
 {
-  "$schema": "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json",
   "version": 1,
   // 4096 MB: the checks of bun preflight peaked at 2124 MiB with /tmp in RAM
   // and at 1727 MiB with /tmp on disk, with no memory kill at a limit of
@@ -339,7 +341,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 4. A profile over the pool or a platform maximum has no **Approve** button.
 5. `pr.open` refuses a commit whose check fails, and the model gets the failed step.
 6. A memory kill in a check step shows as a memory kill, with the peak.
-7. A run on `jrnxf/agents` runs `bun run test` with its throwaway Postgres clusters in the sandbox, with no download by the agent.
+7. A run on `jrnxf/tiller` runs `bun run test` with its throwaway Postgres clusters in the sandbox, with no download by the agent.
 
 ## 8. Risks and unverified points
 
@@ -351,7 +353,7 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 ## 9. Out of scope
 
 - The build of any part of this spec. This file is the spec only.
-- A browser in the image of `jrnxf/agents`.
+- A browser in the image of `jrnxf/tiller`.
 - Profiles for more than one image per repository, or for a branch other than the default branch.
 - A change to the network level. It stays a setting of the repository in `repository_networks`.
 
@@ -359,6 +361,6 @@ Reason for A: the approved profile is content that the owner read, so it stays s
 
 1. The profile loader: the zod schema, the JSONC read, the two-file error, the JSON Schema file and its drift check, the image file checks, the hash, and the two tables with their migration.
 2. The approval page and the inbox item.
-3. The image build, the cache tag, the sweep and `agents sandbox ensure --profiles`.
+3. The image build, the cache tag, the sweep and `tiller sandbox ensure --profiles`.
 4. The limits from the profile: admission, the executor, the limit record, and the removal of `workspace.limits`.
-5. The check: `check.run`, the gate in `pr.open`, the check block of the transcript, and the first profile of `jrnxf/agents`.
+5. The check: `check.run`, the gate in `pr.open`, the check block of the transcript, and the first profile of `jrnxf/tiller`.

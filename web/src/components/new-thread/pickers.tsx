@@ -1,4 +1,4 @@
-import { modelLabel } from "@jrnxf/agents/chat/client"
+import { modelLabel } from "@jrnxf/tiller/chat/client"
 // The pickers in the foot of the new thread composer: the agent, the
 // repository, the model and the effort. Each one is a small button that
 // opens a menu. The agent and the repository menus search.
@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine } from "@/components/workflow-line"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { AUTO } from "@/lib/thread-defaults"
 import { cn } from "@/lib/utils"
 
@@ -147,6 +148,7 @@ export function RepositoryPicker({
   asked,
   onPick,
   trigger,
+  listErrorLive,
 }: {
   mode: RepositoryMode
   pick: RepositoryPick
@@ -162,7 +164,23 @@ export function RepositoryPicker({
   onPick: (name: string) => void
   /** A trigger in place of the picker, as a chip. */
   trigger?: React.ReactElement
+  /**
+   * False when the error line of the composer says that the list failed,
+   * so a screen reader hears it once.
+   */
+  listErrorLive: boolean
 }) {
+  // The item that the keys or the pointer highlight in the menu, if any.
+  const highlighted = React.useRef<ApiRepository | null>(null)
+  // A Try again in the open menu keeps the focus in the menu: on its search
+  // field when the list comes, as the search field holds it at the open.
+  const search = React.useRef<HTMLInputElement>(null)
+  useFocusAfterList(
+    () => search.current,
+    pick.failed,
+    pick.list.data !== undefined,
+    open,
+  )
   if (mode.kind === "none") {
     // The label never shrinks: a cut "No repository" loses its meaning. The
     // row of the foot wraps it to a line of its own when it does not fit.
@@ -198,6 +216,9 @@ export function RepositoryPicker({
       onOpenChange={onOpenChange}
       onValueChange={(repository) => {
         if (repository !== null) onPick(repository.name)
+      }}
+      onItemHighlighted={(repository) => {
+        highlighted.current = repository ?? null
       }}
       itemToStringLabel={(repository) => repository.name}
       isItemEqualToValue={(a, b) => a.name === b.name}
@@ -260,10 +281,28 @@ export function RepositoryPicker({
           <p className="border-b px-3 py-2 text-xs font-medium">{asked}</p>
         )}
         <ComboboxSearch
+          ref={search}
           placeholder="Search repositories"
           aria-label="Search repositories"
+          onKeyDown={(event) => {
+            // A start opened the menu, and the list came with the pick of
+            // the last visit but no highlight: Enter starts on that pick,
+            // as the Enter that opened the menu meant.
+            if (
+              event.key !== "Enter" ||
+              asked === null ||
+              highlighted.current !== null ||
+              event.currentTarget.value !== "" ||
+              picked === null
+            ) {
+              return
+            }
+            event.preventBaseUIHandler()
+            event.preventDefault()
+            onPick(picked.name)
+          }}
         />
-        {pick.pending ? (
+        {pick.pending && !pick.failed ? (
           <div aria-hidden className="flex flex-col gap-1 p-1">
             <div className="flex h-8 items-center px-2">
               <Skeleton className="h-3 w-36" />
@@ -277,7 +316,7 @@ export function RepositoryPicker({
           </div>
         ) : pick.list.isError || repositories === undefined ? (
           <div className="p-2">
-            <ListError list={pick.list} />
+            <ListError list={pick.list} live={listErrorLive} />
           </div>
         ) : (
           <>

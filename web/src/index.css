@@ -814,6 +814,118 @@
   .bar-in {
     animation: bar-in 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
   }
+
+  /* The light of a live label (components/ai/shimmer.tsx). It draws the
+     sweep of the shadcn shimmer utility, but moves only by transform, so
+     Chrome runs it on the compositor. The shimmer utility moves the
+     background position, which recalcs the style of each frame.
+
+     A copy of the text sits on top, seen through a soft band. The band
+     slides across the label, and the copy slides back by the same amount, so
+     the text stays still. The band layer is three times as wide as its
+     track, so it covers the label at each point of the pass. */
+  [data-slot="shimmer"] {
+    --shimmer-spread: calc(3ch + 40px);
+    /* Bright: the copy, in the light color, shows through the band. */
+    --shimmer-mask: linear-gradient(
+      calc(90deg + var(--shimmer-angle)),
+      transparent calc(50% - var(--shimmer-spread)),
+      rgb(0 0 0 / 0.5) calc(50% - var(--shimmer-spread) * 0.5),
+      #000 50%,
+      rgb(0 0 0 / 0.5) calc(50% + var(--shimmer-spread) * 0.5),
+      transparent calc(50% + var(--shimmer-spread))
+    );
+    position: relative;
+    display: inline-block;
+    overflow: hidden;
+    vertical-align: bottom;
+    white-space: nowrap;
+  }
+  /* The faint light of a light theme is a dip: the text fades to 20% of its
+     alpha in the band. The text itself turns clear and the copy draws it,
+     full outside the band. */
+  [data-slot="shimmer"]:not([data-strong]):not(:where(.dark, .dark *)) {
+    --shimmer-mask: linear-gradient(
+      calc(90deg + var(--shimmer-angle)),
+      #000 calc(50% - var(--shimmer-spread)),
+      rgb(0 0 0 / 0.6) calc(50% - var(--shimmer-spread) * 0.5),
+      rgb(0 0 0 / 0.2) 50%,
+      rgb(0 0 0 / 0.6) calc(50% + var(--shimmer-spread) * 0.5),
+      #000 calc(50% + var(--shimmer-spread))
+    );
+    -webkit-text-fill-color: transparent;
+  }
+  [data-slot="shimmer-light"] {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(-1 * var(--shimmer-spread));
+    right: calc(-1 * var(--shimmer-spread));
+    pointer-events: none;
+    user-select: none;
+    animation: shimmer-track var(--shimmer-duration, 2s) linear infinite;
+  }
+  [data-slot="shimmer-light"] > span {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -100%;
+    right: -100%;
+    mask-image: var(--shimmer-mask);
+  }
+  [data-slot="shimmer-light"] > span > span {
+    position: absolute;
+    top: 0;
+    left: calc(100% / 3);
+    width: calc(100% / 3);
+    padding-inline: var(--shimmer-spread);
+    /* The faint light of a dark theme: brighter than the text. */
+    color: var(
+      --shimmer-color,
+      oklch(from currentColor max(0.8, calc(l + 0.4)) c h / calc(alpha + 0.4))
+    );
+    -webkit-text-fill-color: currentColor;
+    animation: shimmer-copy var(--shimmer-duration, 2s) linear infinite;
+  }
+  [data-slot="shimmer"]:not([data-strong]):not(:where(.dark, .dark *))
+    > [data-slot="shimmer-light"]
+    > span
+    > span {
+    color: inherit;
+  }
+  :where([dir="rtl"], [dir="rtl"] *) > [data-slot="shimmer-light"],
+  :where([dir="rtl"], [dir="rtl"] *)
+    > [data-slot="shimmer-light"]
+    > span
+    > span {
+    animation-direction: reverse;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot="shimmer"]:not([data-strong]):not(:where(.dark, .dark *)) {
+      -webkit-text-fill-color: currentColor;
+    }
+    [data-slot="shimmer-light"] {
+      display: none;
+    }
+  }
+}
+
+@keyframes shimmer-track {
+  from {
+    transform: translateX(-50%);
+  }
+  to {
+    transform: translateX(50%);
+  }
+}
+
+@keyframes shimmer-copy {
+  from {
+    transform: translateX(50%);
+  }
+  to {
+    transform: translateX(-50%);
+  }
 }
 
 /* An inset outline, so the clipped card shell around a blocker keeps it. */
@@ -897,11 +1009,11 @@
    after the window corner, so the corner never covers its text. */
 @media (width >= 48rem) {
   :root:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-    padding-left: 104px;
+    padding-left: 112px;
   }
 }
 :root[data-shell]:has([data-slot="sidebar-show"]) [data-slot="run-header"] {
-  padding-left: 176px;
+  padding-left: 184px;
 }
 /* With the sidebar hidden (⌘B), the top bar of the screen holds the
    traffic lights: the space under the window corner starts at 88px. */
@@ -1058,12 +1170,12 @@
     background: transparent;
   }
 }
-[data-slot="thread-group"][data-flash] {
+[data-slot="group-flash"] {
   border-radius: calc(var(--radius) * 0.8);
   animation: group-flash 1200ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-slot="thread-group"][data-flash] {
+  [data-slot="group-flash"] {
     animation-duration: 1ms;
     outline: 2px solid var(--color-ring);
   }

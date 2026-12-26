@@ -34,12 +34,13 @@
 // commit. Only a sandbox that keeps the top `.git` read-only stops it.
 
 import {
+  HIDDEN_CHAR,
   PLACE_FILES_CAP,
   REFUSAL,
   type Command,
   type Refusal,
   type ThreadPlace,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -72,9 +73,67 @@ function pathProblem(path: string): string | null {
     path.startsWith("-") ||
     parts.some((part) => part === "" || part === "." || part === "..")
   ) {
-    return `A ticked path is outside the work tree: ${path}.`
+    return `A ticked path is outside the work tree: ${shown(path)}.`
   }
   return null
+}
+
+/**
+ * The bytes of a ticked path. The changes list sends a name that is not
+ * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
+ * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
+ * the name. Null for a 0 byte, or a quoted path that has no escape or
+ * an escape that git never writes.
+ */
+function pathBytes(path: string): Buffer | null {
+  if (!path.startsWith('"')) {
+    const bytes = Buffer.from(path)
+    return bytes.includes(0) ? null : bytes
+  }
+  const body =
+    /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
+      path,
+    )?.[1]
+  // Git quotes a name only when it needs an escape.
+  if (body === undefined || !body.includes("\\")) return null
+  const bytes: number[] = []
+  for (const part of body.split(/(\\[0-3][0-7]{2}|\\.)/)) {
+    if (!part.startsWith("\\")) {
+      for (const char of part) bytes.push(char.charCodeAt(0))
+      continue
+    }
+    if (part.length === 4) {
+      const byte = Number.parseInt(part.slice(1), 8)
+      // Git writes `\a` to `\r` for the bytes 7 to 13, a printable byte as
+      // it is, and never a 0 byte.
+      if (
+        byte === 0 ||
+        (byte >= 7 && byte <= 13) ||
+        (byte >= 0x20 && byte < 0x7f)
+      ) {
+        return null
+      }
+      bytes.push(byte)
+      continue
+    }
+    // `\a` to `\r` are the bytes 7 to 13, in this order.
+    const at = "abtnvfr".indexOf(part.slice(1))
+    bytes.push(at === -1 ? part.charCodeAt(1) : 7 + at)
+  }
+  return Buffer.from(bytes)
+}
+
+/** Each hidden character, with the `g` flag to find each one. */
+const HIDDEN_CHARS = new RegExp(HIDDEN_CHAR.source, "gu")
+
+/** A path for a message: each hidden character as `\uXXXX`. */
+function shown(path: string): string {
+  return path.replace(HIDDEN_CHARS, (char) =>
+    Array.from(
+      { length: char.length },
+      (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`,
+    ).join(""),
+  )
 }
 
 /**
@@ -205,18 +264,28 @@ async function commit(
         "HEAD is on the base branch or detached, so the runner does not commit here.",
     }
   }
+  // Each ticked name by its bytes (one char for each byte), to its path.
+  const named = new Map<string, string>()
+  for (const path of paths) {
+    const bytes = pathBytes(path)
+    if (bytes === null || pathProblem(bytes.toString("latin1")) !== null) {
+      return failed(`A ticked path is not a name: ${shown(path)}.`)
+    }
+    named.set(bytes.toString("latin1"), path)
+  }
   const { config, drivers } = await noFilters(top, signal, repository)
   const [filtered] = await filteredPaths(
     top,
-    paths,
+    [...named.keys()],
     drivers,
     signal,
     repository,
+    true,
   )
   if (filtered !== undefined) {
     return {
       code: REFUSAL.cleanFilter,
-      message: `${filtered} uses a git filter. Commit it from a terminal.`,
+      message: `${shown(named.get(filtered) ?? filtered)} uses a git filter. Commit it from a terminal.`,
     }
   }
 
@@ -250,7 +319,13 @@ async function commit(
     const updated = await git(
       top,
       ["update-index", "--add", "--remove", "-z", "--stdin"],
-      { env: index, input: paths.map((path) => `${path}\0`).join("") },
+      {
+        env: index,
+        input: Buffer.from(
+          [...named.keys()].map((name) => `${name}\0`).join(""),
+          "latin1",
+        ),
+      },
     )
     if (updated.code !== 0) {
       return failed(
@@ -303,16 +378,27 @@ async function commit(
       }
     }
     // The index takes the committed files, as `git commit --only` does.
+    // The names go by their bytes on stdin, as `update-index` takes them.
     const reset = await git(
       top,
-      ["reset", "-q", made.out.trim(), "--", ...paths],
+      [
+        "reset",
+        "-q",
+        made.out.trim(),
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+      ],
       {
         env,
+        input: Buffer.from(
+          [...named.keys()].map((name) => `${name}\0`).join(""),
+          "latin1",
+        ),
       },
     )
     if (reset.code !== 0) {
       return failed(
-        "The commit landed, but git could not update the index, as another git command holds it. Run git status in a terminal.",
+        "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
       )
     }
     return null

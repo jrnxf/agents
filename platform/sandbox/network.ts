@@ -2,7 +2,7 @@
 // the repository, which the owner picks in the web app. The agent file caps
 // it with `workspace.maxNetwork`. A run gets the lower of the two.
 
-import type { NetworkLevel } from "@jrnxf/agents/chat/protocol"
+import type { NetworkLevel } from "@jrnxf/tiller/chat/protocol"
 
 export type { NetworkLevel }
 

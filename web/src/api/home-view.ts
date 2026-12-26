@@ -1,4 +1,4 @@
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 
 // What the Agents screen and the Schedule screen show of each agent, from GET
 // /api/agents, GET /api/schedule, the newest runs of each agent and the live

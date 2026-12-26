@@ -291,7 +291,7 @@ async function readAgentFolder(
   }
 }
 
-// With no `env`, as for `agents check`, no agent is broken.
+// With no `env`, as for `tiller check`, no agent is broken.
 export async function loadRegistry(
   folder: string,
   env?: Env,
@@ -396,7 +396,7 @@ export async function loadRegistry(
 }
 
 // Each skill that an agent names, read once. A skill that cannot load fails
-// the load, so `agents check` in the CI of the project catches a renamed or
+// the load, so `tiller check` in the CI of the project catches a renamed or
 // broken skill folder before a deploy.
 async function loadAgentSkills(
   root: string,

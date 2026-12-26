@@ -21,8 +21,8 @@ import {
   type ThreadRow,
   type ThreadStep,
   type ThreadTurn,
-} from "@jrnxf/agents/chat/client"
-import { cutsOf } from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/client"
+import { cutsOf } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
   BanIcon,
@@ -67,7 +67,7 @@ import { useThreadActions } from "./thread-actions"
 import { ChildCard } from "./thread-cards"
 import { ThreadFiles } from "./thread-files"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
-import { useThreadViewLog } from "./thread-log-context"
+import { useThreadViewEntries } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { ThreadCallDetail, useWholeText } from "./whole-text"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -252,11 +252,10 @@ function Fold({
   fold,
   steps,
 }: {
-  turn: string
+  turn: ThreadTurn
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
-  const entries = useThreadViewLog()?.entries
   return (
     <Collapsible className="flex flex-col" disabled={steps.length === 0}>
       <CollapsibleTrigger
@@ -312,45 +311,61 @@ function Fold({
         )}
       </CollapsibleTrigger>
       <CollapsibleContent className="-mx-2">
-        <div className="flex flex-col gap-px pt-1.5">
-          {steps.map((step) => {
-            const row = (
-              <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
-            )
-            // The diff first, since the call detail also matches an Edit or a Write.
-            const diff = stepDiff(step.step)
-            if (diff !== null) {
-              return (
-                <StepDiff
-                  key={step.step.step}
-                  step={step.step}
-                  diff={diff}
-                  row={(toggle) => React.cloneElement(row, { toggle })}
-                />
-              )
-            }
-            if (opensDetail(step)) {
-              return <CallStep key={step.step.step} step={step} row={row} />
-            }
-            const thought =
-              step.step.kind === "thinking" && entries !== undefined
-                ? thoughtSource(entries, turn, step.step.step, step.argument)
-                : null
-            return thought === null ? (
-              <React.Fragment key={step.step.step}>{row}</React.Fragment>
-            ) : (
-              <NoteTarget
-                key={step.step.step}
-                seq={thought.seq}
-                source={thought.text}
-              >
-                {React.cloneElement(row, { source: thought.pieces })}
-              </NoteTarget>
-            )
-          })}
-        </div>
+        <FoldSteps turn={turn} steps={steps} />
       </CollapsibleContent>
     </Collapsible>
+  )
+}
+
+/**
+ * The rows of an open fold. The panel of a closed fold draws no children,
+ * so a closed fold reads no diff.
+ */
+function FoldSteps({
+  turn,
+  steps,
+}: {
+  turn: ThreadTurn
+  steps: readonly ThreadStep[]
+}) {
+  return (
+    <div className="flex flex-col gap-px pt-1.5">
+      {steps.map((step) => {
+        const row = (
+          <StepRow verb={step.verb} argument={step.argument} ms={step.ms} />
+        )
+        // The diff first, since the call detail also matches an Edit or a Write.
+        const diff = stepDiff(step.step)
+        if (diff !== null) {
+          return (
+            <StepDiff
+              key={step.step.step}
+              step={step.step}
+              diff={diff}
+              row={(toggle) => React.cloneElement(row, { toggle })}
+            />
+          )
+        }
+        if (opensDetail(step)) {
+          return <CallStep key={step.step.step} step={step} row={row} />
+        }
+        const thought =
+          step.step.kind === "thinking"
+            ? thoughtSource(turn.stepEnds.get(step.step.step), step.argument)
+            : null
+        return thought === null ? (
+          <React.Fragment key={step.step.step}>{row}</React.Fragment>
+        ) : (
+          <NoteTarget
+            key={step.step.step}
+            seq={thought.seq}
+            source={thought.text}
+          >
+            {React.cloneElement(row, { source: thought.pieces })}
+          </NoteTarget>
+        )
+      })}
+    </div>
   )
 }
 
@@ -556,10 +571,10 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
 function TakenLine({ draft }: { draft: string | undefined }) {
   const actions = useThreadActions()
   const sent = useSentCommands(actions?.threadId ?? null)
-  const log = useThreadViewLog()
+  const entries = useThreadViewEntries()
   const own =
     draft === undefined ? undefined : sent.find((s) => s.draft === draft)
-  if (own === undefined || log === null) return null
+  if (own === undefined || entries === null) return null
   return (
     <DeliveryLine
       // Close under the message, as round 12 draws it.
@@ -567,7 +582,7 @@ function TakenLine({ draft }: { draft: string | undefined }) {
       delivery={deliveryOf(own, {
         mailbox: [],
         queued: [],
-        entries: log.entries,
+        entries,
       })}
     />
   )
@@ -766,50 +781,30 @@ function storedText(
   return event.kind === kind ? event.text : null
 }
 
-/** The `step.end` entry of step `step` of a turn. */
-function stepEntry(
-  entries: readonly ThreadEntry[],
-  turn: string,
-  step: number,
-): ThreadEntry | undefined {
-  return entries.findLast(
-    (e) =>
-      e.turn === turn &&
-      e.event.type === "step.end" &&
-      (e.event as StoredStep).step === step,
-  )
-}
-
 /**
- * The stored text of step `step` of a turn, with the place of `shown` in it.
- * Null when `shown` is no slice of the text, so a note cannot point at it.
+ * The stored text of a step, from its `step.end` entry, with the place of
+ * `shown` in it. Null when `shown` is no slice of the text, so a note
+ * cannot point at it.
  */
 function stepSource(
-  entries: readonly ThreadEntry[],
-  turn: string,
-  step: number,
-  kind: "text" | "thinking",
+  entry: ThreadEntry | undefined,
   shown: string,
 ): TextSource | null {
-  const entry = stepEntry(entries, turn, step)
-  const text = entry === undefined ? null : storedText(entry, kind)
+  const text = entry === undefined ? null : storedText(entry, "text")
   if (entry === undefined || text === null || shown === "") return null
   const start = text.indexOf(shown)
   return start === -1 ? null : { seq: entry.seq, text, start, shown }
 }
 
 /**
- * The stored text of the thought of step `step`, with the parts of `shown`,
- * its first line with the Markdown marks dropped, mapped to it. Null when
- * the line has words the text does not have (a thread reference).
+ * The stored text of a thought, from its `step.end` entry, with the parts
+ * of `shown`, its first line with the Markdown marks dropped, mapped to it.
+ * Null when the line has words the text does not have (a thread reference).
  */
 function thoughtSource(
-  entries: readonly ThreadEntry[],
-  turn: string,
-  step: number,
+  entry: ThreadEntry | undefined,
   shown: string,
 ): { seq: number; text: string; pieces: ShownPiece[] } | null {
-  const entry = stepEntry(entries, turn, step)
   const text = entry === undefined ? null : storedText(entry, "thinking")
   if (entry === undefined || text === null || shown === "") return null
   const pieces = shownPieces(text, shown)
@@ -822,29 +817,24 @@ function answerText(answer: { lead: string; body: string }): string {
 }
 
 /**
- * The stored text of the answer of a turn: its last text step whose split
- * is the answer. It shows the stored text, trimmed, which draws as the
- * joined answer does.
+ * The stored text of the answer, from the `step.end` entry of its step,
+ * when its split is the answer. It shows the stored text, trimmed, which
+ * draws as the joined answer does.
  */
 function answerSource(
-  entries: readonly ThreadEntry[],
-  turn: string,
+  entry: ThreadEntry | undefined,
   shown: string,
 ): TextSource | null {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]
-    if (entry === undefined || entry.turn !== turn) continue
-    const text = storedText(entry, "text")
-    if (text === null || answerText(splitAnswer(text)) !== shown) continue
-    const trimmed = text.trim()
-    return {
-      seq: entry.seq,
-      text,
-      start: text.indexOf(trimmed),
-      shown: trimmed,
-    }
+  const text = entry === undefined ? null : storedText(entry, "text")
+  if (entry === undefined || text === null) return null
+  if (answerText(splitAnswer(text)) !== shown) return null
+  const trimmed = text.trim()
+  return {
+    seq: entry.seq,
+    text,
+    start: text.indexOf(trimmed),
+    shown: trimmed,
   }
-  return null
 }
 
 /**
@@ -866,36 +856,31 @@ const WHOLE_MARKDOWN_MAX = 128 * 1024
  * and no caret shows, as in Gemini and T3 Code. Once it ends, its stored
  * text takes text notes.
  */
-function ReplyText({
-  turn,
-  step,
+const ReplyText = React.memo(function ReplyText({
+  entry,
+  answer,
   text,
   streaming,
   slot = "thread-note",
 }: {
-  turn: string
-  /** The step of the text, or null for the answer. */
-  step: number | null
+  /** The `step.end` entry of the step of the text, with its stored text. */
+  entry: ThreadEntry | undefined
+  /** The text is the answer of the turn. */
+  answer: boolean
   text: string
   streaming: boolean
   slot?: string
 }) {
-  const entries = useThreadViewLog()?.entries
   // A streaming text has no stored text yet.
   const source = React.useMemo(() => {
-    if (streaming || entries === undefined) return null
-    return step === null
-      ? answerSource(entries, turn, text)
-      : stepSource(entries, turn, step, "text", text)
-  }, [entries, turn, step, text, streaming])
+    if (streaming) return null
+    return answer ? answerSource(entry, text) : stepSource(entry, text)
+  }, [entry, answer, text, streaming])
   // A stored text over the entry limit is cut, and its file holds the whole
   // text (protocol issue 15).
   const files = React.useMemo(
-    () =>
-      source === null || entries === undefined
-        ? null
-        : textFiles(entries, source.seq),
-    [entries, source],
+    () => (source === null || entry === undefined ? null : textFiles(entry)),
+    [entry, source],
   )
   const whole = useWholeText(files, "text")
   const wholeText =
@@ -944,18 +929,13 @@ function ReplyText({
       {whole.action}
     </div>
   )
-}
+})
 
 /**
- * The file of the cut text of the entry `seq`, as a list of one. Null when
- * its text has no cut, or a cut with no file.
+ * The file of the cut text of the entry, as a list of one. Null when its
+ * text has no cut, or a cut with no file.
  */
-function textFiles(
-  entries: readonly ThreadEntry[],
-  seq: number,
-): string[] | null {
-  const entry = entries.find((e) => e.seq === seq)
-  if (entry === undefined) return null
+function textFiles(entry: ThreadEntry): string[] | null {
   const cuts = cutsOf(entry.event).filter(
     (cut) => cut.path.length === 1 && cut.path[0] === "text",
   )
@@ -985,7 +965,12 @@ function EndLine({
   )
 }
 
-export function ThreadTurnView({
+/**
+ * One turn of the thread. It draws again only for a new turn object:
+ * `threadTurns` keeps the object of a turn that did not change, so a new
+ * entry draws only its own turn, not each turn of a long thread.
+ */
+export const ThreadTurnView = React.memo(function ThreadTurnView({
   turn,
   last = false,
 }: {
@@ -1047,7 +1032,7 @@ export function ThreadTurnView({
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && (
         <Fold
-          turn={turn.id}
+          turn={turn}
           fold={holding ? { ...turn.fold, live: true } : turn.fold}
           steps={turn.steps}
         />
@@ -1068,8 +1053,8 @@ export function ThreadTurnView({
       {turn.notes.map((note) => (
         <ReplyText
           key={note.step}
-          turn={turn.id}
-          step={note.step}
+          entry={turn.stepEnds.get(note.step)}
+          answer={false}
           text={note.text}
           streaming={false}
         />
@@ -1079,8 +1064,12 @@ export function ThreadTurnView({
         // streaming survey (0 of 10 set it apart).
         <ReplyText
           slot="thread-answer"
-          turn={turn.id}
-          step={null}
+          entry={
+            turn.answerStep === null
+              ? undefined
+              : turn.stepEnds.get(turn.answerStep)
+          }
+          answer
           text={answerText(turn.answer)}
           streaming={turn.answer.streaming}
         />
@@ -1120,4 +1109,4 @@ export function ThreadTurnView({
         )}
     </div>
   )
-}
+})

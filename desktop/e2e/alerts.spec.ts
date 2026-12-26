@@ -7,7 +7,7 @@
 // in place of `Notification.prototype.show` in the main process, and proves
 // that it holds. A click is the `click` event of the recorded alert.
 
-import { type ThreadSummary } from "@jrnxf/agents/chat/protocol"
+import { type ThreadSummary } from "@jrnxf/tiller/chat/protocol"
 import {
   expect,
   test,
@@ -89,7 +89,7 @@ test.beforeAll(async () => {
     threads: [thread("base", { state: "idle" })],
   })
   hidden = await startHiddenApp({
-    env: { AGENTS_DESKTOP_RUNNER_SOCKET: runner.path },
+    env: { TILLER_DESKTOP_RUNNER_SOCKET: runner.path },
     beforeWindow: recordAlerts,
   })
   ;({ app, page } = hidden)

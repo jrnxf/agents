@@ -9,7 +9,7 @@ import type {
   ChangeSummary,
   FileChange,
   RunState,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type { Effort } from "../define/run-model"
 import type { DiagramModel } from "../diagram/types"
@@ -1337,7 +1337,7 @@ export type {
   StoredEvent,
   ToolInputEvent,
   ToolResultEvent,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 // GET /api/runs/:id/events: the frames of the run stream are part of the
 // chat protocol (chat/protocol/stream.ts).
@@ -1353,7 +1353,7 @@ export type {
   ApiStepStart,
   ApiToolInput,
   ApiToolOutput,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 // GET /api/events.
 // - `snapshot`: the first frame. All runs in `queued`, `running`, `waiting`.

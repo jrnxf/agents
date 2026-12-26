@@ -14,7 +14,7 @@ export const PROFILE_VERSION = 1
 
 /** The public address of the JSON Schema that a profile names in `$schema`. */
 export const PROFILE_SCHEMA_URL =
-  "https://raw.githubusercontent.com/jrnxf/agents/main/schemas/run-profile.v1.schema.json"
+  "https://raw.githubusercontent.com/jrnxf/tiller/main/schemas/run-profile.v1.schema.json"
 
 /**
  * The JSON Schema file in the repository, from its root. The `v1` is the

@@ -14,6 +14,7 @@
 import {
   decide,
   effortOption,
+  HIDDEN_CHAR,
   REFUSAL,
   type AttachmentCapability,
   type AttachmentRef,
@@ -55,7 +56,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
 import { notePlaces, withNotes } from "../notes/prompt"
@@ -69,6 +70,7 @@ import {
   RESTART_SUBTYPE,
   restartResult,
   restartRule,
+  type LogFacts,
   type TurnEnd,
 } from "../restart/rule"
 import { LinkHeld } from "../store/store"
@@ -105,6 +107,7 @@ import type {
   ResumeFrom,
   TurnOutcome,
 } from "../queue/types"
+import type { Setting } from "../repositories/git-config"
 import type { Repositories, Trust } from "../repositories/list"
 import type { AgentProcess, StateMark, StepWrite, Store } from "../store/store"
 
@@ -562,9 +565,13 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch is the runner's own find, not work of the thread, so
-  // an idle thread keeps its place in the sidebar and its age.
-  if (event.type !== "pr.link" || event.by !== "branch") {
+  // A link by branch and a failed restart are the runner's own facts, not
+  // work of the thread, so an idle thread keeps its place in the sidebar
+  // and its age.
+  if (
+    (event.type !== "pr.link" || event.by !== "branch") &&
+    entry.event.type !== "restart.failed"
+  ) {
     facts.lastAt = entry.at
   }
   facts.seq = entry.seq
@@ -686,32 +693,161 @@ const missingRefusal: Refusal = {
   message: "The folder of this thread is not on this Mac.",
 }
 
+/** The words joined as a list: "a", "a and b", "a, b and c". */
+function listed(words: readonly string[]): string {
+  const last = words.at(-1) ?? ""
+  return words.length < 2
+    ? last
+    : `${words.slice(0, -1).join(", ")} and ${last}`
+}
+
+/**
+ * The name as it is, or in double quotes with each hidden character as
+ * `\uXXXX`, as git quotes a path (`core.quotePath`): a key or a file name
+ * can hold a line break, a terminal escape or a bidi control.
+ */
+function quoted(name: string): string {
+  if (!HIDDEN_CHAR.test(name)) return name
+  const body = name
+    .replaceAll(/["\\]/g, "\\$&")
+    .replaceAll(new RegExp(HIDDEN_CHAR.source, "gu"), (char) =>
+      // Each UTF-16 unit, as JSON writes it.
+      [...Array(char.length).keys()]
+        .map((at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`)
+        .join(""),
+    )
+  return `"${body}"`
+}
+
+/**
+ * The room for the names of the settings in a refusal, in characters. It
+ * holds one setting with a file at the longest path that macOS takes
+ * (PATH_MAX, 1024 bytes). The text says how many settings it leaves out.
+ */
+const NAMES_ROOM = 2000
+
+/**
+ * The parts of the lines that the owner removes to clear the settings, by
+ * config file in the order git reads them: "each core.pager and
+ * core.editor line from <file>", "each core.fsmonitor line from <other
+ * file>".
+ */
+function lineParts(settings: readonly Setting[]): string[] {
+  const files = new Map<string, string[]>()
+  for (const { key, file } of settings) {
+    const keys = files.get(file) ?? []
+    if (!keys.includes(key)) keys.push(key)
+    files.set(file, keys)
+  }
+  return [...files].map(
+    ([file, keys]) =>
+      `each ${listed(keys.map(quoted))} line from ${quoted(file)}`,
+  )
+}
+
+/** The unique keys of the settings, quoted, in config order. */
+function keysOf(settings: readonly Setting[]): string[] {
+  return [...new Set(settings.map((setting) => setting.key))].map(quoted)
+}
+
+/**
+ * The first settings whose names fit in `NAMES_ROOM`, in config order. A
+ * tracked file that the config includes can hold any count of keys, of any
+ * length.
+ */
+function fitting(settings: readonly Setting[]): Setting[] {
+  const shown: Setting[] = []
+  for (const one of settings) {
+    const next = [...shown, one]
+    const size = listed(keysOf(next)).length + listed(lineParts(next)).length
+    if (size > NAMES_ROOM) break
+    shown.push(one)
+  }
+  return shown
+}
+
 /** The refusal of a folder that the trust rule does not trust. */
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
   if (trust.kind === "untrusted") return untrustedRefusal
-  const { writer, key, file } = trust
+  if (trust.kind === "commands") {
+    // The text names each key and its file, never the command.
+    const shown = fitting(trust.settings)
+    const left = trust.settings.length - shown.length
+    const keys = keysOf(shown)
+    const one = keys.length + left === 1
+    const what =
+      shown.length === 0
+        ? `${left} git ${one ? "setting" : "settings"}`
+        : `The git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
+    const runs = one ? "runs a shell command" : "run shell commands"
+    const remove =
+      shown.length === 0
+        ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
+        : listed([
+            ...lineParts(shown),
+            ...(left === 0
+              ? []
+              : [
+                  `the lines of ${left} more ${left === 1 ? "setting" : "settings"}`,
+                ]),
+          ])
+    const more =
+      left === 0
+        ? ""
+        : " Run git config --show-origin --list to see each line with its file."
+    return {
+      code: REFUSAL.gitCommandUnapproved,
+      message: `${what} of this repository ${runs} that the runner does not read. Remove ${remove}.${more}`,
+    }
+  }
+  const { settings, file } = trust
+  const writer = quoted(trust.writer)
+  const shown = fitting(settings)
+  const left = settings.length - shown.length
+  const keys = keysOf(shown)
+  const one = keys.length + left === 1
+  const setting =
+    shown.length === 0
+      ? `${left} git ${one ? "setting" : "settings"}`
+      : `the git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
+  const names = one ? "names" : "name"
+  const remove =
+    shown.length === 0
+      ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
+      : listed([
+          ...lineParts(shown),
+          ...(left === 0
+            ? []
+            : [
+                `the lines of ${left} more ${left === 1 ? "setting" : "settings"}`,
+              ]),
+        ])
+  const more =
+    left === 0
+      ? ""
+      : " Run git config --show-origin --list to see each line with its file."
   if (file !== undefined) {
     return {
       code: REFUSAL.gitFolderExposed,
-      message: `A thread in ${writer} can write the repository that ${file} names as a remote. Archive or delete that thread, or remove that file.`,
+      message: `A thread in ${writer} can write the repository that ${quoted(file)} names as a remote. Archive or delete that thread, or remove that file.`,
     }
   }
-  if (writer === trust.folder) {
+  if (trust.writer === trust.folder) {
     return {
       code: REFUSAL.gitFolderExposed,
       message:
-        key === null
+        settings.length === 0
           ? "This thread can write the git folder of its repository, or one of its config files. Move them out of this folder, or start the thread in a work tree of the repository."
-          : `This thread can write a path that the git setting ${key} of its repository names. Remove each ${key} line from the git config file that sets it, or start the thread in a folder that does not hold that path.`,
+          : `This thread can write a path that ${setting} of its repository ${names}. Remove ${remove}, or start the thread in a folder that does not hold that path.${more}`,
     }
   }
   return {
     code: REFUSAL.gitFolderExposed,
     message:
-      key === null
+      settings.length === 0
         ? `A thread in ${writer} can write the git folder of this repository, or one of its config files. Archive or delete that thread, or move the repository and its git files out of that folder.`
-        : `A thread in ${writer} can write a path that the git setting ${key} of this repository names. Archive or delete that thread, or remove each ${key} line from the git config file that sets it.`,
+        : `A thread in ${writer} can write a path that ${setting} of this repository ${names}. Archive or delete that thread, or remove ${remove}.${more}`,
   }
 }
 
@@ -885,6 +1021,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
+  /**
+   * What the restart rule needs of the log that the host read as it
+   * opened, and the last seq that it covers. The rule runs first in the
+   * lane, so a start with many threads reads each log once. The rule reads
+   * the log again when it has a newer entry.
+   */
+  let openedLog: { id: string; seq: number; facts: LogFacts } | null =
+    log === null
+      ? null
+      : {
+          id: log.id,
+          seq: log.entries.at(-1)?.seq ?? 0,
+          facts: readLog(log.entries),
+        }
   facts.seenSeq = store.seenSeq(thread) ?? 0
   /** The state name and the time it began (protocol 5.17). */
   let stateMark: StateMark | null = store.stateMark(thread)
@@ -1327,11 +1477,52 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     await endAgent(own).catch(() => false)
   }
 
+  /**
+   * Stores the failed mark of a host that the restart check stops, before
+   * the halt: the next start that fails again keeps the time of this stop.
+   * When the `restart.failed` entry is lost, the hub's "Failed" push keys
+   * on that time, so a new time at each start would push "Failed" again.
+   */
+  function markCheckFailed() {
+    if (stateMark?.name !== "failed") {
+      stateMark = { name: "failed", since: store.now() }
+    }
+    markStored = false
+    try {
+      markStored = store.setStateMark(thread, stateMark)
+    } catch {
+      // The mark is lost, and the error of the check still throws.
+    }
+    // The thread shows why it stopped: one `restart.failed` entry with no
+    // turn. The lane writes it, not `commit`, which calls `fail` on an
+    // error. When the store is the fault, this write fails too, and the
+    // stop stays with no entry.
+    try {
+      const last = store
+        .log(thread)
+        ?.entries.findLast((entry) => entry.event.type !== "thread.update")
+      if (last === undefined || last.event.type === "restart.failed") return
+      let lane = store.lane(thread)
+      if (lane.staged > 0) {
+        lane.abort()
+        lane = store.lane(thread)
+      }
+      const entry = lane.append(undefined, { type: "restart.failed" })
+      lane.commit()
+      observe(facts, entry, thread)
+      emit({ type: "entry", entry })
+      options.onChange?.()
+    } catch {
+      // The entry is lost, and the error of the check still throws.
+    }
+  }
+
   function fail(error: unknown, { resume = true } = {}): never {
     console.error(
       `A step of the thread ${thread} failed, so its host stops.`,
       error,
     )
+    if (recovering && !closed) markCheckFailed()
     const stopped = halt()
     options.onFail?.({ error, stopped, recovering, resume })
     throw error
@@ -2359,6 +2550,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     return (end?.events ?? []).map((event) => append(end?.turn, event))
   }
 
+  /** What the restart rule needs of the log now. */
+  function restartFacts(): LogFacts {
+    const opened = openedLog
+    openedLog = null
+    const head = store.head(thread)
+    if (
+      opened !== null &&
+      opened.id === head?.id &&
+      opened.seq === head.lastSeq
+    ) {
+      return opened.facts
+    }
+    return readLog(store.log(thread)?.entries ?? [])
+  }
+
   async function recover({ resumeCutTurn }: { resumeCutTurn: boolean }) {
     // The agent process left from before ends first, so a resume never runs
     // a second agent on the session of the first one.
@@ -2366,16 +2572,20 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     if (leftover?.process) await endIfSame(processes, leftover.process)
     agent = null
 
-    const entries = store.log(thread)?.entries ?? []
+    const logFacts = restartFacts()
     const data = (leftover?.data ?? null) as DriverData | null
-    const recoveries =
-      store.threads().find((row) => row.id === thread)?.recoveries ?? 0
+    const recoveries = store.thread(thread)?.recoveries ?? 0
     // A folder with no mark now waits for the owner, as a turn does when
-    // the provider is gone: the resume would start a session there.
+    // the provider is gone: the resume would start a session there. The
+    // check runs git, so it runs only for a cut turn with no cancel, the
+    // one turn that the rule can resume. Most threads have none.
+    const resumable = logFacts.cut.some((cut) => !cut.cancelled)
     const distrust =
-      resumeCutTurn && unavailable === undefined ? untrusted() : null
+      resumable && resumeCutTurn && unavailable === undefined
+        ? untrusted()
+        : null
     const plan = restartRule({
-      ...readLog(entries),
+      ...logFacts,
       recoveries,
       resumeCutTurn:
         resumeCutTurn && unavailable === undefined && distrust === null,
@@ -2487,6 +2697,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           if (!closed) {
             const lane = store.lane(thread)
             if (lane.staged > 0) lane.abort()
+            markCheckFailed()
             await halt()
           }
           throw error

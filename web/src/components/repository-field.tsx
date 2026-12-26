@@ -2,6 +2,7 @@ import { LockIcon } from "lucide-react"
 import * as React from "react"
 
 import {
+  repositoriesFailed,
   useRecentAgentRuns,
   useRepositories,
   useSetRepositoryNetwork,
@@ -41,8 +42,10 @@ import {
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine, WorkflowLineSkeleton } from "@/components/workflow-line"
+import { LIST_RETRY, useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { useMinute } from "@/hooks/use-minute"
 import { recall, remember } from "@/lib/remember"
+import { cn } from "@/lib/utils"
 
 import type { ApiNetworkLevel, ApiRepository } from "@platform/http/api-types"
 
@@ -127,6 +130,8 @@ export function useRepositoryPick(
         : null,
     // When the runs fail to load, the picker starts empty.
     pending: list.isPending || (preferred === undefined && recent.isPending),
+    /** Every read of the list so far failed (`repositoriesFailed`). */
+    failed: repositoriesFailed(list),
     // Whether the form will open on a repository, so the skeleton holds its
     // workflow line. While the runs load, most forms do.
     expectsRepository:
@@ -184,13 +189,21 @@ export function RepositoryField({
   const { list, value } = pick
   const repositories = list.data
   const picked = repositories?.find((r) => r.name === value) ?? null
+  // The input shows when the recent runs load too, so the hook waits for
+  // them.
+  useFocusAfterList(
+    () => document.getElementById(id),
+    pick.failed,
+    repositories !== undefined && !pick.pending,
+    true,
+  )
 
   return (
     <div className="grid gap-1.5" data-slot="repository-field">
       <Label htmlFor={id} className="text-ui">
         Repository
       </Label>
-      {pick.pending ? (
+      {pick.pending && !pick.failed ? (
         <FieldSkeleton workflows={pick.expectsRepository} />
       ) : list.isError || repositories === undefined ? (
         <ListError list={list} />
@@ -280,7 +293,7 @@ export function FixedRepositoryField({
           Set by the agent
         </span>
       </p>
-      {list.isPending ? (
+      {list.isPending && !repositoriesFailed(list) ? (
         <>
           <div className="flex h-6 items-center">
             <Skeleton className="h-3.5 w-56" />
@@ -323,25 +336,73 @@ function FieldSkeleton({ workflows }: { workflows: boolean }) {
 
 export function ListError({
   list,
+  live = true,
 }: {
   list: ReturnType<typeof useRepositories>
+  /**
+   * False when another alert on the page already says that the list
+   * failed, so a screen reader reads the text once.
+   */
+  live?: boolean
 }) {
   return (
     <div
-      role="alert"
+      role={live ? "alert" : undefined}
       className="flex min-h-8 items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-1 text-xs leading-5 text-muted-foreground"
     >
-      GitHub did not give the repository list. Try again soon.
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={list.isFetching}
-        onClick={() => void list.refetch()}
-      >
-        Try again
-      </Button>
+      <span>
+        Couldn’t read the repositories.
+        <RetryStatus list={list} />
+      </span>
+      <RetryButton list={list} />
     </div>
+  )
+}
+
+/**
+ * The Try again of the list. It stays, and keeps focus, while it reads
+ * again, with no hover. The label is in the foreground.
+ */
+export function RetryButton({
+  list,
+  className,
+}: {
+  list: ReturnType<typeof useRepositories>
+  className?: string
+}) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      className={cn("aria-disabled:pointer-events-none", className)}
+      disabled={list.isFetching}
+      focusableWhenDisabled
+      onClick={() => void list.refetch()}
+      {...{ [LIST_RETRY]: "" }}
+    >
+      <span className="text-foreground">Try again</span>
+    </Button>
+  )
+}
+
+/**
+ * Text for a screen reader in an alert about the list: after a read again
+ * fails, it says so. It empties while a read runs, so each failed read adds
+ * the text again, and the alert reads it again. The text of the alert stays
+ * the same through a read, so it would be silent.
+ */
+export function RetryStatus({
+  list,
+}: {
+  list: ReturnType<typeof useRepositories>
+}) {
+  const again =
+    repositoriesFailed(list) && list.errorUpdateCount > 1 && !list.isFetching
+  return (
+    <span className="sr-only">
+      {again ? " Still couldn’t read the repositories." : ""}
+    </span>
   )
 }
 

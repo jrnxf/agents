@@ -15,8 +15,9 @@ import {
   type Log,
   PROTOCOL_VERSION,
   REFUSAL,
+  type ThreadState,
   type ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -1107,5 +1108,93 @@ test("a hub that closes each line at once after welcome logs once, and the line 
     "The hub Hub closed the line right after it opened. The runner tries again with the backoff, and logs again when a line stays open.",
     "The line to the hub Hub is open, after 1 line that closed right after it opened.",
   ])
+  await line.stop()
+})
+
+// Bug risk: the line reads the state of only the threads that the core
+// names, so a state that changes with no call of the watch (a thread of the
+// same folder got a new list of slash commands) must still reach the hub,
+// or the phone shows the old list until the thread itself changes.
+test("a state that changes with no call of the core watch reaches the hub after the next change of another thread", async () => {
+  const clock = fakeClock()
+  const sent: { type: string; thread?: string; state?: unknown }[] = []
+  const sockets: FakeSocket[] = []
+  const busy = crypto.randomUUID()
+  const quiet = crypto.randomUUID()
+  const commands = new Map<string, string>([
+    [busy, "one"],
+    [quiet, "one"],
+  ])
+  const watchers: ((thread: string) => void)[] = []
+  const summaryOf = (thread: string): ThreadSummary => ({
+    id: thread,
+    runner: core.id,
+    state: "idle",
+    needsYou: false,
+    place: {},
+    provider: "claude",
+    model: "model",
+    firstAt: null,
+    lastAt: null,
+    seq: 0,
+    archived: false,
+  })
+  const line = openHubLine({
+    core: {
+      ...core,
+      threads: () => [busy, quiet].map(summaryOf),
+      logAfter: (thread) => ({ id: `log-${thread}`, entries: [] }),
+      state: (thread) =>
+        ({
+          state: "idle",
+          commands: [{ name: commands.get(thread) }],
+        }) as unknown as ThreadState,
+      watch: (listener) => {
+        watchers.push(listener)
+        return () => {}
+      },
+    },
+    pairing: fakePairing().pairing,
+    name: "Mac",
+    folder: import.meta.dir,
+    connect: (_url, authorization, on) => {
+      sockets.push({ on, at: 0, authorization, closed: null })
+      return {
+        send: (text) => sent.push(JSON.parse(text)),
+        close: () => {},
+        terminate: () => {},
+      }
+    },
+    probe: async () => null,
+    timers: clock.timers,
+    log: () => {},
+  })
+  line.start()
+  await settle()
+  const socket = last(sockets)
+  await answer(socket, {
+    type: "welcome",
+    version: PROTOCOL_VERSION,
+    hub: PAIRED.hub.id,
+  })
+  for (const thread of [busy, quiet]) {
+    socket.on.message(JSON.stringify({ type: "want", thread, seq: 0 }))
+  }
+  await settle()
+  const states = (thread: string) =>
+    sent
+      .filter((frame) => frame.type === "state" && frame.thread === thread)
+      .map((frame) => frame.state)
+
+  // Both threads get a new list, and the core names only the busy one.
+  commands.set(busy, "two")
+  commands.set(quiet, "two")
+  for (const listener of watchers) listener(busy)
+  await settle()
+  await clock.advance(1_000)
+
+  const two = { state: "idle", commands: [{ name: "two" }] }
+  expect(states(busy).at(-1)).toEqual(two)
+  expect(states(quiet).at(-1)).toEqual(two)
   await line.stop()
 })

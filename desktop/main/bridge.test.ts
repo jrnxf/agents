@@ -2,7 +2,7 @@
 // Electron check (desktop/e2e/bridge.spec.ts) proves what Chromium sends;
 // this file proves what the bridge does with it, on every CI run.
 
-import { PROTOCOL_VERSION } from "@jrnxf/agents/chat/protocol"
+import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"

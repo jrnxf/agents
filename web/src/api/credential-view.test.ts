@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { reduceCredentials } from "./credential-view"
-import { reduceLiveRuns } from "./sse"
+import { reduceLiveRuns } from "./live-frames"
 
 import type { ApiCredentialPause } from "@platform/http/api-types"
 

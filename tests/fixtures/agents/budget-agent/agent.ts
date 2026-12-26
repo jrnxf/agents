@@ -1,4 +1,4 @@
-import { defineAgent, manual } from "@jrnxf/agents/define"
+import { defineAgent, manual } from "@jrnxf/tiller/define"
 
 import { askTools } from "../ask-agent/agent"
 

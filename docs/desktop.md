@@ -2,15 +2,15 @@
 
 The Mac app is a window for the threads of your own Mac. It holds the web UI and a small program, the runner. The runner owns the threads and runs the agents. The app starts the runner and keeps it running.
 
-The app shows the name tiller. Its bundle id, its link scheme, the launch agent and its data folder still use `agents`, until the move of the tiller identifiers spec (`docs/specs/tiller-identifiers/`). That move changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`. This page then changes with them.
+The app, its bundle id, its link scheme, the launch agent and its data folders use the name tiller (`docs/specs/tiller-identifiers/`). A rename changes `desktop/identity.ts`, `LINK_SCHEME` in `chat/protocol/link-scheme.ts` and the label list of `runner/launchd/plist.ts`.
 
 | Name today | Where it shows |
 |---|---|
 | `tiller` | The `.app` folder, the menu and the Dock |
-| `Agents` | The data folder of the window, in `~/Library/Application Support` |
-| `com.github.jrnxf.agents` | The bundle id |
-| `agents://` | The link scheme |
-| `com.github.jrnxf.agents.runner` | The label of the launch agent |
+| `tiller` | The data folder of the window, in `~/Library/Application Support` |
+| `co.jrnxf.tiller` | The bundle id |
+| `tiller://` | The link scheme |
+| `co.jrnxf.tiller.runner` | The label of the launch agent |
 
 The app builds and runs on a Mac only. This page has no steps for Windows or Linux.
 
@@ -71,11 +71,11 @@ The runner is its own program. It is not part of the app process. Quit the app a
 
 A launch agent starts the runner. At the first start, the app does these steps:
 
-1. It copies the runner binary from the package to `~/Library/Application Support/agents/runner/bin/agents-runner`.
-2. It writes `~/Library/LaunchAgents/com.github.jrnxf.agents.runner.plist`.
+1. It copies the runner binary from the package to `~/Library/Application Support/tiller/runner/bin/tiller-runner`.
+2. It writes `~/Library/LaunchAgents/co.jrnxf.tiller.runner.plist`.
 3. It loads that file with `launchctl bootstrap`.
 
-The runner then starts at login and after a crash. It does not start after a clean stop. The threads and the socket of the runner live in `~/Library/Application Support/agents/runner`.
+The runner then starts at login and after a crash. It does not start after a clean stop. The threads and the socket of the runner live in `~/Library/Application Support/tiller/runner`.
 
 Only a package does these steps. A dev build (`bun run desktop`) and a package built with `--no-runner` do not touch the launch agent.
 
@@ -84,14 +84,14 @@ At each start the app looks for a newer runner in the package. It waits until no
 To see the state of the runner from the Terminal:
 
 ```sh
-launchctl print gui/$(id -u)/com.github.jrnxf.agents.runner
+launchctl print gui/$(id -u)/co.jrnxf.tiller.runner
 ```
 
 The command prints an error when the job is not loaded.
 
 ## The logs
 
-The runner writes two files in `~/Library/Logs/agents`:
+The runner writes two files in `~/Library/Logs/tiller`:
 
 | File | What it holds |
 |---|---|
@@ -101,7 +101,7 @@ The runner writes two files in `~/Library/Logs/agents`:
 To open the folder from the app, go to Settings, find Runner log and choose Show in Finder. From the Terminal:
 
 ```sh
-tail -f ~/Library/Logs/agents/runner.log
+tail -f ~/Library/Logs/tiller/runner.log
 ```
 
 ## Stop the runner
@@ -113,8 +113,8 @@ Settings shows the state of the runner next to the button. Stop and start take a
 To stop it from the Terminal, when the window does not open:
 
 ```sh
-launchctl disable gui/$(id -u)/com.github.jrnxf.agents.runner
-launchctl bootout gui/$(id -u)/com.github.jrnxf.agents.runner
+launchctl disable gui/$(id -u)/co.jrnxf.tiller.runner
+launchctl bootout gui/$(id -u)/co.jrnxf.tiller.runner
 ```
 
 ## Remove the runner
@@ -133,7 +133,7 @@ The app remembers the removal. At the next start it does not install the runner 
 These steps leave your threads and logs in place. To delete them too, run the next command. It deletes every thread of this Mac and cannot be undone.
 
 ```sh
-rm -rf ~/Library/Application\ Support/agents ~/Library/Logs/agents
+rm -rf ~/Library/Application\ Support/tiller ~/Library/Logs/tiller
 ```
 
 The app keeps its own settings in the same folder as the runner data. On a Mac with the default case-insensitive disk, `Agents` and `agents` name one folder.
@@ -146,10 +146,9 @@ bun run test:desktop
 
 This builds the web UI and the shell. Then it runs the hidden Electron check against a fake runner. No window shows, and the check never touches your launch agent. Run it after each change in `desktop/` or in the web UI that the shell loads. CI runs the same check in the `desktop` job.
 
-With `AGENTS_DESKTOP_APP` set to a package, each hidden app has the process name `tiller` and the bundle id of the installed app. So `killall tiller` or `pkill tiller` also ends a check that runs. During such a check, quit the installed app by its process ID.
+With `TILLER_DESKTOP_APP` set to a package, each hidden app has the process name `tiller` and the bundle id of the installed app. So `killall tiller` or `pkill tiller` also ends a check that runs. During such a check, quit the installed app by its process ID.
 
 ## What is not done yet
 
 - The package has no Developer ID signature and no notarization.
 - The app has no update feed. A new build means a new copy.
-- The name is a placeholder.

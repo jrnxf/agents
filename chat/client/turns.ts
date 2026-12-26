@@ -190,32 +190,56 @@ function readInput(step: StreamStep): number {
 export function groupTurns(steps: readonly StreamStep[]): StreamStep[][] {
   const turns: StreamStep[][] = []
   let current: StreamStep[] = []
+  let tools = emptyTools()
   for (const step of steps) {
-    if (current.length > 0 && startsTurn(step, current)) {
+    if (current.length > 0 && startsTurn(step, current, tools)) {
       turns.push(current)
       current = []
+      tools = emptyTools()
     }
     current.push(step)
+    if (step.kind === "tool") {
+      tools.count++
+      if (step.resultAt === null) tools.open++
+      else tools.lastResult = Math.max(tools.lastResult, step.resultAt)
+    }
   }
   if (current.length > 0) turns.push(current)
   return turns
 }
 
-function startsTurn(step: StreamStep, current: StreamStep[]): boolean {
+/**
+ * The tool calls of the turn that `groupTurns` builds, kept as it goes, so
+ * a turn of many calls is not read again for each new step.
+ */
+type ToolTally = {
+  count: number
+  /** The calls with no result yet. */
+  open: number
+  /** The latest result time. */
+  lastResult: number
+}
+
+function emptyTools(): ToolTally {
+  return { count: 0, open: 0, lastResult: Number.NEGATIVE_INFINITY }
+}
+
+function startsTurn(
+  step: StreamStep,
+  current: StreamStep[],
+  tools: ToolTally,
+): boolean {
   const last = current.at(-1)
   if (last === undefined) return true
   if (step.reused !== last.reused) return true
   if (step.reused) return false
   if (step.turn !== null && last.turn !== null) return step.turn !== last.turn
   if (step.tokens !== null) return readInput(step) > 0
-  const tools = current.filter((s) => s.kind === "tool")
-  if (tools.length === 0 || last.kind !== "tool") return false
+  if (tools.count === 0 || last.kind !== "tool") return false
   if (step.kind !== "tool") return true
+  // Each call of the turn returned before this step opened.
   const opened = step.openedAt
-  return (
-    opened !== null &&
-    tools.every((t) => t.resultAt !== null && t.resultAt <= opened)
-  )
+  return opened !== null && tools.open === 0 && tools.lastResult <= opened
 }
 
 /* ------------------------------------------------------------------
@@ -413,7 +437,19 @@ export type TurnsInput = {
  * wait. For a segment with several runs, use `sessionItems` (./items), which
  * builds the turns one run at a time.
  */
-export function buildTurns(input: TurnsInput): Turn[] {
+/**
+ * The turns of the last call of `buildTurns` with this cache, by the
+ * number of the first step of each. A turn whose steps and times did not
+ * change keeps its object, and is not built again: a long run builds only
+ * its newest turns for each new event.
+ */
+export type TurnsCache = Map<number, { key: readonly unknown[]; turn: Turn }>
+
+function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
+}
+
+export function buildTurns(input: TurnsInput, cache?: TurnsCache): Turn[] {
   const { view, live, now } = input
   const { waits } = view
   const ctx: GroupContext = {
@@ -428,12 +464,65 @@ export function buildTurns(input: TurnsInput): Turn[] {
       ? (minOf([view.startedAt, g[0]?.openedAt ?? null]) ?? null)
       : (g[0]?.openedAt ?? null),
   )
-  return groups.map((steps, i): Turn => {
+  const waitsKey = cache === undefined ? "" : JSON.stringify(waits)
+  const used = new Set<number>()
+  const turns = groups.map((steps, i): Turn => {
     const last = i === groups.length - 1
     const start = starts[i] ?? null
     const end = last
       ? (view.endedAt ?? (live ? now : maxOf(steps.map(lastSeen))))
       : (starts[i + 1] ?? maxOf(steps.map(lastSeen)))
+    const first = steps[0]?.step
+    // A turn with a subagent call gets new subagent steps for each call,
+    // so it is built each time.
+    const kept =
+      cache === undefined ||
+      first === undefined ||
+      steps.some((s) => s.kind === "tool" && ctx.subagentOf(s).length > 0)
+        ? null
+        : first
+    if (kept === null || cache === undefined) {
+      return buildTurn(steps, i, last, start, end)
+    }
+    // The time now reaches a turn that can still run: the last one, and
+    // one with a call that has no result.
+    const usesNow =
+      last ||
+      steps.some(
+        (s) =>
+          s.status === "running" || (s.kind === "tool" && s.resultAt === null),
+      )
+    const key = [
+      i,
+      start,
+      end,
+      live,
+      last,
+      last ? input.finished : null,
+      usesNow ? now : null,
+      input.keepApart,
+      waitsKey,
+      ...steps,
+    ]
+    used.add(kept)
+    const cached = cache.get(kept)
+    if (cached !== undefined && sameValues(cached.key, key)) return cached.turn
+    const turn = buildTurn(steps, i, last, start, end)
+    cache.set(kept, { key, turn })
+    return turn
+  })
+  if (cache !== undefined) {
+    for (const step of cache.keys()) if (!used.has(step)) cache.delete(step)
+  }
+  return turns
+
+  function buildTurn(
+    steps: StreamStep[],
+    i: number,
+    last: boolean,
+    start: number | null,
+    end: number | null,
+  ): Turn {
     const turnLive = live && steps.some((s) => s.status === "running")
 
     const calls: CallGroup[] = []
@@ -547,7 +636,7 @@ export function buildTurns(input: TurnsInput): Turn[] {
       live: turnLive,
       result: last ? resultSentence(steps, input.finished) : null,
     }
-  })
+  }
 }
 
 /**

@@ -1,7 +1,7 @@
 // Adapters from the API shapes to the shapes the screens draw. They keep the
 // look of the settled UI while the data comes from the service.
 
-import { formatDuration } from "@jrnxf/agents/chat/client"
+import { formatDuration } from "@jrnxf/tiller/chat/client"
 
 import type {
   ApiAgent,

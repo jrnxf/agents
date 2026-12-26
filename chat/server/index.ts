@@ -1,4 +1,4 @@
-// The server door of the chat package: `@jrnxf/agents/chat/server`. The
+// The server door of the chat package: `@jrnxf/tiller/chat/server`. The
 // mapper turns SDK messages into events, and the stream sends the events of
 // one session to a client. The app keeps its storage, its routes and its
 // auth, and gives the stream an EventLog. The sniff and the disposition of

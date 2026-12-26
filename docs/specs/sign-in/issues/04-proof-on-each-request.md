@@ -59,4 +59,4 @@ Changed: `platform/http/guards.ts`, `platform/http/router.ts` (the two marks), `
 
 ## Dependencies
 
-Issue 01 (the check of a credential). Issue 03 (the error codes). Issue 06 must land first or in the same release: after this issue, the command line of the host needs the runs token on loopback. The release notes say that the owner runs `agents pair` on the host right after the deploy.
+Issue 01 (the check of a credential). Issue 03 (the error codes). Issue 06 must land first or in the same release: after this issue, the command line of the host needs the runs token on loopback. The release notes say that the owner runs `tiller pair` on the host right after the deploy.

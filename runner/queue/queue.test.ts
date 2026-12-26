@@ -1,12 +1,12 @@
 // The tests of the queue of a thread (runner issue 01). No test waits on
 // real time: each one waits on a state.
-import { REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import { fromHeading, makeQueue, type QueueDriver } from "./queue"
 import { QUEUE_REFUSAL, StartRefused } from "./types"
 
-import type { Draft, SendHow } from "@jrnxf/agents/chat/protocol"
+import type { Draft, SendHow } from "@jrnxf/tiller/chat/protocol"
 
 import type { Append, Entry, QueueCommand } from "./types"
 
@@ -548,7 +548,7 @@ describe("the reference block of a thread link", () => {
   const linked = "6f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
   const gone = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a"
   const link = (id: string, label = "Fix the login") =>
-    `[${label}](agents://threads/${id})`
+    `[${label}](tiller://threads/${id})`
 
   function setup(title = "Fix the login") {
     const fake = fakeDriver()

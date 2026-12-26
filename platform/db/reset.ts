@@ -1,8 +1,8 @@
 // The command that clears the database, for the owner during development.
 //
-//   agents reset              shows what a reset deletes, and changes nothing
-//   agents reset --yes        deletes the run history
-//   agents reset --all --yes  deletes every table and applies the migrations again
+//   tiller reset              shows what a reset deletes, and changes nothing
+//   tiller reset --yes        deletes the run history
+//   tiller reset --all --yes  deletes every table and applies the migrations again
 //
 // platform/cli.ts runs it. In this repository, `bun run db:reset` does too.
 //
@@ -25,7 +25,7 @@ import * as schema from "./schema"
 import type { PgTable } from "drizzle-orm/pg-core"
 
 export const resetUsage = `Usage:
-  agents reset [--all] [--yes]`
+  tiller reset [--all] [--yes]`
 
 /** The tables that a history reset empties, in the order of the report. */
 const history = {

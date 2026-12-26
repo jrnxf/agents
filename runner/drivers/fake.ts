@@ -22,7 +22,7 @@ import type {
   SlashCommand,
   StoredEventBody,
   ThreadTask,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type {
   ApprovalAsk,

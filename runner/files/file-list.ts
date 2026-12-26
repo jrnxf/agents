@@ -27,7 +27,7 @@ import {
   fileQuerySchema,
   type FileAnswer,
   type FileRow,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { go, snapshot, type SnapshotKey } from "fuzzysort"
 import { existsSync } from "node:fs"
 import { lstat, mkdir, realpath, stat } from "node:fs/promises"

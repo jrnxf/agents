@@ -8,7 +8,7 @@ import {
   MAGIC_BYTES,
   sniff,
   type ImageType,
-} from "@jrnxf/agents/chat/server"
+} from "@jrnxf/tiller/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdirSync } from "node:fs"
 import {
@@ -23,7 +23,7 @@ import { join } from "node:path"
 
 import { attachmentLimits, MIB, nameIsValid } from "./limits"
 
-import type { AttachmentRef } from "@jrnxf/agents/chat/protocol"
+import type { AttachmentRef } from "@jrnxf/tiller/chat/protocol"
 
 import type { AttachmentRow, AttachmentRows } from "../store/attachments"
 

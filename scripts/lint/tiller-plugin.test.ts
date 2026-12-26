@@ -1,6 +1,6 @@
 import { $ } from "bun"
 // The wall around chat/: if the rule stops reporting, a chat file can import
-// agents code, and each app that imports a chat door breaks on it. The same
+// tiller code, and each app that imports a chat door breaks on it. The same
 // rule keeps a part of a registry item to what each host has: else `shadcn
 // add` gives a second host app files that do not compile. The test runs
 // oxlint with the config of the repository on files in a temp folder.
@@ -25,7 +25,7 @@ async function tempPackage(prefix: string): Promise<string> {
   // The rule finds the root by this name, not by the working folder.
   await writeFile(
     join(dir, "package.json"),
-    JSON.stringify({ name: "@jrnxf/agents" }),
+    JSON.stringify({ name: "@jrnxf/tiller" }),
   )
   return dir
 }
@@ -54,7 +54,7 @@ async function findings(
       }[]
     }
   ).diagnostics
-    .filter((d) => d.code === `agents(${rule})`)
+    .filter((d) => d.code === `tiller(${rule})`)
     .map(
       (d) =>
         `${relative(dir, resolve(dirname(dir), d.filename))}:${d.labels[0]?.span.line}`,
@@ -65,13 +65,13 @@ async function findings(
 const inside = `import { a } from "./turns"
 import type { B } from "../protocol"
 export * from "../protocol/events"
-import { c } from "@jrnxf/agents/chat/protocol"
+import { c } from "@jrnxf/tiller/chat/protocol"
 import * as React from "react"
 import { join } from "node:path"
 `
 
-const fromOutside = `import { a } from "@jrnxf/agents/chat/client"
-import type { B } from "@jrnxf/agents/chat/protocol"
+const fromOutside = `import { a } from "@jrnxf/tiller/chat/client"
+import type { B } from "@jrnxf/tiller/chat/protocol"
 import { c } from "../../platform/db/runs"
 import { d } from "@/api/keys"
 `
@@ -93,7 +93,7 @@ const registry = {
         "button",
         "@shadcn/card",
         "https://example.com/r/segmented-control.json",
-        "@agents/chat-b",
+        "@tiller/chat-b",
       ],
       files: [
         {
@@ -122,7 +122,7 @@ const registry = {
 }
 
 const partAllowed = `import * as React from "react"
-import type { A } from "@jrnxf/agents/chat/client"
+import type { A } from "@jrnxf/tiller/chat/client"
 import { b } from "@/components/ui/button"
 import { c } from "@/components/ui/segmented-control"
 import { cc } from "@/components/ui/card"
@@ -137,7 +137,7 @@ const partOut = [
   `import { i } from "@/components/ai/other"`,
   `import { j } from "@/api/keys"`,
   `import { k } from "@tanstack/react-router"`,
-  `import { l } from "@jrnxf/agents/define"`,
+  `import { l } from "@jrnxf/tiller/define"`,
   `import { m } from "node:path"`,
   `import { n } from "../../hooks/use-now"`,
 ]
@@ -146,7 +146,7 @@ const outside = [
   `import { a } from "../../platform/db/runs"`,
   `import type { B } from "@platform/http/api-types"`,
   `import { c } from "@/api/keys"`,
-  `import { d } from "@jrnxf/agents/define"`,
+  `import { d } from "@jrnxf/tiller/define"`,
   `export { e } from "../../web/src/api/view"`,
   `const f = import("../../platform/config")`,
   `import { g } from "@/chat/client/turns"`,
@@ -199,21 +199,21 @@ const desktopInside = `import { app } from "electron"
 import { join } from "node:path"
 import { a } from "./scheme"
 import type { B } from "../contract"
-import { c } from "@jrnxf/agents/chat/protocol"
-import { d } from "@jrnxf/agents/runner/launchd"
+import { c } from "@jrnxf/tiller/chat/protocol"
+import { d } from "@jrnxf/tiller/runner/launchd"
 `
 
 const desktopOut = [
   `import { f } from "../../platform/config"`,
   `import { g } from "@/web/src/lib/theme"`,
   `import { h } from "@platform/http/server"`,
-  `import { i } from "@jrnxf/agents/define"`,
+  `import { i } from "@jrnxf/tiller/define"`,
   `const j = import("../../runner/main")`,
   // Only the door of the launch agent, not another runner path.
-  `import { m } from "@jrnxf/agents/runner/launchd/agent"`,
+  `import { m } from "@jrnxf/tiller/runner/launchd/agent"`,
   // The workspace package name reaches desktop/ without a relative path.
-  `import { k } from "@jrnxf/agents-desktop/main/scheme"`,
-  `import { l } from "@jrnxf/agents-desktop/contract"`,
+  `import { k } from "@jrnxf/tiller-desktop/main/scheme"`,
+  `import { l } from "@jrnxf/tiller-desktop/contract"`,
 ]
 
 const intoDesktop = [
@@ -221,8 +221,8 @@ const intoDesktop = [
   `import { scheme } from "../../../desktop/main/scheme"`,
   `export * from "../../../desktop/preload"`,
   `type B = import("electron").BrowserWindow`,
-  `import { n } from "@jrnxf/agents-desktop/main/scheme"`,
-  `import { o } from "@jrnxf/agents-desktop"`,
+  `import { n } from "@jrnxf/tiller-desktop/main/scheme"`,
+  `import { o } from "@jrnxf/tiller-desktop"`,
 ]
 
 test("desktop-wall reports each import across the wall of desktop/, and no other", async () => {
@@ -244,7 +244,7 @@ test("desktop-wall reports each import across the wall of desktop/, and no other
         `import { SHELL_GLOBAL, type ShellApi } from "../../../desktop/contract"`,
         ...intoDesktop,
         // The contract by the package name is the one door, as by a path.
-        `import type { ShellApi as P } from "@jrnxf/agents-desktop/contract"`,
+        `import type { ShellApi as P } from "@jrnxf/tiller-desktop/contract"`,
       ].join("\n"),
     )
     const found = await findings(dir, ["desktop", "web"], "desktop-wall")

@@ -1,4 +1,4 @@
-import { ACCESS_REFUSAL } from "@jrnxf/agents/chat/protocol"
+import { ACCESS_REFUSAL } from "@jrnxf/tiller/chat/protocol"
 import { describe, expect, test } from "bun:test"
 
 import {
@@ -15,7 +15,7 @@ import { loadConfig } from "@/platform/config"
 function policyFor(listenHost: string) {
   const config = loadConfig({
     DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
     LISTEN_HOST: listenHost,
   })
   return guardPolicy(config, 3000)
@@ -63,15 +63,15 @@ describe("the ticket API token", () => {
   const token = "0123456789abcdef".repeat(4)
   const base = {
     DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
   }
   const answer = (headers: Record<string, string>, ticketToken?: string) =>
     statusOf(
       checkRequest(
-        new Request("https://agents.example.com/api/ticket-lists/1/answer", {
+        new Request("https://tiller.example.com/api/ticket-lists/1/answer", {
           method: "POST",
           headers: {
-            host: "agents.example.com",
+            host: "tiller.example.com",
             "content-type": "application/json",
             ...headers,
           },
@@ -104,7 +104,7 @@ describe("the ticket API token", () => {
   test("with no token set, a bearer request gets 404 and the console goes on", async () => {
     expect(await answer({ authorization: `Bearer ${token}` })).toBe(404)
     expect(
-      await answer({ origin: "https://agents.example.com", ...deviceCookie }),
+      await answer({ origin: "https://tiller.example.com", ...deviceCookie }),
     ).toBeUndefined()
     expect(
       await answer({ authorization: `Bearer ${deviceSecret}` }),
@@ -126,8 +126,8 @@ describe("a runner credential", () => {
       : null
   const answer = async (headers: Record<string, string>) => {
     const result = await checkRequest(
-      new Request("https://agents.example.com/v1/runner/line", {
-        headers: { host: "agents.example.com", ...headers },
+      new Request("https://tiller.example.com/v1/runner/line", {
+        headers: { host: "tiller.example.com", ...headers },
       }),
       policyFor("127.0.0.1"),
       { runnerPath: true },
@@ -157,7 +157,7 @@ describe("the caller rule and the runs token", () => {
   const stranger = "10.0.2.9"
   const config = loadConfig({
     DATABASE_URL: "postgres://user:pw@127.0.0.1:5432/agents",
-    PUBLIC_ORIGIN: "https://agents.example.com",
+    PUBLIC_ORIGIN: "https://tiller.example.com",
     LISTEN_HOST: listen,
     RUNS_API_TOKEN: runsToken,
     TRUSTED_PEERS: proxy,

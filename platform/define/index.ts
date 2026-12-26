@@ -26,13 +26,13 @@ export {
   fromSdkName,
   toSdkName,
   type ToolName,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 // The JSON value of a store entry and of a run input.
 export type {
   ApprovalPullRequest,
   FileChange,
   Json,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 export {
   defineTool,
   KnownResult,

@@ -7,7 +7,7 @@ import {
   type NoteBaseline,
 } from "./approval-note"
 
-import type { StreamStep } from "@jrnxf/agents/chat/client"
+import type { StreamStep } from "@jrnxf/tiller/chat/client"
 
 const step = (n: number, state: "pending" | "approved" | null): StreamStep =>
   ({

@@ -31,7 +31,13 @@ import {
   RepositoryPicker,
 } from "@/components/new-thread/pickers"
 import { depart } from "@/components/new-thread/send-motion"
-import { useRepositoryPick } from "@/components/repository-field"
+import {
+  RetryButton,
+  RetryStatus,
+  useRepositoryPick,
+} from "@/components/repository-field"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
+import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
 import { useUploads } from "@/hooks/use-uploads"
 import { recall, remember } from "@/lib/remember"
 import {
@@ -58,32 +64,6 @@ export type ComposerHandle = {
  * repository name wraps the foot of the composer to a second row.
  */
 export const COMPOSER_BOX = "new-thread-composer-box"
-export type ComposerBox = { width: number; height: number }
-
-/**
- * Remembers the box of the composer while it is at rest: the shape that the
- * next visit opens with, before the owner types or adds a file.
- */
-function useRestingBox(
-  field: React.RefObject<HTMLTextAreaElement | null>,
-  resting: boolean,
-) {
-  React.useEffect(() => {
-    const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
-    if (!resting || !root) return
-    // A hidden composer has no width, and its box must not replace the last
-    // good one.
-    const observer = new ResizeObserver(() => {
-      if (root.clientWidth === 0) return
-      remember(COMPOSER_BOX, {
-        width: root.clientWidth,
-        height: root.offsetHeight,
-      } satisfies ComposerBox)
-    })
-    observer.observe(root)
-    return () => observer.disconnect()
-  }, [field, resting])
-}
 
 /**
  * Where the browser keeps the faces of the foot at rest from the last
@@ -124,11 +104,10 @@ function useHeldBox(
 ) {
   React.useLayoutEffect(() => {
     const root = field.current?.closest<HTMLElement>("[data-slot=composer]")
-    const box = recall<ComposerBox>(COMPOSER_BOX)
-    if (!held || !root || box === null || box.width !== root.clientWidth) {
-      return
-    }
-    root.style.minHeight = `${box.height}px`
+    if (!held || !root) return
+    const height = savedHeight(COMPOSER_BOX, root.clientWidth)
+    if (height === null) return
+    root.style.minHeight = `${height}px`
     return () => {
       root.style.minHeight = ""
     }
@@ -239,24 +218,40 @@ export function NewThreadComposer({
   // The agent, model and repository of the next visit are not the ones
   // picked here by hand, and an error line or a file adds rows. In pick mode
   // the repository sets the shape, so the box waits for it. A list that
-  // failed every read saves its short box: the next skeleton opens on no
-  // repository too. The hold ends at the first failure, so a list that fails
-  // shows the short composer at once. (A query that is off stays pending, so
-  // only pick mode counts.)
+  // failed every read shows its error line, so it saves no box: the next
+  // skeleton keeps the last good one. The hold ends at the first failure, so
+  // a list that fails shows the short composer at once. (A query that is off
+  // stays pending, so only pick mode counts.)
   const pickMode = mode.kind === "pick"
+  // With no list, the picker has nothing to show, so the error line says so,
+  // and stays through a read again until a list comes.
+  const listFailed = pickMode && repositoryPick.failed
+  // The error line shows one error: a refusal or a failed start comes
+  // before the list error. When the line does not say that the list failed,
+  // the error in the menu is the live alert.
+  const lineSaysListFailed =
+    listFailed && refusal === null && start.error === null
   const listLate =
-    pickMode && repositoryPick.pending && repositoryPick.list.failureCount === 0
+    pickMode &&
+    repositoryPick.pending &&
+    repositoryPick.list.failureCount === 0 &&
+    !listFailed
   const listPending = pickMode && repositoryPick.pending
   const resting =
     picked === null &&
     choice === null &&
     !repoPicked &&
     !listPending &&
+    !listFailed &&
     text === "" &&
     files.uploads.length === 0 &&
     refusal === null &&
     !start.isError
-  useRestingBox(field, resting)
+  useSavedBox(
+    COMPOSER_BOX,
+    () => field.current?.closest<HTMLElement>("[data-slot=composer]"),
+    resting,
+  )
   useRestingFaces(
     agent === undefined
       ? null
@@ -267,6 +262,13 @@ export function NewThreadComposer({
     resting,
   )
   useHeldBox(field, listLate)
+  // With the menu open, the menu keeps the focus (RepositoryPicker).
+  useFocusAfterList(
+    () => field.current,
+    listFailed,
+    repositoryPick.list.data !== undefined,
+    !repoOpen,
+  )
 
   React.useImperativeHandle(
     ref,
@@ -328,6 +330,9 @@ export function NewThreadComposer({
   function submit() {
     if (pending) return
     if (mode.kind === "pick" && repository === null) {
+      // The error line already says that no list came, and the menu would
+      // only say it again.
+      if (listFailed) return
       // No repository yet: ask for one, and a pick sends.
       setAsked("Pick a repository to start the thread")
       setRepoOpen(true)
@@ -435,6 +440,7 @@ export function NewThreadComposer({
             pick={repositoryPick}
             cap={agent.workspace?.maxNetwork ?? "none"}
             open={repoOpen}
+            listErrorLive={!lineSaysListFailed}
             onOpenChange={(open) => {
               setRepoOpen(open)
               if (!open) setAsked(null)
@@ -475,7 +481,19 @@ export function NewThreadComposer({
           />
         </>
       }
-      error={refusal ?? start.error?.message}
+      error={
+        refusal ??
+        start.error?.message ??
+        (lineSaysListFailed ? (
+          <>
+            <span>
+              Couldn’t read the repositories.
+              <RetryStatus list={repositoryPick.list} />
+            </span>
+            <RetryButton list={repositoryPick.list} className="ml-auto" />
+          </>
+        ) : undefined)
+      }
     />
   )
 }

@@ -578,6 +578,9 @@ export function callPhase(step: StreamStep): CallPhase {
 // shows the name of the agent definition (spec 12). A name that is not an SDK
 // name, as of a tool of the SDK itself, stays as it is.
 function definitionToolName(sdkName: string): string {
+  // fromSdkName throws for a name with no SDK prefix, and the error and its
+  // stack cost more than the rest of the event in a long replay.
+  if (!sdkName.startsWith("mcp__")) return sdkName
   try {
     return fromSdkName(sdkName)
   } catch {
@@ -592,7 +595,10 @@ function indexOfStep(
   toolUseId?: string,
 ): number {
   if (step !== null) {
-    const byNumber = steps.findIndex((s) => s.step === step)
+    // From the end: an event is of a recent step, and a number names one
+    // step of a view (step.start keeps the first). A search from the start
+    // made a long turn quadratic.
+    const byNumber = steps.findLastIndex((s) => s.step === step)
     if (byNumber !== -1) return byNumber
   }
   return toolUseId === undefined
@@ -1162,96 +1168,3 @@ export function reduceRunView(view: RunView, frame: RunStreamFrame): RunView {
 
 /** `not_found`: the service answered a 4xx that a new try will not change. */
 export type Connection = "connecting" | "open" | "closed" | "not_found"
-
-const firstRetryMs = 1_000
-const maxRetryMs = 15_000
-
-/**
- * EventSource hides the status of a failed connection. The probe reads it.
- * A 4xx (a missing run, a bad id) will not change on a new try. 408 and 429
- * do, and so does a 5xx or a probe that got no answer.
- */
-export function reconnectAction(status: number | null): "retry" | "stop" {
-  if (status === null) return "retry"
-  if (status === 408 || status === 429) return "retry"
-  return status >= 400 && status < 500 ? "stop" : "retry"
-}
-
-async function probeStatus(url: string): Promise<number | null> {
-  try {
-    const response = await fetch(url, { cache: "no-store" })
-    return response.status
-  } catch {
-    return null
-  }
-}
-
-// EventSource reconnects on its own after a dropped connection, and sends
-// Last-Event-ID. It gives up after a bad status (CLOSED). Then this opens a
-// new one by hand, and passes the last seq as a query parameter.
-export function openStream(options: {
-  url: () => string
-  names: readonly string[]
-  /** A URL to ask for the status before a manual reconnect. */
-  probe?: () => string
-  onFrame: (name: string, event: MessageEvent<string>) => "continue" | "stop"
-  onConnection: (connection: Connection) => void
-}): () => void {
-  let source: EventSource | null = null
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let stopped = false
-  let delay = firstRetryMs
-
-  // The next try waits twice as long as the last, up to maxRetryMs.
-  function scheduleConnect(): void {
-    timer = setTimeout(connect, delay)
-    delay = Math.min(delay * 2, maxRetryMs)
-  }
-
-  function connect(): void {
-    const current = new EventSource(options.url())
-    source = current
-    current.addEventListener("open", () => {
-      delay = firstRetryMs
-      options.onConnection("open")
-    })
-    for (const name of options.names) {
-      current.addEventListener(name, (event) => {
-        if (
-          !(event instanceof MessageEvent) ||
-          typeof event.data !== "string"
-        ) {
-          return
-        }
-        const typed: MessageEvent<string> = event
-        if (options.onFrame(name, typed) === "stop") {
-          stopped = true
-          current.close()
-          options.onConnection("closed")
-        }
-      })
-    }
-    current.addEventListener("error", () => {
-      if (stopped) return
-      options.onConnection("connecting")
-      if (current.readyState !== EventSource.CLOSED) return
-      if (options.probe === undefined) return scheduleConnect()
-      void probeStatus(options.probe()).then((status) => {
-        if (stopped) return
-        if (reconnectAction(status) === "stop") {
-          stopped = true
-          options.onConnection("not_found")
-        } else {
-          scheduleConnect()
-        }
-      })
-    })
-  }
-
-  connect()
-  return () => {
-    stopped = true
-    clearTimeout(timer)
-    source?.close()
-  }
-}

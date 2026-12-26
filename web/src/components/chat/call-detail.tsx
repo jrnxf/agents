@@ -7,10 +7,10 @@ import {
   terminalView,
   type DiffView,
   type StreamStep,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 
 import { DiffBlock } from "./diff-block"
-import { IoBlock, inputText, showsError } from "./steps"
+import { IoBlock, inputText, PlanBlock, planText, showsError } from "./steps"
 import { TerminalBlock } from "./terminal-block"
 
 import type * as React from "react"
@@ -98,10 +98,14 @@ export function CallDetail({
   if (diff !== null && diff.text !== null) {
     return withAction(<DiffBlock view={diff.view} text={diff.text} />)
   }
+  // The plan of an ExitPlanMode call is Markdown, so it shows formatted.
+  const plan = planText(step)
   const input = inputText(step)
   return (
     <div className="flex flex-col gap-2">
-      {input && withAction(<IoBlock label="Input" value={input} />)}
+      {plan !== null
+        ? withAction(<PlanBlock plan={plan} />)
+        : input && withAction(<IoBlock label="Input" value={input} />)}
       {step.output !== null && (
         <IoBlock
           label="Output"

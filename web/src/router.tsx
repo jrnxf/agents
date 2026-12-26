@@ -12,12 +12,13 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
+import { devicesQuery } from "@/api/access"
 import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
 import { startPlanLimits } from "@/api/limits"
-import { appChooseFolder, appSettings, appTrust } from "@/api/new-thread-ports"
+import { appChooseFolder, appSettings } from "@/api/new-thread-ports"
 import {
   chipAgents,
   openingAgent,
@@ -40,6 +41,7 @@ import {
   queryClient,
   recentQuery,
   repositoriesQuery,
+  repositoryMarksQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -61,6 +63,7 @@ import {
   TicketsScreenSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
+import { pushKeyQuery } from "@/components/notifications-setting"
 import { PageHeader, ScreenError } from "@/components/page"
 import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
@@ -215,7 +218,6 @@ function NewThreadBody({
       <ProtocolNewThreadPage
         client={client}
         settings={appSettings}
-        trust={appTrust}
         chooseFolder={appChooseFolder}
         down={down}
       />
@@ -480,7 +482,10 @@ const runRoute = createRoute({
       queryClient.ensureQueryData(agentsQuery),
     ])
   },
-  pendingComponent: RunSkeleton,
+  pendingComponent: function RunRoutePending() {
+    const { runId } = runRoute.useParams()
+    return <RunSkeleton faceKey={runId} />
+  },
   errorComponent: ({ error }) => (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader title="Run" />
@@ -725,12 +730,24 @@ const machineRoute = createRoute({
   component: MachinesScreen,
 })
 
+// The loader waits up to 100ms for the reads of the lower groups too.
+async function loadSettingsReads(client: typeof queryClient): Promise<void> {
+  if (!readsHost) return
+  const reads = Promise.allSettled([
+    client.ensureQueryData(devicesQuery),
+    client.ensureQueryData(repositoryMarksQuery),
+    client.ensureQueryData(pushKeyQuery),
+  ])
+  await Promise.race([reads, new Promise((ok) => setTimeout(ok, 100))])
+}
+
 // The settings live in this browser. The loader waits a moment for the ACP
 // agents of the runner, and never long enough for a pending screen.
 const settingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/settings",
-  loader: () => loadAcpAgents(queryClient),
+  loader: () =>
+    Promise.all([loadAcpAgents(queryClient), loadSettingsReads(queryClient)]),
   component: SettingsScreen,
 })
 
@@ -824,7 +841,7 @@ const shellTableRoutes = [
 // --- The phone home list (thread screens issue 09) --------------------------
 // On the phone each new thread entry (compose, the sheet, the palette and
 // the N key) opens the new thread here, so the home list stays under it in
-// the push stack. The deep link `agents://threads/new` opens it too, and a
+// the push stack. The deep link `tiller://threads/new` opens it too, and a
 // wide window shows the same page as `/`.
 const phoneNewThreadRoute = createRoute({
   getParentRoute: () => shellRoute,

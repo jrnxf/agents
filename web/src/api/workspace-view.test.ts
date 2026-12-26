@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import { quotaOf, repositoryRows } from "./workspace-view"
 
-import type { ThreadGroup } from "@jrnxf/agents/chat/client"
+import type { ThreadGroup } from "@jrnxf/tiller/chat/client"
 import type { ApiPlanWindow, UsageResponse } from "@platform/http/api-types"
 
 function usage(window: Partial<ApiPlanWindow> | null): UsageResponse {

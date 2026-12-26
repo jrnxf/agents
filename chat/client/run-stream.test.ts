@@ -6,7 +6,6 @@ import {
   LIVE_OUTPUT_CHARS,
   callPhase,
   initialRunView,
-  reconnectAction,
   reduceRunView,
   type RunStreamFrame,
   type RunView,
@@ -1458,18 +1457,5 @@ describe("reduceRunView end", () => {
     expect(view.ended).toBe(true)
     expect(view.openStep).toBeNull()
     expect(view.steps.map((s) => s.status)).toEqual(["stopped"])
-  })
-})
-
-describe("reconnectAction", () => {
-  test("stops on a permanent client error and retries the rest", () => {
-    for (const status of [400, 403, 404, 410]) {
-      expect(reconnectAction(status)).toBe("stop")
-    }
-    for (const status of [200, 408, 429, 500, 502, 503]) {
-      expect(reconnectAction(status)).toBe("retry")
-    }
-    // The probe did not reach the service.
-    expect(reconnectAction(null)).toBe("retry")
   })
 })

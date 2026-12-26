@@ -1,7 +1,7 @@
 -- Up Migration
 -- The approved run profiles (docs/specs/run-profile/spec.md 3.2). A profile
--- is the two files .agents/profile.jsonc (or profile.json) and
--- .agents/Containerfile at the head of the default branch. The owner approves
+-- is the two files .tiller/profile.jsonc (or profile.json) and
+-- .tiller/Containerfile at the head of the default branch. The owner approves
 -- their exact content, and the approval pins the hash of the two files.
 --
 -- One row for each approved content of a repository. A row is never changed,

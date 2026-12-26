@@ -51,8 +51,8 @@ test.beforeAll(async () => {
   runner = await startFakeRunner({ threads: [shared] })
   hidden = await startHiddenApp({
     env: {
-      AGENTS_DESKTOP_RUNNER_SOCKET: runner.path,
-      AGENTS_DESKTOP_HUB_CA: hub.ca,
+      TILLER_DESKTOP_RUNNER_SOCKET: runner.path,
+      TILLER_DESKTOP_HUB_CA: hub.ca,
     },
   })
   page = hidden.page
@@ -83,16 +83,19 @@ test("the list of a paired Mac app shows the threads of the hub", async () => {
   await expect(row(other.id)).toContainText("Rename the upload queue")
   await expect(row(shared.id)).toBeVisible()
 
-  // The list and its stream reached the hub through the bridge.
+  // The list and its stream reached the hub through the bridge. The rows
+  // can show before the stream request lands, so the check waits for it.
   const credential = hub.issued.at(-1)
   for (const path of ["/v1/threads", "/v1/threads/events"]) {
-    expect(
-      hub.calls.some(
-        (call) =>
-          call.method === "GET" &&
-          call.path.split("?")[0] === path &&
-          call.authorization === `Bearer ${credential}`,
-      ),
-    ).toBe(true)
+    await expect
+      .poll(() =>
+        hub.calls.some(
+          (call) =>
+            call.method === "GET" &&
+            call.path.split("?")[0] === path &&
+            call.authorization === `Bearer ${credential}`,
+        ),
+      )
+      .toBe(true)
   }
 })

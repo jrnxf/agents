@@ -4,7 +4,7 @@
 // Images go as base64 blocks. Other files go into the sandbox, and the text
 // of the message gets one `Attached:` line for each.
 
-import { imageBlock, plainName } from "@jrnxf/agents/chat/server"
+import { imageBlock, plainName } from "@jrnxf/tiller/chat/server"
 
 import {
   chatTotalsIn,
@@ -27,7 +27,7 @@ import { attachmentLimits, formatBytes } from "./limits"
 import { ATTACHMENTS_DIR, cleanName, suffixed } from "./name"
 import { UploadError, type AttachmentStore } from "./store"
 
-import type { ImageBlock, MessageAttachments } from "@jrnxf/agents/chat/server"
+import type { ImageBlock, MessageAttachments } from "@jrnxf/tiller/chat/server"
 import type { UUID } from "node:crypto"
 import type { PoolClient } from "pg"
 

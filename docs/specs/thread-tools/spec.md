@@ -49,7 +49,7 @@ The spec is a success when all of these are true:
 | "Merge #n" and "Merge when green" are buttons with `disabled` set | `web/src/components/thread/thread-panel.tsx` |
 | The panel lists child threads from the joined list of summaries, by `parent`. A row of the sidebar shows a child count with a fork icon, from `childCounts` | `chat/client/thread-panel.ts` (`childThreadsOf`), `chat/client/threads/join.ts` line 99, `web/src/components/thin-sidebar.tsx` lines 326 to 329 |
 | The fold of a turn says "· 1 child thread" from "the tool call of the turn that started the child". That is a gap of this spec | [Thread screens](../thread-screens/spec.md) section 5.14 |
-| A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME`, a placeholder until the task of the final name | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
+| A link into a thread has the form `<scheme>://threads/<thread id>`. The scheme is `LINK_SCHEME` (`tiller`) | `desktop/contract.ts`, `desktop/identity.ts`, [desktop shell](../desktop-shell/spec.md) section 5.19 |
 | The settings of the runner live on the runner, behind its settings path (section 5.11). A row whose field the runner leaves out reads "Needs a newer runner" | `chat/client/runner-settings.ts`, [desktop shell](../desktop-shell/spec.md) section 5.24 |
 
 ### 2.2 The Agent SDK
@@ -202,8 +202,8 @@ allowedTools: ["mcp__thread__*", "mcp__pr__*"],
 
 **Codex and ACP (the drivers spec).** The same URL and token, in the form of each provider:
 
-- Codex: `mcp_servers.agents_thread`, `mcp_servers.agents_pr` and `mcp_servers.agents_chat` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4). The prefix keeps each name apart from a server of the owner's own Codex config, which Codex would merge it into, as T3 Code names its server `t3-code`. The map of the driver takes the prefix off, so a call reads as `mcp__thread__start` in the events.
-- ACP: an `http` entry of `mcpServers` in `session/new` when the agent says it takes HTTP. Else a stdio entry that starts the bridge: the runner binary with the argument `mcp-bridge`. The URL and the token go in the `env` of that entry, as `AGENTS_MCP_URL` and `AGENTS_MCP_TOKEN`. That environment belongs to the bridge process only. The bridge relays each JSON-RPC line from stdin to the tool server and each answer back to stdout, as `acp-mcp-bridge` of T3 Code does.
+- Codex: `mcp_servers.tiller_thread`, `mcp_servers.tiller_pr` and `mcp_servers.tiller_chat` with `url`, `http_headers = { Authorization = "Bearer …" }` and `tool_timeout_sec = 3900`, in the `config` map of each `thread/start` and each `thread/resume`. Never on the command line of `codex` (no `-c` flags), so rule 3 holds. T3 Code does this (section 2.4). The prefix keeps each name apart from a server of the owner's own Codex config, which Codex would merge it into, as T3 Code names its server `t3-code`. The map of the driver takes the prefix off, so a call reads as `mcp__thread__start` in the events.
+- ACP: an `http` entry of `mcpServers` in `session/new` when the agent says it takes HTTP. Else a stdio entry that starts the bridge: the runner binary with the argument `mcp-bridge`. The URL and the token go in the `env` of that entry, as `TILLER_MCP_URL` and `TILLER_MCP_TOKEN`. That environment belongs to the bridge process only. The bridge relays each JSON-RPC line from stdin to the tool server and each answer back to stdout, as `acp-mcp-bridge` of T3 Code does.
 
 ### 5.5 The tool set
 
@@ -334,7 +334,7 @@ The new commands `pr.merge`, `pr.ready` and `pr.fix` hold the thread, the reposi
 
 ### 5.10 References to other threads
 
-**The form.** A reference is the link of a thread in the text of a message, as a Markdown link with the title as its label: `[Fix the login bug](<scheme>://threads/<thread id>)`. The scheme is `LINK_SCHEME` of the desktop shell, until the task of the final name.
+**The form.** A reference is the link of a thread in the text of a message, as a Markdown link with the title as its label: `[Fix the login bug](<scheme>://threads/<thread id>)`. The scheme is `LINK_SCHEME` of the desktop shell (`tiller`).
 
 - The composer gets a mention picker: `@` opens a list of threads by title, from the joined list of the desktop shell. A pick puts the link in the text. The composer and the message show it as a chip with the title. The list shows the files of the thread's folder after the threads (thread screens spec 5.17). A file goes into the text as its path, not as a chip.
 - A link that the owner pastes becomes a chip too, as T3 Code does (section 2.4).
@@ -436,7 +436,7 @@ The owner made each of these picks on 2026-12-21. "Who does this" names the prod
 | **Picked** | **One HTTP MCP server in the runner process. A bearer token for each thread in the MCP config of the agent. A stdio bridge for ACP agents that take only stdio** | One server serves each provider: Claude and Codex both take an HTTP MCP server with headers (sections 2.2 and 2.3). The token names the thread, so a handler knows its caller (rule 2). `mcpServersDelivery: "initialize"` keeps the token off the command line (rule 3) | T3 Code, for Claude, Codex and ACP (section 2.4) |
 | Lost | An in-process MCP server for each thread in the Claude driver (`createSdkMcpServer`) | No token and no port. It works for Claude only. Codex and ACP each need another path, so the drivers spec builds the server a second time | Not seen in the products checked |
 | Lost | A stdio MCP server, `agents mcp`, that the agent starts | One path for each provider. The token rides in the environment of the server process. More processes: one for each thread | T3 Code uses this only as the ACP bridge, in front of its HTTP server |
-| Lost | A CLI that the agent runs in its shell | No MCP. Each call is a shell call with an approval in `default` mode. The screens see a Bash step, not a child | The `agents runs` skill of this repository. Not seen in the products checked |
+| Lost | A CLI that the agent runs in its shell | No MCP. Each call is a shell call with an approval in `default` mode. The screens see a Bash step, not a child | The `tiller runs` skill of this repository. Not seen in the products checked |
 
 ### 7.2 Who reads GitHub on the Mac, with which sign-in
 

@@ -3,7 +3,7 @@
 // window is at 92%, so a fake Claude thread shows the composer line. The
 // Codex weekly window has the highest weekly use, so the Workspace row
 // reads "41%", and the Usage row "Codex 41% of week". Each reset time counts from the read.
-import type { LimitsAnswer } from "@jrnxf/agents/chat/protocol"
+import type { LimitsAnswer } from "@jrnxf/tiller/chat/protocol"
 
 import type { FakeModule } from "./http"
 

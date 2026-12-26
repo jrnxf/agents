@@ -43,9 +43,10 @@ import {
 import { useUploads } from "@/hooks/use-uploads"
 import { cn } from "@/lib/utils"
 
-import type { RunView as RunStream, RunSteer } from "@jrnxf/agents/chat/client"
+import type { RunView as RunStream, RunSteer } from "@jrnxf/tiller/chat/client"
 import type {
   ApiRun,
+  ApiRunState,
   ApiSkill,
   SteerRunRequest,
 } from "@platform/http/api-types"
@@ -86,14 +87,107 @@ function chatFiles(run: ApiRun, view: RunStream, live: boolean): Sized[] {
   ]
 }
 
+/** The face of the run composer: its mode, its placeholder, which can wrap
+ *  on a narrow phone, and whether it shows the Skills button. The composer
+ *  and the run skeleton both draw it. */
+export type RunComposerFace = {
+  mode: ComposerMode
+  placeholder: string
+  skills: boolean
+}
+
+/** The mode of the run composer in each run state. */
+export function composerMode(state: ApiRunState): ComposerMode {
+  if (state === "running" || state === "queued") return "steer"
+  return state === "waiting" ? "note" : "follow-up"
+}
+
+/** The placeholder of the run composer. */
+export function composerPlaceholder(
+  mode: ComposerMode,
+  skills: boolean,
+): string {
+  if (mode === "note") return "Add a note. It goes with your answer."
+  if (mode === "follow-up") return "Ask for more."
+  return skills ? "Steer the agent. Type / for a skill." : "Steer the agent."
+}
+
+/** The field of the run composer keeps the height of its longest
+ *  placeholder, the note, in every mode: two lines under 335px and three
+ *  under 203px. So a mode change and the skeleton never move it. */
+export const RUN_FIELD =
+  "max-[20.9375rem]:min-h-16.5 max-[12.6875rem]:min-h-22.5"
+
+/** The face of the run composer of a run in a state. */
+export function runComposerFace(
+  run: ApiRun,
+  state: ApiRunState,
+): RunComposerFace {
+  // A run with no workspace has no skills: its slash rule knows none, so
+  // the composer offers no skill menu.
+  const skills = run.workspace !== null
+  const mode = composerMode(state)
+  return { mode, placeholder: composerPlaceholder(mode, skills), skills }
+}
+
+/**
+ * True when an ended run takes a follow-up from its page (interactive
+ * session spec 5.2): only the tip of a chat, never a ticket run, and not
+ * after its workspace went. The route checks the rest, such as a newer run.
+ */
+export function runGoesOn(
+  run: ApiRun,
+  state: ApiRunState,
+  tip: boolean,
+): boolean {
+  return (
+    (state === "succeeded" || state === "failed" || state === "cancelled") &&
+    run.trigger.kind !== "ticket" &&
+    tip &&
+    // An agent with no workspace goes on too. The route refuses the rest.
+    (run.workspace === null || run.workspace.state !== "removed")
+  )
+}
+
+/** True when the run page shows a composer: a live or queued run, or an
+ *  ended run that goes on. */
+export function runHasComposer(
+  run: ApiRun,
+  state: ApiRunState,
+  tip: boolean,
+): boolean {
+  return (
+    state === "running" ||
+    state === "waiting" ||
+    state === "queued" ||
+    runGoesOn(run, state, tip)
+  )
+}
+
+/** True when `runId` is the tip of its chat: the run that the API names,
+ *  else the newest run. */
+export function isChatTip(
+  runId: string,
+  chain: readonly { id: string }[],
+  tip: string | null | undefined,
+): boolean {
+  return tip == null
+    ? chain.length === 0 || chain.at(-1)?.id === runId
+    : tip === runId
+}
+
 export function Composer({
   run,
-  mode,
+  state,
   view,
+  onRest,
 }: {
   run: ApiRun
-  mode: ComposerMode
+  state: ApiRunState
   view: RunStream
+  /** Gets true while the composer is at rest, and false while it is not:
+   *  the run skeleton keeps the composer height of a rest (kept-face.ts). */
+  onRest?: (rest: boolean) => void
 }) {
   const cancel = useCancelRun(run.id)
   const steer = useSteerRun(run.id)
@@ -104,9 +198,7 @@ export function Composer({
   const field = React.useRef<HTMLTextAreaElement>(null)
   const skillMenu = React.useRef<SkillMenuHandle>(null)
   const menuId = React.useId()
-  // A run with no workspace has no skills: its slash rule knows none, so
-  // the composer offers no skill menu.
-  const hasSkills = run.workspace !== null
+  const { mode, placeholder, skills: hasSkills } = runComposerFace(run, state)
 
   const [skill, setSkill] = React.useState<string | null>(null)
   // The slash word that the owner types, or null when the menu is closed.
@@ -289,14 +381,6 @@ export function Composer({
     })
   }
 
-  const placeholder =
-    mode === "note"
-      ? "Add a note. It goes with your answer."
-      : mode === "steer"
-        ? hasSkills
-          ? "Steer the agent. Type / for a skill."
-          : "Steer the agent."
-        : "Ask for more."
   const label =
     mode === "note"
       ? "Note for your answer"
@@ -319,6 +403,24 @@ export function Composer({
           },
         }
 
+  const queueShown =
+    live &&
+    (queueOutgoing !== null || queueShows(queue.queued, queue.held, view.notes))
+  // At rest, the composer has the height that the run skeleton keeps
+  // (kept-face.ts): no text, skill, attachment, queue, menu or error line.
+  const rest =
+    text === "" &&
+    skill === null &&
+    uploads.length === 0 &&
+    menu === null &&
+    !queueShown &&
+    refusal === null &&
+    error === null
+  React.useEffect(() => {
+    onRest?.(rest)
+  }, [onRest, rest])
+  // A composer that goes is at rest: the page shows none.
+  React.useEffect(() => () => onRest?.(true), [onRest])
   return (
     <ComposerShell
       value={text}
@@ -340,6 +442,7 @@ export function Composer({
       files={{ add: files.add }}
       textarea={{
         ref: field,
+        className: RUN_FIELD,
         "aria-autocomplete": "list",
         "aria-controls": menu !== null ? menuId : undefined,
         "aria-activedescendant": menu !== null ? activeOption : undefined,
@@ -371,28 +474,24 @@ export function Composer({
             />
           )}
           {/* An ended run has nothing left to send now (spec 5.3). */}
-          {live &&
-            (queueOutgoing !== null ||
-              queueShows(queue.queued, queue.held, view.notes)) && (
-              <ComposerQueue
-                queued={queue.queued}
-                label="queued for the next step"
-                held={queue.held}
-                notes={view.notes}
-                outgoing={queueOutgoing}
-                sendNow={{
-                  run: (id) => sendNow.mutate(id),
-                  pending: sendNow.isPending
-                    ? (sendNow.variables ?? null)
-                    : null,
-                  can: mode === "steer",
-                }}
-                remove={{
-                  run: (id) => remove.mutate(id),
-                  pending: remove.isPending ? (remove.variables ?? null) : null,
-                }}
-              />
-            )}
+          {queueShown && (
+            <ComposerQueue
+              queued={queue.queued}
+              label="queued for the next step"
+              held={queue.held}
+              notes={view.notes}
+              outgoing={queueOutgoing}
+              sendNow={{
+                run: (id) => sendNow.mutate(id),
+                pending: sendNow.isPending ? (sendNow.variables ?? null) : null,
+                can: mode === "steer",
+              }}
+              remove={{
+                run: (id) => remove.mutate(id),
+                pending: remove.isPending ? (remove.variables ?? null) : null,
+              }}
+            />
+          )}
         </>
       }
       attachments={

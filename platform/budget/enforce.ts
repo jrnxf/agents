@@ -46,7 +46,7 @@ import {
 } from "./rules"
 import { planBudgetWindow } from "./samples"
 
-import type { ApprovalField, StoredEvent } from "@jrnxf/agents/chat/protocol"
+import type { ApprovalField, StoredEvent } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"

@@ -4,14 +4,14 @@
 // the items as data, and agents/mail/digest.tsx renders the HTML part and the
 // text part, so every digest has the same look.
 
-import { defineTool } from "@jrnxf/agents/define"
+import { defineTool } from "@jrnxf/tiller/define"
 import {
   mailConfig,
   publicOrigin,
   renderMailHtml,
   runLink,
   type MailConfig,
-} from "@jrnxf/agents/mail"
+} from "@jrnxf/tiller/mail"
 import { createTransport } from "nodemailer"
 import { createElement } from "react"
 import { z } from "zod"

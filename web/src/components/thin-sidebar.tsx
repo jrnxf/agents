@@ -18,31 +18,30 @@ import {
   modelLabel,
   providerLabelOf,
   needsYouGroups,
+  type OpenCard,
   type OwnerLabel,
+  seenSeqOf,
   repositoryLabel,
   thinStatusOf,
   threadTree,
   titleOf,
   treeRowIds,
   type ListThread,
+  type ThinStatus,
   type ThreadGroup,
-  type ThreadListSnapshot,
   type TreeNode,
-} from "@jrnxf/agents/chat/client"
+} from "@jrnxf/tiller/chat/client"
 import { Link, useNavigate } from "@tanstack/react-router"
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import {
   ChevronDownIcon,
   GitForkIcon,
   InboxIcon,
-  Maximize2Icon,
-  Minimize2Icon,
-  SearchIcon,
   Settings2Icon,
-  SquarePenIcon,
 } from "lucide-react"
 import * as React from "react"
 
-import { useReportInView, useThreadListSnapshot } from "@/app/thread-list"
+import { useReportShown, useThreadListSnapshot } from "@/app/thread-list"
 import {
   BandLead,
   bandsOpenMs,
@@ -55,20 +54,16 @@ import {
   useRowCommands,
   type FullList,
 } from "@/components/full-list"
-import {
-  newThreadPage,
-  newThreadTo,
-  type WorkspacePath,
-} from "@/components/nav"
+import { type WorkspacePath } from "@/components/nav"
 import { PlaceChip } from "@/components/place-chip"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
-import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
-import { SidebarTop } from "@/components/window-bar"
-import { reducedMotion, useIsPhone } from "@/hooks/use-media-query"
-import { useClock } from "@/lib/clock"
+import { SearchRow, SidebarTop } from "@/components/window-bar"
+import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
+import { reducedMotion } from "@/hooks/use-media-query"
+import { useClockValue } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
 import { cn } from "@/lib/utils"
 
@@ -163,20 +158,31 @@ const statusTone: Record<string, string> = {
   idle: "text-muted-foreground",
 }
 
+/**
+ * The status of a row as one string, so the clock draws the row status
+ * again only when its text changes ("18m" once a minute).
+ */
+function statusKey(status: ThinStatus | null): string {
+  return status === null ? "" : JSON.stringify(status)
+}
+
+function statusOfKey(key: string): ThinStatus | null {
+  return key === "" ? null : (JSON.parse(key) as ThinStatus)
+}
+
 /** The state of a row at its end: live with its ring and age, or failed. */
 export function RowStatus({
   thread,
-  snapshot,
+  openCard,
 }: {
   thread: ListThread
-  snapshot: ThreadListSnapshot
+  /** The open card of the thread (`ThreadListSnapshot.openCards`), or null. */
+  openCard: OpenCard | null
 }) {
-  const now = useClock()
-  const status = thinStatusOf(
-    thread.summary,
-    snapshot.openCards.get(thread.summary.id) ?? null,
-    now,
+  const key = useClockValue((now) =>
+    statusKey(thinStatusOf(thread.summary, openCard, now)),
   )
+  const status = statusOfKey(key)
   if (status === null) return null
   return (
     <span
@@ -257,9 +263,15 @@ function KidsCount({ kids }: { kids: number }) {
   )
 }
 
-function ThinRow({
+/**
+ * A row of the list. It gets only its own data, never the whole snapshot,
+ * and it is memoized: a change to one thread draws one row again, not
+ * each row of the list.
+ */
+const ThinRow = React.memo(function ThinRow({
   thread,
-  snapshot,
+  openCard,
+  seenSeq,
   selected,
   marked,
   banded,
@@ -268,13 +280,17 @@ function ThinRow({
   holds,
   kids,
   fold,
-  actions,
+  onToggleFold,
+  rowActions,
   muted,
   onNavigate,
   onOpen,
 }: {
   thread: ListThread
-  snapshot: ThreadListSnapshot
+  /** The open card of the thread (`ThreadListSnapshot.openCards`), or null. */
+  openCard: OpenCard | null
+  /** The seen mark of the thread (`seenSeqOf`). */
+  seenSeq: number
   selected: boolean
   /** The keyboard mark of the full list is on this row. */
   marked: boolean
@@ -293,18 +309,22 @@ function ThinRow({
    * it, the child count is the button that opens and closes the fold.
    * Without it (the "Needs you" filter), the rows are flat and no count shows.
    */
-  fold?: { open: boolean; controls: string; onToggle: () => void }
-  actions: React.ReactNode
+  fold?: "open" | "closed"
+  /** Opens or closes the fold of the row with this id. */
+  onToggleFold?: (id: string) => void
+  /** The actions at the right of the row (`SidebarSlots.rowActions`). */
+  rowActions?: (thread: ListThread) => React.ReactNode
   muted: boolean
   onNavigate?: () => void
   /** Opens a thread from the full list: the list shrinks first. */
   onOpen: (id: string) => void
 }) {
   const { summary } = thread
-  const rowBand = useRowBand(thread, snapshot, banded || filtered)
+  const rowBand = useRowBand(thread, seenSeq, openCard, banded || filtered)
   const band = banded ? rowBand : null
   // The filter of a thin list: the row shows part 3 under its two lines.
   const owner = !banded && filtered ? (rowBand?.owner ?? null) : null
+  const actions = rowActions?.(thread)
   return (
     <div
       data-slot="thread-row"
@@ -356,7 +376,7 @@ function ThinRow({
               {engineText(thread)}
             </span>
           </span>
-          <RowStatus thread={thread} snapshot={snapshot} />
+          <RowStatus thread={thread} openCard={openCard} />
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (
@@ -377,19 +397,17 @@ function ThinRow({
           </span>
         </span>
         {owner !== null && <OwnerLine owner={owner} />}
-        {band !== null && (
-          <BandLead thread={thread} snapshot={snapshot} band={band} />
-        )}
+        {band !== null && <BandLead openCard={openCard} band={band} />}
       </Link>
       {kids > 0 && fold !== undefined && (
         <button
           type="button"
           data-slot="row-kids"
-          aria-expanded={fold.open}
-          aria-controls={fold.open ? fold.controls : undefined}
+          aria-expanded={fold === "open"}
+          aria-controls={fold === "open" ? childrenIdOf(summary.id) : undefined}
           aria-label={kidsLabel(kids)}
-          title={`${fold.open ? "Hide" : "Show"} ${kidsLabel(kids)}`}
-          onClick={fold.onToggle}
+          title={`${fold === "open" ? "Hide" : "Show"} ${kidsLabel(kids)}`}
+          onClick={() => onToggleFold?.(summary.id)}
           className={cn(
             kidsChip,
             "absolute top-[26px] left-2 outline-none group-has-data-muted/row:opacity-55 before:absolute before:-inset-1 hover:bg-fg10 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
@@ -422,6 +440,11 @@ function ThinRow({
       )}
     </div>
   )
+})
+
+/** The id of the box of the children of a row, for `aria-controls`. */
+function childrenIdOf(id: string): string {
+  return `thread-children-${id}`
 }
 
 type RowFold = React.ComponentProps<typeof ThinRow>["fold"]
@@ -447,12 +470,14 @@ function TreeRows({
   ) => React.ReactNode
 }) {
   const id = node.thread.summary.id
-  const childrenId = `thread-children-${id}`
+  const childrenId = childrenIdOf(id)
   const open = folds !== null && !folds.folds.has(id)
   const fold: RowFold =
     folds === null || node.children.length === 0
       ? undefined
-      : { open, controls: childrenId, onToggle: () => folds.toggle(id) }
+      : open
+        ? "open"
+        : "closed"
   return (
     <>
       {renderRow(node.thread, fold, node.children.length)}
@@ -559,6 +584,40 @@ function SkeletonRows() {
   )
 }
 
+/**
+ * An item of the virtual list: a group header, or a top-level row with its
+ * open children under it (one item, so the tree lines stay in one box).
+ */
+type ListItem =
+  | {
+      kind: "group"
+      key: string
+      group: ThreadGroup
+      folded: boolean
+      /** The index of the last item of the group. */
+      last: number
+    }
+  | {
+      kind: "node"
+      key: string
+      node: TreeNode
+      /** The ids of the rows of the item in view: the row and its open children. */
+      rows: readonly string[]
+    }
+
+/**
+ * The height of an item before the list measures it. Each group header has
+ * the gap over it, the first one too (the list moves up by the gap), so a
+ * header that moves to the top keeps the height that the list measured.
+ */
+function estimateOf(item: ListItem | undefined): number {
+  if (item === undefined) return 52
+  // A node draws its row and each child row under an open fold: an estimate
+  // of one row puts the end of the list short until the user scrolls by it.
+  if (item.kind === "node") return 52 * Math.max(1, item.rows.length)
+  return 36
+}
+
 /** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
 export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
@@ -598,8 +657,6 @@ export function ThinSidebar({
   fullList?: FullList
   className?: string
 }) {
-  // The phone opens the new thread above its home list (issue 09).
-  const phone = useIsPhone()
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds(FOLDS_KEY)
   const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
@@ -612,8 +669,6 @@ export function ThinSidebar({
     [needsOnly, snapshot.groups, snapshot.needsYou],
   )
   const needsCount = snapshot.needsYou.size
-  const palette = keyRow("palette").chord
-  const fullKey = keyRow("full-list").chord
   const navigate = useNavigate()
   const banded = fullList?.mounted ?? false
   const full = fullList?.full ?? false
@@ -630,16 +685,16 @@ export function ThinSidebar({
   // bands to open, because the cards below the first one move down.
   const navRef = React.useRef<HTMLElement>(null)
   const scrolledFull = React.useRef(false)
+  // Brings a row into view. A row out of view is not in the page: the list
+  // scrolls to its item first. The virtual list below sets it.
+  const scrollToRow = React.useRef<(id: string) => void>(() => undefined)
   React.useEffect(() => {
     if (!full) {
       scrolledFull.current = false
       return
     }
     if (mark === null) return
-    const scroll = () =>
-      navRef.current
-        ?.querySelector(`[data-slot="thin-row"][data-thread="${mark}"]`)
-        ?.scrollIntoView({ block: "nearest" })
+    const scroll = () => scrollToRow.current(mark)
     if (scrolledFull.current) {
       scroll()
       return
@@ -684,15 +739,45 @@ export function ThinSidebar({
       ),
     [groups, needsOnly],
   )
-  const rowIds = React.useMemo(
-    () =>
-      groups
-        .filter((group) => !folds.has(group.key))
-        .flatMap((group) =>
-          treeRowIds(trees.get(group.key) ?? [], childFolds.folds),
-        ),
-    [groups, folds, trees, childFolds.folds],
-  )
+  // The list as flat items, for the virtual list: only the items in view
+  // are in the page.
+  const { items, indexOfKey, itemOfRow, rowIds } = React.useMemo(() => {
+    const items: ListItem[] = []
+    for (const group of groups) {
+      const folded = folds.has(group.key)
+      const header: ListItem = {
+        kind: "group",
+        key: `group:${group.key}`,
+        group,
+        folded,
+        last: items.length,
+      }
+      items.push(header)
+      if (!folded) {
+        for (const node of trees.get(group.key) ?? []) {
+          items.push({
+            kind: "node",
+            key: `${node.thread.source}:${node.thread.summary.id}`,
+            node,
+            rows: treeRowIds([node], childFolds.folds),
+          })
+        }
+      }
+      header.last = items.length - 1
+    }
+    const indexOfKey = new Map<string, number>()
+    const itemOfRow = new Map<string, number>()
+    const rowIds: string[] = []
+    for (const [index, item] of items.entries()) {
+      indexOfKey.set(item.key, index)
+      if (item.kind !== "node") continue
+      for (const id of item.rows) {
+        itemOfRow.set(id, index)
+        rowIds.push(id)
+      }
+    }
+    return { items, indexOfKey, itemOfRow, rowIds }
+  }, [groups, folds, trees, childFolds.folds])
   // A fold that hides the marked row moves the mark to the folded parent, so
   // the keys never act on a row that is not in view.
   const markHidden = React.useMemo(() => {
@@ -723,8 +808,6 @@ export function ThinSidebar({
     }
     return null
   }, [selectedThread, groups, folds, trees, childFolds.folds])
-  // The rows in view get their tail streams first (spec 5.10).
-  useReportInView(navRef, snapshot.loaded ? rowIds : [])
   // A link of the sidebar shrinks the list, and its page opens under it.
   const onRowNavigate = React.useCallback(() => {
     shrink?.()
@@ -771,6 +854,142 @@ export function ThinSidebar({
     if (full) navRef.current?.focus({ preventScroll: true })
   }, [full])
 
+  // The list in the page: the items in view and a few more. The item that
+  // holds the focus stays in the page, so the focus and an open row menu
+  // do not drop when the list scrolls or changes. A ref, not state: a
+  // render at the focus of a press would swap the plain ⋯ button of the row
+  // menu before the release, and the click would go nowhere. The list reads
+  // the ref at its next scroll or change, the first time that the item can
+  // leave the view.
+  const pinned = React.useRef<string | null>(null)
+  const rangeExtractor = React.useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indexes = defaultRangeExtractor(range)
+      const key = pinned.current
+      const index = key === null ? -1 : (indexOfKey.get(key) ?? -1)
+      if (index < 0 || indexes.includes(index)) return indexes
+      return [...indexes, index].toSorted((a, b) => a - b)
+    },
+    [indexOfKey],
+  )
+  // The top of the list in the nav, under the "Needs you" row.
+  const [listTop, setListTop] = React.useState(0)
+  const listRef = React.useCallback((node: HTMLDivElement | null) => {
+    if (node !== null) setListTop(node.offsetTop)
+  }, [])
+  const estimateSize = React.useCallback(
+    (index: number) => estimateOf(items[index]),
+    [items],
+  )
+  const getItemKey = React.useCallback(
+    (index: number) => items[index]?.key ?? index,
+    [items],
+  )
+  // oxlint-disable-next-line react/incompatible-library -- the app has no React Compiler, and the list draws again on each scroll by design
+  const virtualizer = useVirtualizer({
+    count: snapshot.loaded ? items.length : 0,
+    getScrollElement: () => navRef.current,
+    estimateSize,
+    getItemKey,
+    overscan: 6,
+    scrollMargin: listTop,
+    rangeExtractor,
+  })
+  const virtualItems = virtualizer.getVirtualItems()
+  React.useLayoutEffect(() => {
+    scrollToRow.current = (id) => {
+      const find = () =>
+        navRef.current?.querySelector(
+          `[data-slot="thin-row"][data-thread="${CSS.escape(id)}"]`,
+        )
+      const row = find()
+      if (row !== null && row !== undefined) {
+        row.scrollIntoView({ block: "nearest" })
+        return
+      }
+      const index = itemOfRow.get(id)
+      if (index === undefined) return
+      virtualizer.scrollToIndex(index, { align: "auto" })
+      // A child row sits below the top of its item.
+      requestAnimationFrame(() => find()?.scrollIntoView({ block: "nearest" }))
+    }
+  })
+  // The rows in view get their tail streams first (spec 5.10).
+  const shown: string[] = []
+  const range = virtualizer.range
+  if (range !== null) {
+    for (let index = range.startIndex; index <= range.endIndex; index++) {
+      const item = items[index]
+      if (item?.kind === "node") shown.push(...item.rows)
+    }
+  }
+  useReportShown(shown)
+
+  // "Open" on a repository row (spec 5.13): the list that shows scrolls to
+  // the group and flashes it.
+  const [flash, setFlash] = React.useState<{ key: string; n: number } | null>(
+    null,
+  )
+  const flashHere = React.useCallback(
+    (key: string) => {
+      const nav = navRef.current
+      if (nav === null || !nav.checkVisibility()) return false
+      const index = indexOfKey.get(`group:${key}`)
+      const header = index === undefined ? undefined : items[index]
+      if (index === undefined || header?.kind !== "group") return false
+      const top = virtualizer.measurementsCache[index]?.start ?? 0
+      const bottom = virtualizer.measurementsCache[header.last]?.end ?? top
+      const offset = virtualizer.scrollOffset ?? nav.scrollTop
+      if (top < offset || bottom > offset + nav.clientHeight) {
+        virtualizer.scrollToIndex(index, { align: "start" })
+      }
+      setFlash((before) => ({ key, n: (before?.n ?? 0) + 1 }))
+      return true
+    },
+    [indexOfKey, items, virtualizer],
+  )
+  useGroupFlasher(flashHere)
+  React.useEffect(() => {
+    if (flash === null) return
+    const timer = setTimeout(() => setFlash(null), GROUP_FLASH_MS)
+    return () => clearTimeout(timer)
+  }, [flash])
+  const flashIndex =
+    flash === null ? undefined : indexOfKey.get(`group:${flash.key}`)
+  const flashItem = flashIndex === undefined ? undefined : items[flashIndex]
+  const flashBox =
+    flashIndex === undefined || flashItem?.kind !== "group"
+      ? null
+      : (() => {
+          const first = virtualizer.measurementsCache[flashIndex]
+          const last = virtualizer.measurementsCache[flashItem.last]
+          if (first === undefined || last === undefined) return null
+          // The gap over a group header is not part of the group.
+          const top = first.start + 8
+          return { top: top - listTop, height: last.end - top }
+        })()
+
+  const renderRow = (thread: ListThread, fold: RowFold, kids: number) => (
+    <ThinRow
+      thread={thread}
+      openCard={snapshot.openCards.get(thread.summary.id) ?? null}
+      seenSeq={seenSeqOf(thread.summary, snapshot.marks)}
+      selected={thread.summary.id === selectedThread}
+      marked={full && thread.summary.id === mark}
+      banded={banded}
+      filtered={needsOnly}
+      full={full}
+      holds={thread.summary.id === holdsSelected}
+      onOpen={openRow}
+      kids={kids}
+      fold={fold}
+      onToggleFold={childFolds.toggle}
+      rowActions={slots.rowActions}
+      muted={slots.muted?.(thread) ?? false}
+      onNavigate={onRowNavigate}
+    />
+  )
+
   return (
     <div
       data-slot="sidebar"
@@ -791,63 +1010,15 @@ export function ThinSidebar({
       )}
     >
       <SidebarTop>{banded && <CountLine snapshot={snapshot} />}</SidebarTop>
-      <div className="flex h-8 shrink-0 items-center gap-1 px-2">
-        <button
-          type="button"
-          data-slot="search-row"
-          aria-keyshortcuts={keyAria(palette)}
-          onClick={onSearch}
-          className="flex h-8 w-36 shrink-0 items-center gap-2 rounded-md border bg-background pr-1.5 pl-2 text-left text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          <SearchIcon aria-hidden className="size-3.5 shrink-0" />
-          Search
-          <Kbd size="sm" className="ml-auto">
-            {keyLabel(palette)}
-          </Kbd>
-        </button>
-        <Link
-          to={newThreadTo(phone)}
-          search={agent === undefined ? {} : { agent }}
-          state={{ startFocus: true }}
-          onClick={onNavigate}
-          data-slot="new-thread-row"
-          aria-label={newThreadPage.label}
-          aria-keyshortcuts={keyAria(keyRow("new-thread").chord)}
-          title={`${newThreadPage.label} (${keyLabel(keyRow("new-thread").chord)})`}
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
-        >
-          <SquarePenIcon aria-hidden />
-        </Link>
-        {fullList !== undefined && (
-          <button
-            type="button"
-            data-slot="full-list-toggle"
-            onClick={fullList.toggle}
-            aria-label={full ? "Back to the sidebar" : "Show the full list"}
-            aria-expanded={full}
-            aria-keyshortcuts={keyAria(fullKey)}
-            title={
-              full
-                ? "Back to the sidebar (Esc)"
-                : `Show the full list (${keyLabel(fullKey)})`
-            }
-            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 [&_svg]:size-4"
-          >
-            {full ? (
-              <Minimize2Icon aria-hidden />
-            ) : (
-              <Maximize2Icon aria-hidden />
-            )}
-          </button>
-        )}
+      <SearchRow agent={agent} onSearch={onSearch} onNavigate={onNavigate}>
         {banded && <KeyHint />}
-      </div>
+      </SearchRow>
       {slots.banner}
       <nav
         ref={navRef}
         tabIndex={-1}
         aria-label="Threads"
-        className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
+        className="relative mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
       >
         <button
           type="button"
@@ -881,50 +1052,75 @@ export function ThinSidebar({
             </p>
           )
         ) : (
-          groups.map((group) => {
-            const folded = folds.has(group.key)
-            return (
+          <div
+            ref={listRef}
+            data-slot="thread-list"
+            className="relative -mt-2 h-(--list-height) shrink-0"
+            style={
+              {
+                "--list-height": `${virtualizer.getTotalSize()}px`,
+              } as React.CSSProperties
+            }
+          >
+            {flashBox !== null && flash !== null && (
               <div
-                key={group.key}
-                data-slot="thread-group"
-                data-group={group.key}
-                className="flex shrink-0 flex-col gap-0.5"
-              >
-                <GroupHeader
-                  group={group}
-                  folded={folded}
-                  count={group.count}
-                  onToggle={() => toggle(group.key)}
-                />
-                {!folded &&
-                  (trees.get(group.key) ?? []).map((node) => (
-                    <TreeRows
-                      key={`${node.thread.source}:${node.thread.summary.id}`}
-                      node={node}
-                      folds={needsOnly ? null : childFolds}
-                      renderRow={(thread, fold, kids) => (
-                        <ThinRow
-                          thread={thread}
-                          snapshot={snapshot}
-                          selected={thread.summary.id === selectedThread}
-                          marked={full && thread.summary.id === mark}
-                          banded={banded}
-                          filtered={needsOnly}
-                          full={full}
-                          holds={thread.summary.id === holdsSelected}
-                          onOpen={openRow}
-                          kids={kids}
-                          fold={fold}
-                          actions={slots.rowActions?.(thread)}
-                          muted={slots.muted?.(thread) ?? false}
-                          onNavigate={onRowNavigate}
-                        />
-                      )}
+                key={flash.n}
+                aria-hidden
+                data-slot="group-flash"
+                className="pointer-events-none absolute inset-x-0 top-(--flash-top) h-(--flash-height)"
+                style={
+                  {
+                    "--flash-top": `${flashBox.top}px`,
+                    "--flash-height": `${flashBox.height}px`,
+                  } as React.CSSProperties
+                }
+              />
+            )}
+            {virtualItems.map((virtual) => {
+              const item = items[virtual.index]
+              if (item === undefined) return null
+              return (
+                <div
+                  key={virtual.key}
+                  data-index={virtual.index}
+                  ref={virtualizer.measureElement}
+                  onFocus={() => {
+                    pinned.current = item.key
+                  }}
+                  onBlur={(event) => {
+                    // A blur to nowhere (the window) keeps the item, so the
+                    // focus is still there when the window comes back.
+                    if (event.relatedTarget === null) return
+                    if (pinned.current === item.key) pinned.current = null
+                  }}
+                  className={cn(
+                    "absolute top-0 left-0 flex w-full translate-y-(--item-y) flex-col gap-0.5",
+                    item.kind === "node" ? "pt-0.5" : "pt-2",
+                  )}
+                  style={
+                    {
+                      "--item-y": `${virtual.start - listTop}px`,
+                    } as React.CSSProperties
+                  }
+                >
+                  {item.kind === "group" ? (
+                    <GroupHeader
+                      group={item.group}
+                      folded={item.folded}
+                      count={item.group.count}
+                      onToggle={() => toggle(item.group.key)}
                     />
-                  ))}
-              </div>
-            )
-          })
+                  ) : (
+                    <TreeRows
+                      node={item.node}
+                      folds={needsOnly ? null : childFolds}
+                      renderRow={renderRow}
+                    />
+                  )}
+                </div>
+              )
+            })}
+          </div>
         )}
       </nav>
       <div

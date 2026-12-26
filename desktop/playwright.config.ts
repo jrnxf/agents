@@ -5,8 +5,12 @@ import { defineConfig } from "@playwright/test"
 // desktop/build.ts first: the command runs both. The window never shows.
 export default defineConfig({
   testDir: "./e2e",
-  // One app at a time: each run of the app takes its own Electron.
-  workers: 1,
+  // Three apps at a time. Each test starts its own Electron with its own
+  // data folder, fake runner and fake hub, so the tests share no state. Most
+  // of a test's time is a wait on the app, not CPU: measured on 2026-12-25,
+  // the 68 tests took 5.4m on one worker on a 4 vCPU CI runner, and 2.3m on
+  // three workers on a busy 12-core Linux machine.
+  workers: 3,
   retries: 0,
   forbidOnly: true,
   timeout: 30_000,

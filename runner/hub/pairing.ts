@@ -27,7 +27,7 @@ import {
   sourceInfoSchema,
   type RunnerHub,
   type RunnerHubPair,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { randomUUID } from "node:crypto"
 import { constants } from "node:fs"
 import { chmod, mkdir, open, rename, rm, stat, unlink } from "node:fs/promises"

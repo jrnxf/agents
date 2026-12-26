@@ -1,4 +1,4 @@
-import { allowsOrigin } from "@jrnxf/agents/chat/protocol"
+import { allowsOrigin } from "@jrnxf/tiller/chat/protocol"
 import { createHash, createPrivateKey } from "node:crypto"
 import { isIP } from "node:net"
 import { z } from "zod"
@@ -189,8 +189,8 @@ const schema = z.object({
   // reads and answers ticket lists and cards, and no other route takes it.
   // With none, no route takes it.
   TICKETS_API_TOKEN: bearerToken.optional(),
-  // The bearer token of the command line (`agents runs`, `agents reminders`,
-  // `agents tickets propose`). The run, reminder, outcome and finding routes
+  // The bearer token of the command line (`tiller runs`, `tiller reminders`,
+  // `tiller tickets propose`). The run, reminder, outcome and finding routes
   // and `POST /api/ticket-lists` take it, and no other route: no owner
   // control. Required on the host too: since the sign-in, loopback no longer
   // proves the owner. A peer that is not trusted reaches those routes only

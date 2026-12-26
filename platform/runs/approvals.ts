@@ -33,7 +33,7 @@ import { policyDecision } from "../runtime/policy"
 import { checkLimits } from "../tools/check"
 import { ownerAskName, ownerSkipText } from "../tools/owner"
 
-import type { Json, JsonObject } from "@jrnxf/agents/chat/protocol"
+import type { Json, JsonObject } from "@jrnxf/tiller/chat/protocol"
 
 import type { Db } from "../db/pool"
 import type { MapperState } from "../runtime/map-events"

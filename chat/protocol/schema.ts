@@ -491,6 +491,17 @@ export const noteEventSchema = z.looseObject({
   attachments: z.array(attachmentRefSchema).optional(),
 })
 
+/**
+ * The restart check of the thread failed at a runner start, so its host
+ * stays stopped until the runner starts again. It has no turn. A row of
+ * failed starts writes it once: the runner writes none when the newest
+ * entry that is not a `thread.update` is one already.
+ */
+export const restartFailedEventSchema = z.looseObject({
+  type: z.literal("restart.failed"),
+})
+export type RestartFailedEvent = z.infer<typeof restartFailedEventSchema>
+
 export const runCancelEventSchema = z.looseObject({
   type: z.literal("run.cancel"),
   from: z.enum(["queued", "running", "waiting"]),
@@ -981,6 +992,7 @@ export const placeFileSchema = z.looseObject({
   binary: z.literal(true).optional(),
   uncounted: z.literal(true).optional(),
   uncommitted: z.literal(true).optional(),
+  unreadable: z.literal(true).optional(),
 })
 
 export const placeFileListSchema = z.looseObject({
@@ -1200,6 +1212,7 @@ export type ThreadEvent =
   | ThreadUpdateEvent
   | PrLinkEvent
   | PrMergeCancelledEvent
+  | RestartFailedEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1311,6 +1324,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["thread.update", threadUpdateEventSchema],
   ["pr.link", prLinkEventSchema],
   ["pr.merge.cancelled", prMergeCancelledEventSchema],
+  ["restart.failed", restartFailedEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

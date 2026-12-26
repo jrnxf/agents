@@ -8,7 +8,7 @@ import {
   messageFits,
   REFUSAL,
   type HistoryPage,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -17,6 +17,7 @@ import { attachmentLimits } from "../attachments/limits"
 import { makeAttachmentStore, type AttachmentStore } from "../attachments/store"
 import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
+import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
 import { ownerCommit } from "../github/commit"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
@@ -30,7 +31,7 @@ import { makeRepositories, type Repositories } from "../repositories/list"
 import { realFolder } from "../repositories/path"
 import { threadFolders, writerOf } from "../repositories/thread-folders"
 import { openStore, type Store, type StoredSettings } from "../store/store"
-import { follow, type Follow } from "../thread/follow"
+import { follow, type Follow, type FollowSource } from "../thread/follow"
 import {
   HostStopped,
   PAUSED_REASON,
@@ -61,7 +62,7 @@ import type {
   ThreadPlace,
   ThreadState,
   ThreadSummary,
-} from "@jrnxf/agents/chat/protocol"
+} from "@jrnxf/tiller/chat/protocol"
 
 import type {
   ApprovalAsk,
@@ -245,8 +246,11 @@ export type Runner = {
     turn: string,
     request: ApprovalAsk,
   ): Promise<ApprovalReply>
-  /** Calls the listener after each change of the list. Gives back the stop. */
-  watch(listener: () => void): () => void
+  /**
+   * Calls the listener after each change of the list, with the thread that
+   * changed. Gives back the stop.
+   */
+  watch(listener: (thread: string) => void): () => void
   /**
    * The id of the log of a thread and its entries after `after`, at most
    * `limit` (hub copy spec 5.6). Null for a thread that the store lacks, or
@@ -471,7 +475,7 @@ export function startRunner(options: RunnerOptions): Runner {
    */
   const commandLists = new Map<string, readonly SlashCommand[]>()
   /** The listeners of `watch`. */
-  const watchers = new Set<() => void>()
+  const watchers = new Set<(thread: string) => void>()
   const turns = new Map<
     string,
     { id: string; mode: string; abort: AbortController }
@@ -508,13 +512,13 @@ export function startRunner(options: RunnerOptions): Runner {
     modes.delete(thread)
     models.delete(thread)
     options.onDeleted?.(thread)
-    notify()
+    notify(thread)
   }
 
-  function notify() {
+  function notify(thread: string) {
     for (const listener of watchers) {
       try {
-        listener()
+        listener(thread)
       } catch {
         // A listener of a tool call never stops the core.
       }
@@ -527,6 +531,11 @@ export function startRunner(options: RunnerOptions): Runner {
   let stopping: Promise<void> | null = null
   /** The count of open streams of each thread: a window shows it. */
   const shown = new Map<string, number>()
+  /**
+   * The open streams of each thread. When a failed step opens the thread
+   * again, each one goes on from the new host.
+   */
+  const followers = new Map<string, Set<FollowSource>>()
   let watch: Watch | null = null
 
   /**
@@ -645,12 +654,14 @@ export function startRunner(options: RunnerOptions): Runner {
         `The thread ${thread} did not open again within ${reopenHoldMs}ms of its failed step, so it shows failed.`,
       )
       show(thread)
+      restate(thread)
     }, reopenHoldMs)
     held.set(thread, {
       state: before.state,
       turn: before.turn ?? null,
       timer,
     })
+    restate(thread)
   }
 
   /** Ends the hold of a thread: the list shows its host as it is. */
@@ -659,6 +670,23 @@ export function startRunner(options: RunnerOptions): Runner {
     if (kept === undefined) return
     clearTimeout(kept.timer)
     held.delete(thread)
+    restate(thread)
+  }
+
+  /**
+   * The state of a thread as the core shows it. The thread opens again, so
+   * no host can stop its turn until the restart rule settles: Stop waits
+   * for it.
+   */
+  function viewOf(thread: string, state: ThreadState): ThreadState {
+    const kept = held.get(thread)
+    if (kept === undefined) return state
+    return { ...state, state: kept.state, can: { ...state.can, cancel: false } }
+  }
+
+  /** Sends each open stream of a thread its state, as a hold starts or ends. */
+  function restate(thread: string) {
+    for (const source of followers.get(thread) ?? []) source.restate()
   }
 
   /** Puts the summary of a thread in the list, or takes it out. */
@@ -672,7 +700,7 @@ export function startRunner(options: RunnerOptions): Runner {
     syncTurn(host)
     const summary = summaryOf(host)
     if (summary !== null) list.set(thread, summary)
-    notify()
+    notify(thread)
   }
 
   function countTurns() {
@@ -751,7 +779,9 @@ export function startRunner(options: RunnerOptions): Runner {
         const failedAt = performance.now()
         void agentStopped.then(async () => {
           if (stopped) return
-          if (!store.threads().some((row) => row.id === thread)) {
+          if (store.thread(thread) === null) {
+            // No host opens to tell its streams, so they end here.
+            for (const source of followers.get(thread) ?? []) source.gone()
             unhold(thread)
             show(thread)
             return
@@ -782,8 +812,9 @@ export function startRunner(options: RunnerOptions): Runner {
     const stoppedAt = performance.now()
     const host = makeHost(thread)
     hosts.set(thread, host)
+    for (const source of followers.get(thread) ?? []) source.rebind(host)
     show(thread)
-    const place = store.threads().find((row) => row.id === thread)?.place ?? {}
+    const place = store.thread(thread)?.place ?? {}
     // The rule is the first job of the lane: a command waits behind it.
     const settle = () => {
       countTurns()
@@ -972,6 +1003,19 @@ export function startRunner(options: RunnerOptions): Runner {
       const receipt = await host.command(command)
       if (command.type === "thread.delete" && receipt.state === "accepted") {
         discard(host)
+        // The own folder of a Claude thread with no folder goes with it,
+        // with no link followed (runner issue 29, case 2). A delete whose
+        // rows stay keeps it, as it keeps the copies.
+        if (host.deleting) {
+          await removeThreadHome(options.folder, thread).catch(
+            (error: unknown) => {
+              console.error(
+                `The own folder of the thread ${thread} stays.`,
+                error,
+              )
+            },
+          )
+        }
         countTurns()
         show(thread)
         // The children stay. The turn of each one that runs stops.
@@ -1069,9 +1113,9 @@ export function startRunner(options: RunnerOptions): Runner {
   }
 
   // chat.show (runner spec 5.10). A thread shows a file from the folder of
-  // its place and from the folder of its copies. The driver starts in the
-  // home folder when the place names none (runner/main.ts), and the home
-  // folder is no folder of the thread.
+  // its place and from the folder of its copies. When the place names none,
+  // a Codex or ACP driver starts in the home folder (runner/main.ts), and
+  // the home folder is no folder of the thread.
   const shows: ShowAccess = {
     async folders(thread) {
       const host = hosts.get(thread)
@@ -1115,33 +1159,35 @@ export function startRunner(options: RunnerOptions): Runner {
     state: (thread) => {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const kept = held.get(thread)
-      if (kept === undefined) return host.closed ? null : host.state()
-      // The thread opens again, so no host can stop its turn until the
-      // restart rule settles: Stop waits for it.
-      const state = host.state()
-      return {
-        ...state,
-        state: kept.state,
-        can: { ...state.can, cancel: false },
-      }
+      if (!held.has(thread)) return host.closed ? null : host.state()
+      return viewOf(thread, host.state())
     },
     follow(thread, cursor, tail) {
       const host = hosts.get(thread)
       if (host === undefined) return null
-      const source = follow({ store, host, cursor, tail: tail ?? null })
+      const source = follow({
+        store,
+        host,
+        cursor,
+        tail: tail ?? null,
+        view: (state) => viewOf(thread, state),
+      })
       if (source === null) return null
       // While a window shows the thread, the watch reads at its fast pace.
       shown.set(thread, (shown.get(thread) ?? 0) + 1)
-      let open = true
+      const open = followers.get(thread) ?? new Set()
+      open.add(source)
+      followers.set(thread, open)
       return {
         frames: source.frames,
         close() {
-          if (open) {
-            open = false
+          if (open.delete(source)) {
             const left = (shown.get(thread) ?? 1) - 1
             if (left > 0) shown.set(thread, left)
             else shown.delete(thread)
+            if (open.size === 0 && followers.get(thread) === open) {
+              followers.delete(thread)
+            }
           }
           source.close()
         },

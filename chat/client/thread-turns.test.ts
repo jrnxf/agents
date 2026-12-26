@@ -7,7 +7,12 @@ import { join } from "node:path"
 import { isStored, type SessionState } from "../protocol"
 import { createEventMapper } from "../server"
 import { initialThreadLog, reduceThreadLog, type ThreadLog } from "./thread-log"
-import { summaryStatus, threadStatus, threadTurns } from "./thread-turns"
+import {
+  createThreadTurnsCache,
+  summaryStatus,
+  threadStatus,
+  threadTurns,
+} from "./thread-turns"
 
 import type { SDKMessage as SdkMessage } from "@anthropic-ai/claude-agent-sdk"
 
@@ -878,6 +883,21 @@ describe("threadTurns", () => {
     )
   })
 
+  // Bug: a thread that the runner could not restart showed the open call of
+  // its cut turn as running until the restart.failed entry, 8h later.
+  test("a restart.failed entry after a cut turn leaves the time of its open call", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Run the tests") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 4 * s),
+      { turn: "a", at: 5 * s, body: result("error") },
+      { turn: null, at: 8 * 3600 * s, body: { type: "restart.failed" } },
+    ])
+    const [turn] = threadTurns({ log, now: 9 * 3600 * s, clock })
+    expect(turn?.steps.map((step) => step.ms)).toEqual([s])
+    expect(turn?.lines).toHaveLength(1)
+  })
+
   test("the limit line names the window and the reset time in seconds", () => {
     // 2026-12-20 18:00 UTC, in Unix seconds as the event holds it.
     const resetsAt = Date.UTC(2026, 11, 20, 18, 0) / 1000
@@ -901,6 +921,49 @@ describe("threadTurns", () => {
     expect(turn?.lines).toEqual([
       { kind: "limit", text: "You hit the 5h limit. It resets at 18:00." },
     ])
+  })
+
+  // Bug: at 16:44 the turn still said "It resets at 16:00.", and the Retry
+  // of its cut line stayed under that false line.
+  test("the limit line goes at the reset time, and the cut line ends the turn", () => {
+    const resetsAt = Date.UTC(2026, 11, 20, 16, 0) / 1000
+    const log = play([
+      { turn: "a", at: 0, body: message("Go on") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+      {
+        turn: "a",
+        at: 2 * s,
+        body: {
+          ...result("error"),
+          subtype: "runner_restart_no_session",
+          terminalReason: "runner_restart",
+        },
+      },
+    ])
+    const at = (now: number) => {
+      const turns = threadTurns({ log, now, clock })
+      const [turn] = turns
+      const pill = threadStatus(log, turns).kind
+      return [turn?.lines, turn?.cut?.action, turn?.lineEnds, pill]
+    }
+    expect(at(resetsAt * 1000 - 1)).toEqual([
+      [{ kind: "limit", text: "You hit the 5h limit. It resets at 16:00." }],
+      "retry",
+      true,
+      "done",
+    ])
+    expect(at(resetsAt * 1000)).toEqual([[], "retry", false, "failed"])
   })
 
   // Issue 07: the table of spec 5.9. The name is the one of the issue. A
@@ -1171,6 +1234,82 @@ describe("threadTurns", () => {
   })
 })
 
+describe("the turn cache", () => {
+  // A kept turn must change when a later entry changes it: an answer that
+  // comes with no turn, the message right after a stop, a limit that resets.
+  test("a kept turn never shows a stale line, and an unchanged turn keeps its object", () => {
+    const resetsAt = Date.UTC(2026, 11, 20, 16, 0) / 1000
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Open the pull request") },
+      { turn: "a", at: 0, body: runStart() },
+      {
+        turn: "a",
+        at: 1 * s,
+        body: {
+          type: "approval",
+          id: "approval-1",
+          step: 1,
+          toolName: "pr.open",
+          question: "Open a pull request?",
+          effect: "",
+          fields: [],
+          state: "pending",
+        },
+      },
+      ...say("a", 2, "I wait for the answer.", 2 * s),
+      {
+        turn: "a",
+        at: 5 * s,
+        body: { type: "run.cancel", from: "running", step: null },
+      },
+      { turn: "b", at: 5 * s, body: message("Fix the test first") },
+      { turn: "a", at: 6 * s, body: result("error") },
+      {
+        turn: null,
+        at: 6 * s,
+        body: { type: "approval.update", id: "approval-1", state: "cancelled" },
+      },
+      { turn: "b", at: 6 * s, body: runStart() },
+      ...bash("b", 3, "bun test", 7 * s, 9 * s),
+      {
+        turn: "b",
+        at: 10 * s,
+        body: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+      { turn: "b", at: 11 * s, body: result("error") },
+    ]
+    const cache = createThreadTurnsCache()
+    let log = initialThreadLog()
+    let previous: ReturnType<typeof threadTurns> = []
+    for (const [index, { turn, at, body }] of lines.entries()) {
+      log = reduceThreadLog(log, {
+        type: "frame",
+        frame: {
+          type: "event",
+          cursor: `log:${index + 1}`,
+          event: entry(body, index + 1, at, turn),
+        },
+      })
+      for (const now of [12 * s, resetsAt * 1000 - 1, resetsAt * 1000]) {
+        const kept = threadTurns({ log, now, clock }, cache)
+        expect(kept).toEqual(threadTurns({ log, now, clock }))
+        // A step of turn b leaves the ended turn a as it was. (The message
+        // of b decides the stop line of a, so it changes a.)
+        if (turn === "b" && body.type !== "user.message") {
+          expect(kept[0]).toBe(previous[0])
+        }
+        previous = kept
+      }
+    }
+  })
+})
+
 describe("the stop time", () => {
   test("a stopped turn counts its work to the stop, not to the result", () => {
     // The stop comes at 30s. The driver writes the result at 90s, after
@@ -1426,5 +1565,52 @@ describe("the child steps", () => {
         text: "Child thread Find the bug finished: it is fixed.",
       },
     ])
+  })
+})
+
+describe("the batched load", () => {
+  // A long thread loads its replay in batches (one dispatch of many frames).
+  test("a thread that loads in batches shows the same log as one frame at a time", () => {
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("Fix the build") },
+      { turn: "a", at: 0, body: runStart() },
+      ...bash("a", 1, "bun test", 1 * s, 2 * s),
+      ...say("a", 2, "The build passes.", 3 * s),
+      { turn: "a", at: 5 * s, body: result("success") },
+      { turn: "b", at: 6 * s, body: message("Now the lint") },
+      { turn: "b", at: 6 * s, body: runStart() },
+      ...bash("b", 3, "bun lint", 7 * s),
+    ]
+    const events = lines.map(({ turn, at, body }, index) => ({
+      type: "event" as const,
+      cursor: `log:${index + 1}`,
+      event: entry(body, index + 1, at, turn),
+    }))
+    // A frame sent again, a delta and a live frame between the events.
+    const frames = [
+      { type: "gap" as const, before: "log:0", turns: 2 },
+      ...events.slice(0, 6),
+      events[4],
+      ...events.slice(6, 11),
+      { type: "delta" as const, kind: "text" as const, step: 2, text: "The" },
+      { type: "live" as const },
+      ...events.slice(11),
+    ].filter((frame) => frame !== undefined)
+    const one = frames.reduce(
+      (log, frame) => reduceThreadLog(log, { type: "frame", frame, at: 9 * s }),
+      initialThreadLog(),
+    )
+    for (const size of [1, 3, frames.length]) {
+      let log = initialThreadLog()
+      for (let i = 0; i < frames.length; i += size) {
+        log = reduceThreadLog(log, {
+          type: "frames",
+          frames: frames
+            .slice(i, i + size)
+            .map((frame) => ({ frame, at: 9 * s })),
+        })
+      }
+      expect(log).toEqual(one)
+    }
   })
 })
