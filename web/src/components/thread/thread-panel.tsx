@@ -628,8 +628,8 @@ function FileMark({
 }
 
 /**
- * The "quoted name" mark. At a phone width it can end in an ellipsis, so it
- * is a button: a tap, a hover, or Enter on focus opens the whole meaning.
+ * The "quoted name" mark. It never shrinks: the name gives way to it. The
+ * mark is a button: a tap, a hover, or Enter on focus opens its meaning.
  */
 function QuotedMark() {
   return (
@@ -638,10 +638,13 @@ function QuotedMark() {
         openOnHover
         delay={300}
         render={
+          // The empty title hides the title of the row (the path), so a
+          // hover shows one tooltip: the popover.
           <button
             type="button"
             aria-label="quoted name"
-            className="block h-4 min-w-0 cursor-default truncate rounded bg-fail/12 px-1 meta-size leading-4 text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            title=""
+            className="block h-4 shrink-0 cursor-default rounded bg-fail/12 px-1 meta-size leading-4 whitespace-nowrap text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           />
         }
       >
@@ -650,6 +653,7 @@ function QuotedMark() {
       <PopoverContent
         fit
         side="top"
+        aria-label="Quoted name"
         className="max-w-[min(18rem,calc(100vw-2rem))]"
       >
         <p className="meta-size">
@@ -682,8 +686,8 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
     >
       {/* A name with its marks can be wider than a phone row. The name
           gives way, never a mark or the counts. A quoted name gives way
-          first (the high shrink), down to 40px, then its "quoted name"
-          mark. Any name takes at most 62%. */}
+          first (the high shrink), down to 40px. Any name takes at most
+          62%. */}
       <span
         className={cn(
           "max-w-[62%] min-w-0 truncate font-mono text-xs",
