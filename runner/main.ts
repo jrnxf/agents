@@ -33,6 +33,7 @@ import {
   type RunnerOptions,
 } from "./core/core"
 import { makeAcpAgentDriver } from "./drivers/acp/agents"
+import { makeClaudeAsk } from "./drivers/claude/ask"
 import {
   claudeThreadOptions,
   denyWrite,
@@ -45,6 +46,7 @@ import {
   makeThreadHome,
   threadHomeOf,
 } from "./drivers/claude/thread-home"
+import { makeCodexAsk } from "./drivers/codex/ask"
 import {
   codexThreadOptions,
   holdsDataFolder,
@@ -53,7 +55,6 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
-import { makeDraftCall } from "./github/draft"
 import { makeAutomationApi } from "./hub/automations"
 import { openRunnerHubLine, type HubLine } from "./hub/line"
 import { HUB_FILE, hubIsPaired } from "./hub/pairing"
@@ -466,6 +467,8 @@ async function main() {
   const script = scriptFile ? readFakeScript(scriptFile) : null
   const cli = script === null ? await embeddedCli() : null
   const driver = await makeDriver(tools, dataFolder(), folder, script, cli)
+  const claude =
+    cli === null ? {} : { executable: cli.path, before: cli.restore }
   const name = await runnerName()
   let line: HubLine | null = null
   const core: Runner = startRunner({
@@ -486,12 +489,14 @@ async function main() {
     // thread does. A fake runner of a test drafts nothing.
     ...(script === null
       ? {
-          draft: makeDraftCall({
-            folder,
-            ...(cli === null
-              ? {}
-              : { executable: cli.path, before: cli.restore }),
-          }),
+          draft: makeClaudeAsk({ ...claude, cwd: join(folder, "git-draft") }),
+          asks: {
+            claude: makeClaudeAsk({
+              ...claude,
+              cwd: join(folder, "automation-draft"),
+            }),
+            codex: makeCodexAsk({ path: codexPath }),
+          },
         }
       : {}),
   })
