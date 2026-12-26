@@ -118,6 +118,7 @@ Each line is one or more pull requests. Each one ships alone, and the service wo
 3. After task 10: remove the unused keys from the deploy vault, and deploy.
 4. After task 10: keep the GitHub App at GitHub while the webhook Worker has another subscriber. Set its Contents and Pull requests permissions to read-only, and give it a name that does not say "agents".
 5. At any time: pause each schedule on the Schedule screen. The service takes a pause only from a signed-in device.
+6. At any time: point the parked receive path at the queue `tiller-relay`, which the relay writes to since its rename (PR 1054). Set `CLOUDFLARE_RELAY_QUEUE_ID` in the deploy vault to its ID, from `bunx wrangler queues list`, and deploy. Then delete the queue with the old relay name, which the same list shows, with `bunx wrangler queues delete <name>`. Keep the `tiller-relay` Worker and its queue: section 4 parks them for the event triggers of automations.
 
 ## 7. Out of scope
 
