@@ -21,11 +21,13 @@ import {
   primeThreadLog,
   approveSetupHash,
   setupOf,
+  startersOf,
   trustedFolders,
   trustFolder,
   type RepositoryItem,
   type RunsOn,
   type SettingsPort,
+  type Starter,
   type ThreadCreate,
   withLastModel,
 } from "@jrnxf/tiller/chat/client"
@@ -35,8 +37,14 @@ import {
   type RepositorySetup,
 } from "@jrnxf/tiller/chat/protocol"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
-import { ShieldAlertIcon, ShieldIcon } from "lucide-react"
+import { Link, useNavigate } from "@tanstack/react-router"
+import {
+  CircleXIcon,
+  GitPullRequestIcon,
+  MessageCircleIcon,
+  ShieldAlertIcon,
+  ShieldIcon,
+} from "lucide-react"
 import * as React from "react"
 
 import { whileChecking } from "@/api/acp-agents"
@@ -47,6 +55,7 @@ import {
   protocolRepositoriesQuery,
   protocolThreadsQuery,
 } from "@/api/protocol-source"
+import { useThreadListSnapshot } from "@/app/thread-list"
 import { Leaf } from "@/components/brand"
 import {
   ComposerShell,
@@ -87,6 +96,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
 import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
+import { useClockValue } from "@/lib/clock"
 import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
@@ -154,6 +164,77 @@ const CONTEXT_ROW = "mt-2 flex min-h-8 items-center gap-1 px-1"
 /** The thin rule between the two chips. */
 function ChipRule() {
   return <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
+}
+
+const STARTER_ICONS: Record<Starter["kind"], React.ReactNode> = {
+  fix: <CircleXIcon aria-hidden className="size-4 shrink-0 text-destructive" />,
+  you: (
+    <MessageCircleIcon
+      aria-hidden
+      className="size-4 shrink-0 text-muted-foreground"
+    />
+  ),
+  review: (
+    <GitPullRequestIcon
+      aria-hidden
+      className="size-4 shrink-0 text-muted-foreground"
+    />
+  ),
+}
+
+/**
+ * The starters under the row of chips: the threads of the picked repository
+ * whose next step is the owner's. They hang under the column, so the box
+ * stays where the skeleton drew it when they show.
+ */
+function NewThreadStarters({ item }: { item: RepositoryItem | null }) {
+  const snapshot = useThreadListSnapshot()
+  // The ages read in minutes, so the cards draw again once a minute.
+  const minute = useClockValue((now) => Math.floor(now / 60_000) * 60_000)
+  const starters = React.useMemo(
+    () =>
+      item === null
+        ? []
+        : startersOf(
+            snapshot.threads,
+            {
+              marks: snapshot.marks,
+              openCards: snapshot.openCards,
+              now: minute,
+            },
+            (summary) =>
+              item.repository === undefined
+                ? summary.place.folder === item.folder
+                : summary.place.repository === item.repository,
+          ),
+    [item, snapshot.threads, snapshot.marks, snapshot.openCards, minute],
+  )
+  if (starters.length === 0) return null
+  return (
+    <nav
+      aria-label="Starters"
+      data-slot="new-thread-starters"
+      className="absolute inset-x-0 top-full mt-6 grid grid-cols-3 gap-2.5"
+    >
+      {starters.map((starter) => (
+        <Link
+          key={starter.thread}
+          to="/threads/$threadId"
+          params={{ threadId: starter.thread }}
+          data-kind={starter.kind}
+          className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card/40 px-3.5 py-3 transition outline-none hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 active:scale-98"
+        >
+          <span className="flex min-w-0 items-center gap-2 text-sm text-foreground">
+            {STARTER_ICONS[starter.kind]}
+            <span className="truncate">{starter.title}</span>
+          </span>
+          <span className="truncate pl-6 text-xs text-muted-foreground">
+            {starter.line}
+          </span>
+        </Link>
+      ))}
+    </nav>
+  )
 }
 
 /** The keys of the field. They show while the field has the focus. */
@@ -1032,20 +1113,27 @@ export function ProtocolNewThreadPage({
               error={errorLine}
             />
           </div>
-          <div data-slot="new-thread-context" className={CONTEXT_ROW}>
-            <RepositoryChip
-              items={items}
-              value={item}
-              onPick={(next) => {
-                setPicked(next)
-                setPickedPlace(null)
-                setPickedMode(null)
-              }}
-              onChoose={chooseFolder === null ? null : () => void choose()}
-            />
-            <ChipRule />
-            <PlaceChip value={place} choices={places} onPick={setPickedPlace} />
-            <KeyHints />
+          <div className="relative">
+            <div data-slot="new-thread-context" className={CONTEXT_ROW}>
+              <RepositoryChip
+                items={items}
+                value={item}
+                onPick={(next) => {
+                  setPicked(next)
+                  setPickedPlace(null)
+                  setPickedMode(null)
+                }}
+                onChoose={chooseFolder === null ? null : () => void choose()}
+              />
+              <ChipRule />
+              <PlaceChip
+                value={place}
+                choices={places}
+                onPick={setPickedPlace}
+              />
+              <KeyHints />
+            </div>
+            <NewThreadStarters item={item} />
           </div>
         </div>
       </div>
