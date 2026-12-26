@@ -184,6 +184,15 @@ export const NOTE_LIMITS = {
  */
 export const ENTRY_MAX_BYTES = 65_536
 
+/**
+ * The request header by which a reader of `GET /v1/threads/:thread/events`
+ * asks a runner for the slash command list only when it changes, with the
+ * value `COMMANDS_ON_CHANGE`. A reader that does not send it gets the list
+ * in each session frame. The hub does not read it (runner issue 55).
+ */
+export const COMMANDS_HEADER = "Session-Commands"
+export const COMMANDS_ON_CHANGE = "changes"
+
 /** The room for the fields that the runner adds to a `user.message`. */
 const MESSAGE_MARGIN_BYTES = 1_024
 
@@ -607,6 +616,12 @@ export type SessionInfo = {
    * menu. Not in the log. Left out when the driver gave none yet.
    */
   commands?: SlashCommand[]
+  /**
+   * Set, with no `commands`, by a runner stream that a reader asked for
+   * the list only when it changes (`COMMANDS_HEADER`): the list is the one
+   * of the last frame, so the reader keeps it (runner issue 55).
+   */
+  commandsKept?: true
   /**
    * The last draft that a `git.draft` of the thread asked for (owner git
    * spec 5.4). Not in the log. Left out when the thread has no draft.

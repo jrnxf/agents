@@ -12,6 +12,8 @@ import {
   type Command,
   type Receipt,
   type TerminalFrame,
+  COMMANDS_HEADER,
+  COMMANDS_ON_CHANGE,
 } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, describe, expect, test } from "bun:test"
 import {
@@ -545,6 +547,63 @@ describe("the server on the Unix socket", () => {
     cleanups.push(() => core.stop())
     expect(() => startServer({ folder: long, core, name: "mac" })).toThrow(path)
     expect(existsSync(path)).toBe(false)
+  })
+
+  // Runner issue 55: each session frame held the whole slash command list,
+  // up to about 36KB, also when only the state of the turn changed.
+  test("a stream sends the slash command list only when it changes", async () => {
+    const h = harness()
+    h.hold = true
+    const thread = crypto.randomUUID()
+    await h.post(`/v1/threads/${thread}/commands`, create(thread, "a"))
+    await waitFor(() => h.drivers.length === 1, "the driver")
+    const driver = h.drivers[0]
+    if (driver === undefined) throw new Error("No driver.")
+    await driver.held()
+    const listed = (name: string) => [
+      { name, description: `The ${name} command.`, source: "agent" as const },
+    ]
+    const dataOf = (message: Message) =>
+      message.data as { commands?: unknown; commandsKept?: unknown }
+    const onChange = { headers: { [COMMANDS_HEADER]: COMMANDS_ON_CHANGE } }
+    const path = `/v1/threads/${thread}/events`
+    driver.reportCommands(listed("review"))
+
+    const stream = messages(await h.get(path, onChange))
+    // A reader that does not ask gets the list in each frame, as before.
+    const old = messages(await h.get(path))
+    const first = await readUntil(stream, (m) => m.name === "session")
+    expect(dataOf(first.at(-1) as Message).commands).toEqual(listed("review"))
+    // The end of the turn changes the state, not the list.
+    driver.release()
+    const turn = await readUntil(stream, (m) => m.name === "result")
+    const end = await readUntil(stream, (m) => m.name === "session")
+    const later = [...turn, ...end].filter((m) => m.name === "session")
+    expect(later.length).toBeGreaterThan(0)
+    for (const message of later) {
+      expect(dataOf(message)).toMatchObject({ commandsKept: true })
+      expect(dataOf(message).commands).toBeUndefined()
+    }
+    const oldTurn = await readUntil(old, (m) => m.name === "result")
+    const oldEnd = await readUntil(old, (m) => m.name === "session")
+    const oldFrames = [...oldTurn, ...oldEnd].filter(
+      (m) => m.name === "session",
+    )
+    for (const message of oldFrames) {
+      expect(dataOf(message).commands).toEqual(listed("review"))
+    }
+    await old.return(undefined)
+
+    driver.reportCommands(listed("plan"))
+    const changed = await readUntil(stream, (m) => m.name === "session")
+    expect(dataOf(changed.at(-1) as Message).commands).toEqual(listed("plan"))
+    await stream.return(undefined)
+
+    // A new stream gets the list in its first session frame.
+    const next = messages(await h.get(path, onChange))
+    const opened = await readUntil(next, (m) => m.name === "session")
+    expect(dataOf(opened.at(-1) as Message).commands).toEqual(listed("plan"))
+    await next.return(undefined)
   })
 
   test("a quiet stream closes after about 10s", async () => {

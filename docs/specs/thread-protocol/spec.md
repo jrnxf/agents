@@ -215,7 +215,7 @@ A later view, such as the changes of the last turn, is one more optional field b
 
 #### The commands of the agent
 
-The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`.
+The `session` frame can carry `commands`: the commands and skills that the agent takes as `/name` at the start of a message, for the slash menu of the composer. Each row has `name`, `description`, an optional `hint` for the arguments, and `source`: `agent` (built in), `repository` (a file in `.claude/` of the folder), `user`, `plugin` or `skill`. The schema is `slashCommandSchema` in `chat/protocol/schema.ts`. A reader of a runner stream that sends the header `Session-Commands: changes` (`COMMANDS_HEADER`) gets the list in its first `session` frame and then only when it changes. Each other frame of that stream has `commandsKept: true` and no `commands`, and keeps the list that the reader has. An empty list clears it. After a `reset`, the next `session` frame holds the list again. A frame with neither field has no list. Each other reader, and the hub, get the list in each frame.
 
 - The driver gives the list (runner spec section 5.3). A new list replaces the one before. The runner keeps it in memory only, never in the log.
 - The field is left out until the driver gives a list. A new thread starts with the last list of its provider and folder, until its own driver gives one.
