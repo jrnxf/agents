@@ -364,35 +364,119 @@ function cut(text: string): string {
   return text.length > SAID_CAP ? `${text.slice(0, SAID_CAP - 1)}…` : text
 }
 
-/** A path in a git message, bare or in quotes. */
-const PATH =
-  /'([^']*\/[^']*)'|"([^"]*\/[^"]*)"|((?:~|\.{0,2})?\/?[^\s'":]*\/[^\s'":]+)/g
+/**
+ * The most characters of git's message that a match reads. Far above
+ * `SAID_CAP`, so a normal line is read whole, and a long one cannot hold up
+ * the runner.
+ */
+const MATCH_CAP = 2048
+
+/** The words that stand for a path outside the folder. */
+const OUTSIDE = "a file outside the folder"
+
+/** A path outside the folder: absolute, in the home folder, or above. */
+function outside(path: string): boolean {
+  return /^(\/|~|\.\.(\/|$))/.test(path)
+}
 
 /**
  * A path as the panel may show it: the last two parts of a path in the
- * folder, and only the file name of a path outside it, which can name the
- * owner's home folder.
+ * folder, and no part of a path outside it, which can name the owner's
+ * user folder.
  */
 function shortPath(path: string): string {
-  const parts = path.split("/").filter((part) => part !== "")
-  const outside = path.startsWith("/") || path.startsWith("~")
-  return parts.slice(outside ? -1 : -2).join("/")
+  if (outside(path)) return OUTSIDE
+  return path
+    .split("/")
+    .filter((part) => part !== "")
+    .slice(-2)
+    .join("/")
+}
+
+/** A path in a git message: where it is, and whether it was in quotes. */
+type PathAt = { start: number; end: number; path: string; quote: string }
+
+const SPACE = /\s/
+/** A character that may end a word before the path or follow a path. */
+const BEFORE = /[\s(=[:]/
+const AFTER = /[\s:,.;)\]]/
+
+/**
+ * The paths in a git message, in one pass. A quote opens only at the start
+ * or after a space, and closes only before a space, a stop or the end, so
+ * the apostrophe of "can't" pairs with nothing. A path in quotes is one
+ * unit, spaces and all. A bare path outside the folder runs to the next
+ * ": ", quote or the end, as git prints a path with a space bare
+ * ("not a git repository: /Users/Jane Doe/repo/.git"). Other bare words end
+ * at a space.
+ */
+function findPaths(said: string): PathAt[] {
+  const found: PathAt[] = []
+  // A quote with no close after one place has none after a later place.
+  const noClose = new Set<string>()
+  let at = 0
+  while (at < said.length) {
+    const char = said.charAt(at)
+    const opens = at === 0 || BEFORE.test(said.charAt(at - 1))
+    if (!opens || SPACE.test(char) || BEFORE.test(char)) {
+      at++
+      continue
+    }
+    if ((char === "'" || char === '"') && !noClose.has(char)) {
+      let close = said.indexOf(char, at + 1)
+      while (
+        close !== -1 &&
+        close + 1 < said.length &&
+        !AFTER.test(said.charAt(close + 1))
+      ) {
+        close = said.indexOf(char, close + 1)
+      }
+      if (close === -1) {
+        noClose.add(char)
+        at++
+        continue
+      }
+      const inner = said.slice(at + 1, close)
+      if (inner.includes("/")) {
+        found.push({ start: at, end: close + 1, path: inner, quote: char })
+      }
+      at = close + 1
+      continue
+    }
+    let end = at
+    while (
+      end < said.length &&
+      !SPACE.test(said.charAt(end)) &&
+      said.charAt(end) !== "'" &&
+      said.charAt(end) !== '"'
+    ) {
+      end++
+    }
+    if (outside(said.slice(at, end))) {
+      const stop = said.slice(end).search(/: |['"]/)
+      end = stop === -1 ? said.length : end + stop
+    }
+    while (end > at && /[:,.;)\]]/.test(said.charAt(end - 1))) end--
+    const word = said.slice(at, end)
+    if (word.includes("/") && end > at) {
+      found.push({ start: at, end, path: word, quote: "" })
+    }
+    at = Math.max(end, at + 1)
+  }
+  return found
 }
 
 /** A git message with each path cut by `shortPath`. */
 function shortPaths(said: string): string {
-  return said.replace(
-    PATH,
-    (whole: string, single?: string, double?: string, bare?: string) => {
-      const path = single ?? double ?? bare ?? whole
-      const short = shortPath(path)
-      return single !== undefined
-        ? `'${short}'`
-        : double !== undefined
-          ? `"${short}"`
-          : short
-    },
-  )
+  let out = ""
+  let from = 0
+  for (const each of findPaths(said)) {
+    const short = shortPath(each.path)
+    out += said.slice(from, each.start)
+    out += short === OUTSIDE ? short : `${each.quote}${short}${each.quote}`
+    from = each.end
+  }
+  return out + said.slice(from)
 }
 
 /** The scope of a git config file, as the panel names it. */
@@ -406,7 +490,10 @@ function configScope(path: string): string {
   if (/(^|\/)\.gitconfig$|(^|\/)git\/config$/.test(path)) {
     return "the global git config"
   }
-  return `the git config file ${shortPath(path)}`
+  const short = shortPath(path)
+  return short === OUTSIDE
+    ? "a git config file outside the folder"
+    : `the git config file ${short}`
 }
 
 /** Throws when a git command ended with a code that is not 0. */
@@ -437,11 +524,14 @@ function knownRefusal(said: string): string | null {
     return "Git does not trust this folder, because another user owns it."
   }
   if (said.endsWith("Permission denied")) {
-    const path = [...said.matchAll(PATH)][0]
-    const file = path?.[1] ?? path?.[2] ?? path?.[3]
-    return file === undefined
-      ? "Git may not open a file it needs."
-      : `Git may not open ${shortPath(file)}, a file it needs.`
+    // The last path is the one git could not open ("can't read refs/x
+    // from '<path>'").
+    const file = findPaths(said).at(-1)?.path
+    if (file === undefined) return "Git may not open a file it needs."
+    const short = shortPath(file)
+    return short === OUTSIDE
+      ? `Git may not open ${OUTSIDE}.`
+      : `Git may not open ${short}, a file it needs.`
   }
   return null
 }
@@ -454,22 +544,22 @@ function knownRefusal(said: string): string | null {
 export function readFailure(error: unknown): string {
   if (error instanceof ChangesTimeout) return TOO_LONG
   if (error instanceof GitFailed) {
-    const known = knownRefusal(error.said)
+    const said = error.said.slice(0, MATCH_CAP)
+    const known = knownRefusal(said)
     if (known !== null) return known
-    return error.said === ""
+    return said === ""
       ? error.message
-      : cut(`git ${error.what} failed: ${shortPaths(error.said)}`)
+      : cut(`git ${error.what} failed: ${shortPaths(said)}`)
   }
   // A file of the runner's own work, such as its copy of the index.
   if (error instanceof Error && "code" in error && "path" in error) {
-    const path = String(error.path).split("/").slice(-2).join("/")
     if (error.code === "EACCES" || error.code === "EPERM") {
-      return `The runner may not read ${path}.`
+      return `The runner may not read ${shortPath(String(error.path))}.`
     }
   }
   if (error instanceof Error) {
-    const first = error.message.split("\n")[0]?.trim() ?? ""
-    if (first !== "") return cut(shortPaths(first))
+    const first = error.message.split("\n")[0]?.trim().slice(0, MATCH_CAP)
+    if (first !== undefined && first !== "") return cut(shortPaths(first))
   }
   return "The read of the changes failed."
 }
@@ -1957,6 +2047,12 @@ export function makeChangesWatch(options: {
   let safetyMs = timing.safetyMs
   /** A read was asked for, by other than the safety timer, since one began. */
   let stirred = false
+  /**
+   * A read failed in a way the frame does not say yet: the first failure, a
+   * new reason, or a safety read. A read that a file event or a tool asked
+   * for, and that fails for the same reason, keeps the frame and the timer.
+   */
+  let failNews = false
   let toolTimer: ReturnType<typeof setTimeout> | null = null
   let lastToolRead = Number.NEGATIVE_INFINITY
   // The paths that changed since the last read, for the ignore check.
@@ -1987,12 +2083,16 @@ export function makeChangesWatch(options: {
       next = await read(folder, memo)
     } catch (error) {
       if (!active() || own !== generation) return
-      // A failed read (a timeout too) doubles the next wait, so a repo that
-      // git refuses for good sends a frame at most once a minute (spec 5.3).
-      safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       // Keep the last list, or "reading" until the first successful read,
       // and say why (spec 5.3). `request` sends it with the next read time.
       failed = readFailure(error)
+      // Only news sends a frame, and a failed safety read (a timeout too)
+      // doubles the next wait. So a repo that git refuses for good sends a
+      // frame at most once a minute, also while an agent writes files.
+      if (!asked || failure === null || failure.reason !== failed) {
+        failNews = true
+        safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
+      }
       return
     }
     if (!active() || own !== generation) return
@@ -2038,6 +2138,8 @@ export function makeChangesWatch(options: {
       } while (again && active())
     })().finally(() => {
       reading = null
+      const news = failNews
+      failNews = false
       // Only a completed read knows the delay for the next safety check.
       if (
         active() &&
@@ -2046,12 +2148,18 @@ export function makeChangesWatch(options: {
         // a repo is found, a read that failed still gets the safety read.
         (!landed || current !== null || repoWatched)
       ) {
-        safety = setTimeout(() => request(true), safetyMs)
-        safety.unref()
-        if (failed !== null) {
-          failure = { reason: failed, retryAt: Date.now() + safetyMs }
-          options.changed()
+        if (failed !== null && failure !== null && !news) {
+          // The same failure as the frame says: keep its read time.
+          const left = Math.max(0, failure.retryAt - Date.now())
+          safety = setTimeout(() => request(true), left)
+        } else {
+          safety = setTimeout(() => request(true), safetyMs)
+          if (failed !== null) {
+            failure = { reason: failed, retryAt: Date.now() + safetyMs }
+            options.changed()
+          }
         }
+        safety.unref()
       }
     })
   }
@@ -2087,6 +2195,7 @@ export function makeChangesWatch(options: {
     current = null
     failed = null
     failure = null
+    failNews = false
     landed = false
     shown = ""
     if (closed) watchersClosed(readAgain)
