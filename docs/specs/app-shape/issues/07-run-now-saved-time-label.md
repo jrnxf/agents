@@ -1,6 +1,6 @@
 # The saved run-now row can draw a stale time label
 
-Status: built in branch t3/pick-run-now-time. The owner picked option 1, as "Drop the time first" (2026-12-26): no width breakpoint, the row drops a time when the chips do not fit. Found in the review of PR 841.
+Status: built in PR 1018. Changed from the plan: the owner picked option 1 as "Drop the time first" (2026-12-26), so the row drops a time when the chips do not fit, not below a fixed width. Found in the review of PR 841.
 
 Spec: [app shape](../spec.md). The app-shape spec has no run-now section. The new thread page is in [the screens of a thread](../../thread-screens/spec.md), section 5.13.
 
