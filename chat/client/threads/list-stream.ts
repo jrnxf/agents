@@ -10,7 +10,15 @@
 // `archivedThreads` hide it), so the join still picks the runner of this
 // Mac over a copy of the hub that is behind. A thread that the list does
 // not hold stays out.
-import { matchesArchived, type ArchivedFilter } from "../../protocol"
+//
+// The host threads of a hub (hub copy spec 5.14) have no change number. The
+// hub sends each one again before `live` at each connect, also after a
+// cursor, so at `live` a host row that the connect did not send is gone.
+import {
+  HOST_RUNNER,
+  matchesArchived,
+  type ArchivedFilter,
+} from "../../protocol"
 
 import type { ThreadRow } from "./gaps"
 import type { ListFrame } from "./wire"
@@ -49,6 +57,8 @@ export function listStream(
   let cursor: string | null = null
   let replay: Map<string, ThreadRow> | null = null
   let replayCursor: string | null = null
+  /** The host rows that a connect after a cursor sent, until `live`. */
+  let hostSeen: Set<string> | null = null
 
   function mark(next: string | null) {
     if (next === null) return
@@ -63,6 +73,7 @@ export function listStream(
     connect() {
       replay = cursor === null ? new Map() : null
       replayCursor = null
+      hostSeen = cursor === null ? null : new Set()
     },
     apply(frame) {
       const rows = replay ?? list.get()
@@ -74,6 +85,9 @@ export function listStream(
           ) {
             rows.set(frame.summary.id, frame.summary)
           }
+          if (frame.summary.runner === HOST_RUNNER) {
+            hostSeen?.add(frame.summary.id)
+          }
           mark(frame.cursor)
           break
         case "thread.gone":
@@ -84,12 +98,22 @@ export function listStream(
           cursor = null
           replay = new Map()
           replayCursor = null
+          hostSeen = null
           break
         case "live":
           if (replay !== null) {
             list.set(replay)
             cursor = replayCursor
             replay = null
+          }
+          if (hostSeen !== null) {
+            const kept = list.get()
+            for (const [id, row] of kept) {
+              if (row.runner === HOST_RUNNER && !hostSeen.has(id)) {
+                kept.delete(id)
+              }
+            }
+            hostSeen = null
           }
           break
         case "info":

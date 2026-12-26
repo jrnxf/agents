@@ -181,10 +181,20 @@ export async function readHostSummaries(db: Db): Promise<HostSummary[]> {
 }
 
 /**
+ * How often the feed counts a change with no signal, while a stream
+ * listens. Some changes send no signal: a stored pull request state from
+ * the poller, a snooze that ends, a run that a delete removed. So no read is
+ * kept longer than this, and a stream sends such a change within this time.
+ * A tick with no change sends no frame: a stream sends only what differs.
+ */
+export const HOST_REFRESH_MS = 15_000
+
+/**
  * The host threads for the list streams of the hub. A change of a host
  * thread (a run that changes state, a snooze, a seen mark, a settle, a
- * title) counts one change. Each stream reads the list again after a
- * change, and all the streams of one change share one read.
+ * title, a run profile wait) counts one change, and so does each tick of
+ * `HOST_REFRESH_MS`. Each stream reads the list again after a change, and
+ * all the streams of one change share one read.
  */
 export type HostFeed = {
   /** The count of changes so far. A stream reads again when it moved. */
@@ -202,7 +212,10 @@ export function createHostFeed(deps: {
   read: () => Promise<HostSummary[]>
   /** Follows the changes of the host threads until the returned function runs. */
   follow: (changed: () => void) => () => void
+  /** The tick of a change with no signal. HOST_REFRESH_MS by default. */
+  refreshMs?: number
 }): HostFeed {
+  const refreshMs = deps.refreshMs ?? HOST_REFRESH_MS
   let version = 0
   let held: { version: number; read: Promise<HostSummary[]> } | null = null
   const listeners = new Set<() => void>()
@@ -232,7 +245,14 @@ export function createHostFeed(deps: {
     },
     onChange(listener) {
       listeners.add(listener)
-      stop ??= deps.follow(changed)
+      if (stop === null) {
+        const unfollow = deps.follow(changed)
+        const tick = setInterval(changed, refreshMs)
+        stop = () => {
+          clearInterval(tick)
+          unfollow()
+        }
+      }
       return () => {
         listeners.delete(listener)
         if (listeners.size > 0 || stop === null) return

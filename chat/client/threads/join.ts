@@ -32,6 +32,8 @@ export type ListThread = {
 export type SourceList = {
   source: string
   kind: SourceKind
+  /** The source lists the host threads (`SourceConfig.hostThreads`). */
+  hostThreads?: boolean
   summaries: Iterable<ThreadRow>
   /** The source gave its whole list once. */
   loaded: boolean
@@ -40,10 +42,11 @@ export type SourceList = {
 function placeOf(
   summary: ThreadRow,
   ownRunner: string | null,
+  hostThreads: boolean,
 ): ThreadPlaceKind {
-  // The hub lists the host threads under the runner `host` (hub copy spec
-  // 5.14).
-  if (summary.runner === HOST_RUNNER) return "host"
+  // The hub of the browser lists the host threads under the runner `host`
+  // (hub copy spec 5.14). Another source has no host thread.
+  if (hostThreads && summary.runner === HOST_RUNNER) return "host"
   if (ownRunner !== null && summary.runner === ownRunner) return "mac"
   return "remote"
 }
@@ -105,7 +108,7 @@ export function joinLists(
       const next: ListThread = {
         source: list.source,
         sourceKind: list.kind,
-        place: placeOf(summary, ownRunner),
+        place: placeOf(summary, ownRunner, list.hostThreads === true),
         summary,
       }
       const held = byId.get(summary.id)

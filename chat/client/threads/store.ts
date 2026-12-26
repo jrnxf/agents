@@ -1,10 +1,10 @@
-import { HOST_RUNNER, type SearchHit } from "../../protocol"
 // The thread list of the app: one store that every list reads (the thin
 // sidebar, the full list, the filter, the palette, the Dock and the menu bar
 // item, and the phone later). It follows each source, joins their lists,
 // and holds the local marks. A screen reads `snapshot()` and listens with
 // `subscribe()`, so React can use it through `useSyncExternalStore`. No DOM
 // and no `EventSource` (desktop shell rule 5).
+import { HOST_RUNNER, type SearchHit } from "../../protocol"
 import { sleep } from "../sleep"
 import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
@@ -347,6 +347,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       sources.map((state) => ({
         source: state.config.key,
         kind: state.config.kind,
+        hostThreads: state.config.hostThreads === true,
         summaries: rowsOf(state.config),
         loaded: state.loaded,
       })),

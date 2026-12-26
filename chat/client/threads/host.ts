@@ -7,6 +7,10 @@
 // runner spec.
 import { sourceUrl, SourceError, type Fetch } from "./wire"
 
+// The runner name of a host thread. It lives in the protocol now, and the
+// client package keeps its old export.
+export { HOST_RUNNER } from "../../protocol"
+
 function hostRefusal(response: Response): SourceError {
   return new SourceError(
     response.status,

@@ -1004,18 +1004,35 @@ function copyRoutes(
     const off = bus.onList(() => wake.wake())
     // The host threads are never archived, so only the default list holds
     // them. They have no change of the copy, so their frames carry no id:
-    // each connect sends each one again, and a change sends what differs
-    // from what this stream sent.
+    // each connect sends each one again before `live`, also after a cursor,
+    // and a change sends what differs from what this stream sent. At `live`
+    // the reader drops each host row that the connect did not send: it left
+    // while the reader was away (list-stream.ts of the client).
     const hosts = start.archived === "exclude"
     const offHost = hosts ? host.onChange(() => wake.wake()) : null
     /** The host summaries that this stream sent, as their JSON, by id. */
     let hostSent = new Map<string, string>()
     let hostVersion: number | null = null
+    /** The stream sent `live`: the reader shows its changes as they come. */
+    let live = false
     async function* hostFrames(): AsyncGenerator<string, void> {
       if (!hosts || hostVersion === host.version) return
       hostVersion = host.version
+      let read: Awaited<ReturnType<HostFeed["read"]>>
+      try {
+        read = await host.read()
+      } catch (error) {
+        // Before `live` the stream ends, and the reader keeps its list and
+        // connects again: a replay with no host row would drop each one.
+        // After it, the stream keeps the host rows it sent and reads again
+        // at the next change or tick.
+        if (!live) throw error
+        console.error(`The host threads of the list stream: ${String(error)}`)
+        hostVersion = null
+        return
+      }
       const next = new Map<string, string>()
-      for (const summary of await host.read()) {
+      for (const summary of read) {
         const text = JSON.stringify(summary)
         next.set(summary.id, text)
         if (hostSent.get(summary.id) !== text) {
@@ -1032,7 +1049,6 @@ function copyRoutes(
     try {
       let fresh = start.cursor === null
       let position = start.cursor ?? 0
-      let live = false
       // A cursor past each change is not one of this hub.
       if (!fresh && position > (await readLastChange(db))) {
         yield resetText()
@@ -1401,7 +1417,14 @@ function copyRoutes(
         // list: they are never archived, and the cursor pages the copies.
         const [copies, hostThreads] = await Promise.all([
           summariesOf(page),
-          archived === "exclude" && after === null ? host.read() : [],
+          archived === "exclude" && after === null
+            ? host.read().catch((error: unknown) => {
+                // The copies still come: a failed read of the host leaves
+                // out the host threads, and the list stream sends them.
+                console.error(`The host threads of the list: ${String(error)}`)
+                return []
+              })
+            : [],
         ])
         return Response.json(
           { threads: [...copies, ...hostThreads], next },

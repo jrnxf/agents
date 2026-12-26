@@ -32,9 +32,8 @@ Changed: `chat/client/threads/host.ts` (its map moves to the service), `chat/cli
 
 ## Known gaps
 
-- A change of a pull request state alone sends no stream frame. It shows at the next change of a host thread.
-- A host thread that leaves the list while a stream is down stays until the next full replay.
-- A host pull request has no title and no checks, as the host stores none. Its chip says "Open", and the owner label leaves it out.
+- A change that sends no signal (a stored pull request state, a snooze that ends, a deleted run) reaches the list within 15s (`HOST_REFRESH_MS`), not at once.
+- A host pull request has no title and no checks, as the host stores none. Its chip is neutral: "Open", "Merged", or the number only while no state is stored. The owner label leaves it out.
 
 ## Dependencies
 

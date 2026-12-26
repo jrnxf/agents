@@ -144,8 +144,17 @@ export function latestEventOf(summary: ThreadRow): {
 
 // --- Part 2 -----------------------------------------------------------------
 
-/** The state of a pull request in part 2: merged, or the state of its checks. */
-export type PullRequestChipState = "merged" | "failed" | "running" | "ready"
+/**
+ * The state of a pull request in part 2: merged, or the state of its checks.
+ * `open` is a pull request of a host thread that is not merged: the host
+ * stores no checks (hub copy spec 5.14), so it says nothing of them.
+ */
+export type PullRequestChipState =
+  | "merged"
+  | "failed"
+  | "running"
+  | "ready"
+  | "open"
 
 export type PullRequestChip = {
   number: number
@@ -181,14 +190,25 @@ function checkName(
 }
 
 /**
- * The chip of one pull request. The host stores no checks of a pull request
- * (hub copy spec 5.14), so an open host pull request reads "Open", not
- * "Ready to merge".
+ * The chip of one host pull request. The host stores no checks (hub copy
+ * spec 5.14), so a pull request that is not merged is `open`, with no word
+ * of its checks. A state that no read stored yet shows the number only.
  */
-function chipOf(pr: PullRequestView, host: boolean): PullRequestChip {
+function hostChipOf(pr: PullRequestView): PullRequestChip {
+  const merged = pr.state === "merged"
+  const text = merged ? "Merged" : pr.state === "open" ? "Open" : ""
+  return {
+    number: pr.number,
+    state: merged ? "merged" : "open",
+    fixing: false,
+    text,
+  }
+}
+
+function chipOf(pr: PullRequestView): PullRequestChip {
   const state = chipState(pr)
   const fixing = state === "failed" && pr.fixer === "agent"
-  let text = host ? "Open" : "Ready to merge"
+  let text = "Ready to merge"
   if (state === "merged") text = "Merged"
   else if (fixing) text = `Agent fixing ${checkName(pr, "failed", "check")}`
   else if (state === "failed") {
@@ -212,10 +232,12 @@ function pullRequestsText(chips: readonly PullRequestChip[]): string {
   const failing = count("failed")
   const checking = count("running")
   const ready = count("ready")
+  const open = count("open")
   if (merged > 0) parts.push(`${merged} merged`)
   if (failing > 0) parts.push(`${failing} failing`)
   if (checking > 0) parts.push(`${checking} checking`)
   if (ready > 0) parts.push(`${ready} ready`)
+  if (open > 0) parts.push(`${open} open`)
   return parts.join(" · ")
 }
 
@@ -244,7 +266,7 @@ export function workLinesOf(summary: ThreadRow): WorkLine[] {
   }
   const chips = (pullRequests ?? [])
     .filter((pr) => pr.state !== "closed")
-    .map((pr) => chipOf(pr, summary.runner === HOST_RUNNER))
+    .map(summary.runner === HOST_RUNNER ? hostChipOf : chipOf)
   const [only] = chips
   if (chips.length === 1 && only !== undefined) {
     lines.push({ kind: "pull-request", chip: only })

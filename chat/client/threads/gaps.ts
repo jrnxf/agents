@@ -23,8 +23,7 @@ export type SummaryGaps = {
   /**
    * The end of the snooze in ms, or null when the thread is not snoozed.
    * Only a host thread in the list of the hub sets it (hub copy spec 5.14).
-   * A Mac thread
-   * keeps its snooze in the local marks.
+   * A Mac thread keeps its snooze in the local marks.
    */
   snoozedUntil?: number | null
 }
