@@ -1,6 +1,6 @@
 # The trust step on the runner's mark
 
-Status: not built. Runner issue 12 is built (PR 549), so this issue no longer waits on it.
+Status: built, except item 4 (the "Add a repository" button of the Repositories screen). The repository menu of a new thread lists the folders of the runner's list. Changes from the plan: the old key goes with a direct `localStorage.removeItem` at start, not a `remove` of the storage port, and the hidden check serves the list from routes of its own, not from `desktop/test/fake-runner.ts`.
 
 Spec: [the screens of a thread](../spec.md), sections 5.13 and 5.14. Runner: [the runner](../../runner/spec.md), rule 9 and section 5.11, and [runner issue 12](../../runner/issues/12-trust-mark.md). Desktop shell: [the desktop shell](../../desktop-shell/spec.md), section 5.13 (the Repositories row and "Add a repository").
 

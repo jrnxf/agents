@@ -16,14 +16,17 @@ import {
   repositoryItems,
   repositoryMode,
   createOrRetry,
+  needsTrust,
+  trustedFolders,
+  trustFolder,
   type RepositoryItem,
   type RunsOn,
   type SettingsPort,
   type ThreadCreate,
-  type TrustMarks,
   withLastModel,
 } from "@jrnxf/tiller/chat/client"
-import { useQuery } from "@tanstack/react-query"
+import { REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { ShieldAlertIcon, ShieldIcon, SquarePenIcon } from "lucide-react"
 import * as React from "react"
@@ -33,6 +36,7 @@ import { HOST_SPEAKS, type ChooseFolder } from "@/api/new-thread-ports"
 import {
   protocolInfoQuery,
   protocolProvidersQuery,
+  protocolRepositoriesQuery,
   protocolThreadsQuery,
 } from "@/api/protocol-source"
 import {
@@ -62,6 +66,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { savedHeight, useSavedBox } from "@/hooks/use-saved-box"
+import { recall, remember } from "@/lib/remember"
 import { cn } from "@/lib/utils"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -88,15 +94,30 @@ function NewThreadPrompt() {
   )
 }
 
-/** The chips, the mode and model picks, and Send, as bars. */
-const CHIP_BARS = [
-  "w-24 rounded-md",
-  "w-20 rounded-md",
-  "ml-auto w-16 rounded-md",
-  "w-16 rounded-md",
-  "w-20 rounded-md",
-  "w-7 rounded-full",
-]
+/** The repository and place chips, as bars. */
+const TOOL_BARS = ["w-24 rounded-md", "w-20 rounded-md"]
+
+/** The provider, mode and model picks, as bars. */
+const PICK_BARS = ["w-16 rounded-md", "w-16 rounded-md", "w-20 rounded-md"]
+
+/** The picks and Send, as bars. */
+const OPTION_BARS = [...PICK_BARS, "w-7 rounded-full"]
+
+function Bars({ bars }: { bars: string[] }) {
+  return bars.map((bar, place) => (
+    // A fixed list: two bars can share a class.
+    <div key={place} className={cn("h-7 overflow-hidden", bar)}>
+      <Skeleton className="size-full" />
+    </div>
+  ))
+}
+
+/**
+ * Where the browser keeps the box of the desktop composer at rest from the
+ * last visit: its width and height. A long repository name wraps the foot
+ * to a second row, so the skeleton takes that height at the same width.
+ */
+const DESKTOP_BOX = "new-thread-protocol-composer-box"
 
 /**
  * The page while the runner loads: the prompt as it will show, and the box
@@ -105,6 +126,29 @@ const CHIP_BARS = [
 export function ProtocolNewThreadSkeleton() {
   const phone = useIsPhone()
   if (phone) return <PhoneNewThreadSkeleton />
+  return <DesktopNewThreadSkeleton />
+}
+
+function DesktopNewThreadSkeleton() {
+  const box = React.useRef<HTMLDivElement>(null)
+  // A taller box has a foot of two rows: the chips on the first, and the
+  // picks and Send on the second, at the right.
+  const [twoRows, setTwoRows] = React.useState(false)
+  // The saved height, before paint, at the same width. The composer root has
+  // no border, so its client width is its whole width. This box has a
+  // border: its whole width is the one to match.
+  React.useLayoutEffect(() => {
+    const node = box.current
+    if (node === null) return
+    const height = savedHeight(DESKTOP_BOX, node.offsetWidth)
+    if (height === null) return
+    // The box at its class height has a foot of one row. (An effect that
+    // runs again must not read the height it set.)
+    node.style.height = ""
+    const oneRow = node.offsetHeight
+    node.style.height = `${height}px`
+    setTwoRows(height > oneRow)
+  }, [])
   return (
     <div
       data-screen="new-thread"
@@ -115,17 +159,32 @@ export function ProtocolNewThreadSkeleton() {
       <div className="flex min-h-0 flex-1 flex-col">
         <NewThreadPrompt />
         <div className={composerColumn}>
-          <div className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5">
+          <div
+            ref={box}
+            className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5 pb-3"
+          >
             <span className="flex h-5 items-center px-1">
               <Skeleton className="h-3 w-32" />
             </span>
-            <div className="flex items-center gap-2">
-              {CHIP_BARS.map((bar) => (
-                <div key={bar} className={cn("h-7 overflow-hidden", bar)}>
-                  <Skeleton className="size-full" />
+            {/* A 28px bar sits in the middle of a 32px row of the foot,
+                so the box keeps 12px under the bars. */}
+            {twoRows ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <Bars bars={TOOL_BARS} />
                 </div>
-              ))}
-            </div>
+                <div className="flex items-center justify-end gap-2">
+                  <Bars bars={OPTION_BARS} />
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Bars bars={TOOL_BARS} />
+                <div className="ml-auto flex items-center gap-2">
+                  <Bars bars={OPTION_BARS} />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -133,15 +192,64 @@ export function ProtocolNewThreadSkeleton() {
   )
 }
 
-/** The repository chips of the phone page, as bars. */
+/** The repository chips of the phone page, as bars, for a first visit. */
 const CHIP_SKELETONS = [
   "h-8.5 w-28 overflow-hidden rounded-lg",
   "h-8.5 w-24 overflow-hidden rounded-lg",
   "h-8.5 w-32 overflow-hidden rounded-lg",
 ]
 
+/** The box of a repository chip of the phone page, and of its skeleton. */
+const CHIP_BOX =
+  "inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm"
+
+/** The "Trust it on the Mac first" row, and its skeleton. */
+const TRUST_ROW = "mt-3 flex items-center gap-1.5 text-sm"
+
+/**
+ * Where the browser keeps the shape of the phone page from the last visit:
+ * the label of each repository chip, and whether the trust row showed. The
+ * skeleton draws the same chips and row with clear text, so they wrap to
+ * the same lines at any width, and the page does not move at the swap.
+ */
+const PHONE_SHAPE = "new-thread-phone-shape"
+type PhoneShape = { chips: string[]; trust: boolean }
+
+/** The phone shape of the last visit, if it is whole. */
+function recallPhoneShape(): PhoneShape | null {
+  const shape = recall<Partial<PhoneShape>>(PHONE_SHAPE)
+  if (
+    shape === null ||
+    !Array.isArray(shape.chips) ||
+    !shape.chips.every((chip) => typeof chip === "string") ||
+    typeof shape.trust !== "boolean"
+  ) {
+    return null
+  }
+  return { chips: shape.chips, trust: shape.trust }
+}
+
+/**
+ * Saves the shape that the next visit opens with: the chips of the list, and
+ * the trust row of the first one, which the page picks when it opens. Only
+ * a shape that differs from the saved one is written.
+ */
+function useSavedPhoneShape(shape: PhoneShape | null) {
+  const text = React.useMemo(
+    () => (shape === null ? null : JSON.stringify(shape)),
+    [shape],
+  )
+  React.useEffect(() => {
+    if (text === null) return
+    if (JSON.stringify(recallPhoneShape()) === text) return
+    remember(PHONE_SHAPE, JSON.parse(text))
+  }, [text])
+}
+
 /** The phone page while the runner loads, in the shape of the phone page. */
 function PhoneNewThreadSkeleton() {
+  const [shape] = React.useState(recallPhoneShape)
+  const chips = shape !== null && shape.chips.length > 0 ? shape.chips : null
   return (
     <div
       data-screen="new-thread"
@@ -154,12 +262,40 @@ function PhoneNewThreadSkeleton() {
           <Skeleton className="h-3 w-20" />
         </span>
         <div className="flex flex-wrap gap-1.5">
-          {CHIP_SKELETONS.map((bar) => (
-            <div key={bar} className={bar}>
-              <Skeleton className="size-full" />
-            </div>
-          ))}
+          {chips === null
+            ? CHIP_SKELETONS.map((bar) => (
+                <div key={bar} className={bar}>
+                  <Skeleton className="size-full" />
+                </div>
+              ))
+            : chips.map((label, index) => (
+                // The chip box as the bar: the fill runs under its clear
+                // border, so the bar has the size of the chip. A plain box,
+                // as Skeleton owns its shape: the fill is the one of Skeleton.
+                <div
+                  // Two folders can share a label, and the list keeps its order.
+                  key={index}
+                  aria-hidden
+                  className={cn(
+                    CHIP_BOX,
+                    "animate-pulse border-transparent bg-muted text-transparent motion-reduce:animate-none",
+                  )}
+                >
+                  <span className="size-4 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </div>
+              ))}
         </div>
+        {chips !== null && shape?.trust === true && (
+          <p aria-hidden className={TRUST_ROW}>
+            <Skeleton render={<span />} className="size-4 shrink-0" />
+            {/* Clear text under a bar: it wraps as the row wraps. */}
+            <span className="relative min-w-0 text-transparent">
+              {TRUST_ON_MAC}
+              <Skeleton render={<span />} className="absolute inset-0" />
+            </span>
+          </p>
+        )}
       </div>
       <div className={cn(composerColumn, PHONE_COMPOSER)}>
         <div className="h-23 overflow-hidden rounded-2xl">
@@ -200,13 +336,11 @@ const NO_SUMMARIES: never[] = []
 export function ProtocolNewThreadPage({
   client,
   settings,
-  trust,
   chooseFolder,
   down,
 }: {
   client: ProtocolClient
   settings: SettingsPort
-  trust: TrustMarks
   /** The folder dialog. Null: the window has none. */
   chooseFolder: ChooseFolder | null
   /** True when the runner did not answer the loader. */
@@ -229,7 +363,23 @@ export function ProtocolNewThreadPage({
     refetchInterval: (query) =>
       whileChecking(query.state.data) || retryDown(query),
   })
+  // The trust marks of the runner. A source with no list gives null, and
+  // the page counts the folders of its threads as trusted (issue 12).
+  const repositoriesQuery = useQuery({
+    ...protocolRepositoriesQuery,
+    queryFn: () => client.repositories(),
+    refetchOnMount: "always",
+  })
+  const queries = useQueryClient()
   const providers = providersQuery.data ?? []
+  // The Usage page shares the providers query, so its cache can hold an old
+  // error. Only an error from this visit counts.
+  const [visitStart] = React.useState(() => Date.now())
+  const providersFailed = failedSoFar(providersQuery, visitStart)
+  // The loader does not wait for the providers, so the page can show first.
+  // A read again after a failure resets the query to pending, so this keys on
+  // a past error, as `repositoriesFailed` does: no bars while the reads fail.
+  const providersLoading = providersQuery.data === undefined && !providersFailed
   const info = infoQuery.data ?? null
   const summaries = threadsQuery.data ?? NO_SUMMARIES
   const missing =
@@ -237,7 +387,10 @@ export function ProtocolNewThreadPage({
     threadsQuery.data === undefined ||
     providersQuery.data === undefined
   const failed =
-    down || providersQuery.isError || infoQuery.isError || threadsQuery.isError
+    down ||
+    providersFailed ||
+    failedSoFar(infoQuery) ||
+    failedSoFar(threadsQuery)
   const unreachable = failed && missing ? RUNNER_DOWN : null
   const navigate = useNavigate()
   const saved = React.useSyncExternalStore(settings.subscribe, settings.read)
@@ -247,7 +400,19 @@ export function ProtocolNewThreadPage({
     draft = next
     setTextState(next)
   }
-  const listed = React.useMemo(() => repositoryItems(summaries), [summaries])
+  const rows = repositoriesQuery.data
+  const listed = React.useMemo(
+    () => repositoryItems(summaries, rows ?? []),
+    [summaries, rows],
+  )
+  const trusted = React.useMemo(
+    () =>
+      trustedFolders(
+        rows,
+        repositoryItems(summaries).map((one) => one.folder),
+      ),
+    [rows, summaries],
+  )
   // The folder of the chip: the folder used last when the page opens, then
   // the pick of the owner. A refetch that reorders the list does not move
   // it. A folder that the dialog gave shows before a thread has it.
@@ -307,6 +472,10 @@ export function ProtocolNewThreadPage({
   const places: RunsOn[] = HOST_SPEAKS ? ["mac", "host"] : ["mac"]
 
   const [asking, setAsking] = React.useState(false)
+  // The trust step: the `POST` of the mark, and the line of a refusal that
+  // keeps the dialog open.
+  const [trusting, setTrusting] = React.useState(false)
+  const [trustError, setTrustError] = React.useState<string | null>(null)
   const [sending, setSending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const field = React.useRef<HTMLDivElement>(null)
@@ -342,6 +511,14 @@ export function ProtocolNewThreadPage({
       // refusal for this id, so the next Send makes a new command.
       kept.current = null
       if (receipt.state === "refused") {
+        // The mark is gone, or the runner read another path than the page.
+        // The Mac asks again. The phone has no dialog: it shows the reason.
+        if (receipt.reason.code === REFUSAL.folderUntrusted && !phone) {
+          void queries.invalidateQueries(protocolRepositoriesQuery)
+          setTrustError(null)
+          setAsking(true)
+          return
+        }
         setError(receipt.reason.message)
         return
       }
@@ -372,8 +549,32 @@ export function ProtocolNewThreadPage({
 
   function submit() {
     if (item === null || empty || !ready) return
-    if (trust.needsTrust(item.folder)) {
+    if (needsTrust(item.folder, trusted)) {
+      setTrustError(null)
       setAsking(true)
+      return
+    }
+    void start()
+  }
+
+  /** "Trust and start": the mark on the runner first, then the thread. */
+  async function trustAndStart(folder: string) {
+    if (trusting) return
+    setTrusting(true)
+    setTrustError(null)
+    const outcome = await trustFolder(folder, (path) =>
+      client.addRepository(path, true),
+    )
+    setTrusting(false)
+    void queries.invalidateQueries(protocolRepositoriesQuery)
+    if (outcome.kind === "stay") {
+      setTrustError(outcome.message)
+      return
+    }
+    setAsking(false)
+    if (outcome.kind === "close") {
+      setError(outcome.message)
+      field.current?.focus()
       return
     }
     void start()
@@ -399,6 +600,41 @@ export function ProtocolNewThreadPage({
   // the mode and the model in the plus sheet. It has no folder dialog and no
   // trust dialog: a new folder and its trust start on the Mac.
   const phone = useIsPhone()
+  const first = listed[0]
+  // An empty list saves an empty chip list, so the next skeleton draws no
+  // old chips. It draws the three bars of a first visit, while the page
+  // shows "No repository yet" (rare, and as on main). A runner that is down
+  // says nothing of the list, so the last shape stays.
+  const firstNeedsTrust =
+    first !== undefined && phone && needsTrust(first.folder, trusted)
+  const phoneShape = React.useMemo<PhoneShape | null>(
+    () =>
+      !phone || missing
+        ? null
+        : {
+            chips: listed.map((one) => one.label),
+            trust: firstNeedsTrust,
+          },
+    [phone, missing, listed, firstNeedsTrust],
+  )
+  useSavedPhoneShape(phoneShape)
+  const composerSlot = React.useRef<HTMLDivElement>(null)
+  const errorLine = reason ?? noProviders ?? error ?? unreachable
+  // The next visit opens on the first folder of the list, the first
+  // provider, and the default mode and place, so a hand pick of any of them
+  // saves no box. The model pick is in the settings, so the next visit
+  // opens with it.
+  const handPicked =
+    (picked !== null && picked.folder !== first?.folder) ||
+    (providerId !== null && providerId !== providers[0]?.id) ||
+    pickedMode !== null ||
+    pickedPlace !== null
+  useSavedBox(
+    DESKTOP_BOX,
+    () =>
+      composerSlot.current?.querySelector<HTMLElement>("[data-slot=composer]"),
+    !phone && !missing && !handPicked && errorLine === null && text === "",
+  )
   const [plusOpen, setPlusOpen] = React.useState(false)
   const plusButton = React.useRef<HTMLButtonElement>(null)
   const renderField: NonNullable<ComposerShellProps["field"]> = (shell) => (
@@ -415,7 +651,7 @@ export function ProtocolNewThreadPage({
   )
 
   if (phone) {
-    const untrusted = item !== null && trust.needsTrust(item.folder)
+    const untrusted = item !== null && needsTrust(item.folder, trusted)
     const noRepository = listed.length === 0 && unreachable === null
     return (
       <div data-screen="new-thread" className="flex h-full min-h-0 flex-col">
@@ -451,7 +687,10 @@ export function ProtocolNewThreadPage({
                     nativeButton
                     render={<button type="button" aria-label={choice.label} />}
                     title={choice.folder}
-                    className="inline-flex h-8.5 max-w-full items-center gap-1.5 rounded-lg border px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted"
+                    className={cn(
+                      CHIP_BOX,
+                      "outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-foreground data-checked:bg-muted",
+                    )}
                   >
                     <RepoMark
                       label={choice.label}
@@ -465,7 +704,7 @@ export function ProtocolNewThreadPage({
               {untrusted && (
                 <p
                   data-slot="new-thread-trust-on-mac"
-                  className="mt-3 flex items-center gap-1.5 text-sm text-muted-foreground"
+                  className={cn(TRUST_ROW, "text-muted-foreground")}
                 >
                   <ShieldAlertIcon aria-hidden className="size-4" />
                   {TRUST_ON_MAC}
@@ -490,7 +729,7 @@ export function ProtocolNewThreadPage({
             plus={() => setPlusOpen(true)}
             plusRef={plusButton}
             className={PHONE_BOX}
-            error={reason ?? noProviders ?? error ?? unreachable}
+            error={errorLine}
           />
           <PlusSheet
             open={plusOpen}
@@ -516,7 +755,11 @@ export function ProtocolNewThreadPage({
       <PageHeader title="New thread" />
       <div className="flex min-h-0 flex-1 flex-col">
         <NewThreadPrompt />
-        <div data-slot="new-thread-composer" className={composerColumn}>
+        <div
+          ref={composerSlot}
+          data-slot="new-thread-composer"
+          className={composerColumn}
+        >
           <ComposerShell
             field={renderField}
             onSubmit={submit}
@@ -545,40 +788,44 @@ export function ProtocolNewThreadPage({
               </>
             }
             options={
-              providerPick &&
-              modePick &&
-              modelPick && (
-                <>
-                  <Pick
-                    pick={providerPick}
-                    label="Provider"
-                    onPick={pickProvider}
-                  />
-                  <Pick
-                    pick={modePick}
-                    label="Mode"
-                    icon={<ShieldIcon className="size-3.5" />}
-                    onPick={setPickedMode}
-                  />
-                  <Pick pick={modelPick} label="Model" onPick={pickModel} />
-                </>
+              providersLoading ? (
+                // The picks as bars while the providers load, so the foot
+                // wraps as it will with them, and the box keeps its height.
+                <Bars bars={PICK_BARS} />
+              ) : (
+                providerPick &&
+                modePick &&
+                modelPick && (
+                  <>
+                    <Pick
+                      pick={providerPick}
+                      label="Provider"
+                      onPick={pickProvider}
+                    />
+                    <Pick
+                      pick={modePick}
+                      label="Mode"
+                      icon={<ShieldIcon className="size-3.5" />}
+                      onPick={setPickedMode}
+                    />
+                    <Pick pick={modelPick} label="Model" onPick={pickModel} />
+                  </>
+                )
               )
             }
-            error={reason ?? noProviders ?? error ?? unreachable}
+            error={errorLine}
           />
         </div>
       </div>
       <TrustDialog
         folder={asking ? (item?.folder ?? null) : null}
+        pending={trusting}
+        error={trustError}
         onCancel={() => {
           setAsking(false)
           field.current?.focus()
         }}
-        onTrust={(folder) => {
-          trust.trust(folder)
-          setAsking(false)
-          void start()
-        }}
+        onTrust={(folder) => void trustAndStart(folder)}
       />
     </div>
   )
@@ -590,10 +837,16 @@ export function ProtocolNewThreadPage({
  */
 function TrustDialog({
   folder,
+  pending,
+  error,
   onCancel,
   onTrust,
 }: {
   folder: string | null
+  /** The mark is on its way to the runner. */
+  pending: boolean
+  /** The refusal of the runner that keeps the dialog open. */
+  error: string | null
   onCancel: () => void
   onTrust: (folder: string) => void
 }) {
@@ -617,11 +870,21 @@ function TrustDialog({
             The agent runs the hooks and the MCP servers of this repository on
             its first turn. Only trust a folder whose code you know.
           </AlertDialogDescription>
+          {error !== null && (
+            <p
+              role="alert"
+              data-slot="new-thread-trust-error"
+              className="text-sm text-destructive"
+            >
+              {error}
+            </p>
+          )}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <Button
             autoFocus
+            disabled={pending}
             onClick={() => {
               if (folder !== null) onTrust(folder)
             }}
@@ -632,4 +895,23 @@ function TrustDialog({
       </AlertDialogContent>
     </AlertDialog>
   )
+}
+
+/**
+ * The read failed. A read again resets a query with no data to pending, so a
+ * query with no data keys on a past error: the error line stays through each
+ * read again, and the box keeps its height. An error before `since` (in ms
+ * since the epoch) does not count.
+ */
+function failedSoFar(
+  query: {
+    isError: boolean
+    data: unknown
+    errorUpdateCount: number
+    errorUpdatedAt: number
+  },
+  since = 0,
+): boolean {
+  if (query.errorUpdateCount === 0 || query.errorUpdatedAt < since) return false
+  return query.isError || query.data === undefined
 }

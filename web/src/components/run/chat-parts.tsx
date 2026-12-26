@@ -203,7 +203,7 @@ export function SandboxChip({
           <Button
             variant="outline"
             size="xs"
-            className="gap-1.5 font-normal num"
+            className="gap-1.5 font-normal num @max-xs/header:size-6"
           />
         }
       >
@@ -218,9 +218,11 @@ export function SandboxChip({
             gone && "border border-muted-foreground/50",
           )}
         />
-        {/* The chip says the state alone. A screen reader hears what it is. */}
+        {/* The chip says the state alone. A screen reader hears what it is.
+            A narrow run header keeps the dot alone, as it does the icon of
+            the result link, so the title and the facts keep their room. */}
         <span className="sr-only">Sandbox: </span>
-        {chipText(sandbox, now)}
+        <span className="@max-xs/header:sr-only">{chipText(sandbox, now)}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
         <PopoverHeader>

@@ -160,20 +160,31 @@ export const OpenGroupContext = React.createContext<(key: string) => void>(
 export const GROUP_FLASH_MS = 1200
 
 /**
+ * The thread lists in the page that can show a group: the list in the
+ * sidebar and the list in the sheet. Each one answers for itself, because
+ * its rows out of view are not in the page.
+ */
+const groupFlashers = new Set<(key: string) => boolean>()
+
+/**
+ * Lets a thread list answer `flashGroup`. `flash` scrolls the group into
+ * view and flashes it, and returns false when the list does not show.
+ */
+export function useGroupFlasher(flash: (key: string) => boolean) {
+  React.useEffect(() => {
+    groupFlashers.add(flash)
+    return () => {
+      groupFlashers.delete(flash)
+    }
+  }, [flash])
+}
+
+/**
  * Scrolls a group of the visible thread list into view and flashes it. The
  * list in the sidebar and the list in the sheet both hold the group, so the
  * one that shows wins.
  */
 export function flashGroup(key: string): boolean {
-  const groups = document.querySelectorAll<HTMLElement>(
-    `[data-slot="thread-group"][data-group="${CSS.escape(key)}"]`,
-  )
-  const group = [...groups].find((node) => node.checkVisibility())
-  if (group === undefined) return false
-  group.scrollIntoView({ block: "nearest" })
-  group.removeAttribute("data-flash")
-  void group.offsetWidth
-  group.setAttribute("data-flash", "")
-  setTimeout(() => group.removeAttribute("data-flash"), GROUP_FLASH_MS)
-  return true
+  for (const flash of groupFlashers) if (flash(key)) return true
+  return false
 }

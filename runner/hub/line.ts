@@ -74,6 +74,32 @@ const LINE_PATH = "/v1/runner/line"
 /** The most items in one `index` frame, so a large runner fits the 4 MB limit. */
 const INDEX_CHUNK = 200
 
+/**
+ * The longest wait of a change of state that the core watch does not name
+ * before the line sends it, while a thread changes. Before, the line read
+ * the state of each thread at each change: about 3ms of CPU for each entry
+ * with 300 threads.
+ */
+const SWEEP_MS = 1000
+
+/**
+ * The most frames that the hub may not have read yet. The hub closes a line
+ * with 1013 when more than 32 frames wait to be read
+ * (`LINE_MAX_WAITING_FRAMES` of `platform/hub/line.ts`), so a runner with
+ * many threads that sent a `state` and a batch for each at once never got
+ * its copy through. The rest of the 32 is room for the `ping` frames that
+ * count the reads.
+ */
+const LINE_WINDOW = 24
+
+/**
+ * The line sends a `ping` after this many frames. The hub reads the frames
+ * of a line in order and answers each `ping` with a `pong`, so a `pong`
+ * tells the runner that the hub read each frame before its `ping`. Each hub
+ * version answers `ping`, so the window needs no new frame.
+ */
+const LINE_MARK_EVERY = 8
+
 /** How long the request that reads the status of a refused upgrade may take. */
 const PROBE_TIMEOUT_MS = 10_000
 
@@ -243,6 +269,11 @@ type Copy = {
   summary: string
   /** The state of the last `state` frame, as JSON. */
   state: string
+  /**
+   * Counts the `state` frames of this line, and each drop of the state on
+   * the hub, so that only the read of the last one counts as held.
+   */
+  stateTries: number
   /** The seen mark that both sides hold. */
   seen: number
   /** The batch in flight: its files go to the hub after its `ack`. */
@@ -269,9 +300,45 @@ type Connection = {
   /** Frames are read one at a time, in order. */
   frames: Promise<void>
   stopCore: (() => void) | null
+  /** The threads that the core named since the last `flush`. */
+  changed: Set<string>
+  /** The timer of the next full `flush`, or null. */
+  sweep: unknown
   flushing: boolean
   logged: Set<string>
+  /** The frames that wait for room in the window, in order. */
+  outbox: Outgoing[]
+  /**
+   * The frames that go before the outbox, in order: the live frames of a
+   * watched thread, receipts and pings. They need no answer of a copy, so
+   * they wait behind no batch of a large sync.
+   */
+  urgent: Outgoing[]
+  /** The count of frames that went on the socket. */
+  sent: number
+  /** The count of the first frames that the hub read for sure. */
+  read: number
+  /** The `sent` count at each `ping` that waits for its `pong`, in order. */
+  marks: number[]
+  /** The `sent` count at the last `ping`. */
+  marked: number
+  /** What to do once the hub read a frame, by its `sent` count, in order. */
+  unread: { at: number; done: () => void }[]
 }
+
+/** A frame that waits for room in the window of the line. */
+type Outgoing = { text: string; ping: boolean; done?: () => void }
+
+const PING = JSON.stringify({ type: "ping" })
+
+/** The frames that go before the frames of the copy (`urgent`). */
+const URGENT: ReadonlySet<RunnerFrame["type"]> = new Set([
+  "delta",
+  "snapshot",
+  "receipt",
+  "ping",
+  "pong",
+])
 
 export function openHubLine(options: HubLineOptions): HubLine {
   const { core, pairing, name, folder } = options
@@ -315,6 +382,14 @@ export function openHubLine(options: HubLineOptions): HubLine {
   let stopWake: (() => void) | null = null
   let cpu = cpuSample()
   /**
+   * The state of each thread, as JSON, that the hub read on a line of this
+   * pairing. A new line sends a `state` only when it differs, so a
+   * reconnect of a runner with many threads sends no `state` for each one.
+   * An answer `want` from 0 means that the hub holds no copy, and so no
+   * state: the thread then gets its `state` again.
+   */
+  let hubStates = new Map<string, string>()
+  /**
    * The commands of each thread run one at a time, in order. Each thread
    * has its own chain, so a slow command holds back no other thread (a
    * `turn.cancel` too). The chains outlive a line: a command that the hub
@@ -346,13 +421,72 @@ export function openHubLine(options: HubLineOptions): HubLine {
     log(message)
   }
 
-  function send(line: Connection, frame: RunnerFrame): void {
+  /**
+   * Sends a frame in its turn: the frames go in order, and at most
+   * `LINE_WINDOW` of them wait to be read on the hub. `done` runs once a
+   * `pong` shows that the hub read the frame.
+   */
+  function send(line: Connection, frame: RunnerFrame, done?: () => void): void {
+    if (current !== line || line.socket === null) return
+    const queue = URGENT.has(frame.type) ? line.urgent : line.outbox
+    queue.push({
+      text: JSON.stringify(frame),
+      ping: frame.type === "ping",
+      ...(done === undefined ? {} : { done }),
+    })
+    sendOut(line)
+  }
+
+  /** Sends what waits while the window has room, the urgent frames first. */
+  function sendOut(line: Connection): void {
+    while (line.sent - line.read < LINE_WINDOW) {
+      if (current !== line) return
+      const next = line.urgent.shift() ?? line.outbox.shift()
+      if (next === undefined) return
+      write(line, next)
+      if (!next.ping && line.sent - line.marked >= LINE_MARK_EVERY) {
+        write(line, { text: PING, ping: true })
+      }
+    }
+    // A full window waits for a `pong` that counts its last frame.
+    const waiting = line.urgent.length + line.outbox.length
+    if (waiting > 0 && line.marked < line.sent) {
+      write(line, { text: PING, ping: true })
+    }
+  }
+
+  function write(line: Connection, frame: Outgoing): void {
     if (current !== line || line.socket === null) return
     try {
-      line.socket.send(JSON.stringify(frame))
+      line.socket.send(frame.text)
     } catch (error) {
       logOnce(line, "send", `The line could not send a frame: ${textOf(error)}`)
+      return
     }
+    line.sent += 1
+    if (frame.ping) {
+      line.marks.push(line.sent)
+      line.marked = line.sent
+    }
+    if (frame.done !== undefined) {
+      line.unread.push({ at: line.sent, done: frame.done })
+    }
+  }
+
+  /** A `pong`: the hub read each frame up to its `ping`. */
+  function pong(line: Connection): void {
+    const at = line.marks.shift()
+    if (at === undefined) return
+    line.read = Math.max(line.read, at)
+    for (
+      let first = line.unread[0];
+      first !== undefined && first.at <= line.read;
+      first = line.unread[0]
+    ) {
+      line.unread.shift()
+      first.done()
+    }
+    sendOut(line)
   }
 
   /** Lets go of a connection: its timers, its streams and its core watch. */
@@ -362,6 +496,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (line.steady !== null) timers.clearTimeout(line.steady)
     line.steady = null
     if (line.machine !== null) timers.clearInterval(line.machine)
+    if (line.sweep !== null) timers.clearTimeout(line.sweep)
+    line.sweep = null
     line.stopCore?.()
     for (const follow of line.follows.values()) follow.close()
     line.follows.clear()
@@ -499,8 +635,17 @@ export function openHubLine(options: HubLineOptions): HubLine {
       follows: new Map(),
       frames: Promise.resolve(),
       stopCore: null,
+      changed: new Set(),
+      sweep: null,
       flushing: false,
       logged: new Set(),
+      outbox: [],
+      urgent: [],
+      sent: 0,
+      read: 0,
+      marks: [],
+      marked: 0,
+      unread: [],
     }
     current = line
     // The silence limit counts from the connect, and a frame counts only
@@ -788,6 +933,18 @@ export function openHubLine(options: HubLineOptions): HubLine {
       case "ack": {
         const copy = line.copies.get(each.thread)
         if (copy === undefined) return
+        if (each.type === "want" && each.seq === 0) {
+          // The hub holds no copy, or dropped it, and so holds no state. A
+          // state sent before the first answer came after the `index`, so
+          // the hub holds that one.
+          hubStates.delete(each.thread)
+          copy.stateTries += 1
+          if (copy.hub !== null) copy.state = ""
+        } else if (copy.hub === null && copy.state === "") {
+          // The first answer of this line: the hub still holds the state
+          // that it read on a line of before.
+          copy.state = hubStates.get(each.thread) ?? ""
+        }
         copy.waiting = Math.max(0, copy.waiting - 1)
         copy.hub = each.type === "want" || each.log === copy.log ? each.seq : 0
         if (each.type === "ack") {
@@ -825,6 +982,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         send(line, { type: "pong" })
         return
       case "pong":
+        pong(line)
         return
     }
   }
@@ -1050,9 +1208,15 @@ export function openHubLine(options: HubLineOptions): HubLine {
     for (let at = 0; at < items.length; at += INDEX_CHUNK) {
       send(line, { type: "index", threads: items.slice(at, at + INDEX_CHUNK) })
     }
-    for (const summary of core.threads()) sendState(line, summary)
+    // The states go after the answer of each thread (`pump`), which tells
+    // whether the hub still holds the state of a line of before.
+    const ids = new Set(items.map((item) => item.thread))
+    for (const thread of hubStates.keys()) {
+      if (!ids.has(thread)) hubStates.delete(thread)
+    }
     let flushQueued = false
-    line.stopCore = core.watch(() => {
+    line.stopCore = core.watch((thread) => {
+      line.changed.add(thread)
       if (flushQueued) return
       flushQueued = true
       queueMicrotask(() => {
@@ -1086,6 +1250,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         waiting: 1,
         summary: json,
         state: "",
+        stateTries: 0,
         seen: summary.seenSeq ?? 0,
         sent: null,
       })
@@ -1109,16 +1274,31 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (copy === undefined || state === null) return
     const json = JSON.stringify(state)
     if (json === copy.state) return
+    // Before the first answer, the hub may hold this state from a line of
+    // before: the answer tells (`take`).
+    if (copy.hub === null && hubStates.get(summary.id) === json) return
     copy.state = json
-    send(line, {
-      type: "state",
-      thread: summary.id,
-      seq: summary.seq,
-      state,
-      ...(summary.stateSince === undefined
-        ? {}
-        : { since: summary.stateSince }),
-    })
+    copy.stateTries += 1
+    const tries = copy.stateTries
+    const thread = summary.id
+    send(
+      line,
+      {
+        type: "state",
+        thread,
+        seq: summary.seq,
+        state,
+        ...(summary.stateSince === undefined
+          ? {}
+          : { since: summary.stateSince }),
+      },
+      () => {
+        // A later `state`, or a drop of the copy on the hub, came after it.
+        if (line.copies.get(thread)?.stateTries === tries) {
+          hubStates.set(thread, json)
+        }
+      },
+    )
   }
 
   function sendSeen(line: Connection, summary: ThreadSummary): void {
@@ -1163,8 +1343,26 @@ export function openHubLine(options: HubLineOptions): HubLine {
     sendSeen(line, summary)
   }
 
-  /** After a change of the list: new threads, gone threads and new entries. */
-  function flush(line: Connection): void {
+  /**
+   * After a change of the list: new threads, gone threads and new entries.
+   * A summary changes only with a call of the core watch that names its
+   * thread, so a pass reads only the threads that the core named, not the
+   * state of each idle thread. A state can change with no call (a thread
+   * of the same folder got a new list of slash commands), so a full pass
+   * comes `SWEEP_MS` after a pass that read only the named threads.
+   */
+  function flush(line: Connection, all = false): void {
+    const changed = line.changed
+    line.changed = new Set()
+    if (all) {
+      if (line.sweep !== null) timers.clearTimeout(line.sweep)
+      line.sweep = null
+    } else if (line.sweep === null) {
+      line.sweep = timers.setTimeout(() => {
+        line.sweep = null
+        if (current === line) flush(line, true)
+      }, SWEEP_MS)
+    }
     const summaries = core.threads()
     const ids = new Set<string>()
     for (const summary of summaries) {
@@ -1173,6 +1371,8 @@ export function openHubLine(options: HubLineOptions): HubLine {
       if (copy === undefined) {
         sendIndex(line, summary)
         sendState(line, summary)
+      } else if (!all && !changed.has(summary.id)) {
+        continue
       } else if (JSON.stringify(summary) !== copy.summary) {
         pump(line, summary.id, copy, summary)
       } else {
@@ -1182,6 +1382,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     for (const thread of line.copies.keys()) {
       if (ids.has(thread)) continue
       line.copies.delete(thread)
+      hubStates.delete(thread)
       line.follows.get(thread)?.close()
       line.follows.delete(thread)
       send(line, { type: "gone", thread })
@@ -1275,6 +1476,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     clearWait()
     // The tries of the pairing of before count no more.
     backoff = makeBackoff()
+    hubStates = new Map()
     forbiddenLogged = false
     shortLines = 0
     halt = null
@@ -1307,6 +1509,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       // The line closes first, so the removal on the hub closes no open line.
       pairings++
       if (current !== null) close(current, 1000, "leave")
+      hubStates = new Map()
       clearWait()
       endWake()
       halt = null

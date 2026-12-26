@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine } from "@/components/workflow-line"
+import { useFocusAfterList } from "@/hooks/use-focus-after-list"
 import { AUTO } from "@/lib/thread-defaults"
 import { cn } from "@/lib/utils"
 
@@ -147,6 +148,7 @@ export function RepositoryPicker({
   asked,
   onPick,
   trigger,
+  listErrorLive,
 }: {
   mode: RepositoryMode
   pick: RepositoryPick
@@ -162,9 +164,23 @@ export function RepositoryPicker({
   onPick: (name: string) => void
   /** A trigger in place of the picker, as a chip. */
   trigger?: React.ReactElement
+  /**
+   * False when the error line of the composer says that the list failed,
+   * so a screen reader hears it once.
+   */
+  listErrorLive: boolean
 }) {
   // The item that the keys or the pointer highlight in the menu, if any.
   const highlighted = React.useRef<ApiRepository | null>(null)
+  // A Try again in the open menu keeps the focus in the menu: on its search
+  // field when the list comes, as the search field holds it at the open.
+  const search = React.useRef<HTMLInputElement>(null)
+  useFocusAfterList(
+    () => search.current,
+    pick.failed,
+    pick.list.data !== undefined,
+    open,
+  )
   if (mode.kind === "none") {
     // The label never shrinks: a cut "No repository" loses its meaning. The
     // row of the foot wraps it to a line of its own when it does not fit.
@@ -265,6 +281,7 @@ export function RepositoryPicker({
           <p className="border-b px-3 py-2 text-xs font-medium">{asked}</p>
         )}
         <ComboboxSearch
+          ref={search}
           placeholder="Search repositories"
           aria-label="Search repositories"
           onKeyDown={(event) => {
@@ -285,7 +302,7 @@ export function RepositoryPicker({
             onPick(picked.name)
           }}
         />
-        {pick.pending ? (
+        {pick.pending && !pick.failed ? (
           <div aria-hidden className="flex flex-col gap-1 p-1">
             <div className="flex h-8 items-center px-2">
               <Skeleton className="h-3 w-36" />
@@ -299,7 +316,7 @@ export function RepositoryPicker({
           </div>
         ) : pick.list.isError || repositories === undefined ? (
           <div className="p-2">
-            <ListError list={pick.list} />
+            <ListError list={pick.list} live={listErrorLive} />
           </div>
         ) : (
           <>
