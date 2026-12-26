@@ -125,6 +125,11 @@ function runAnswer(row: AutomationRunRow): AutomationRun {
     startedAt: row.startedAt?.getTime() ?? null,
     endedAt: row.endedAt?.getTime() ?? null,
     lateMs: row.lateMs,
+    // The clock of the Mac can be ahead.
+    waitsSince:
+      row.waitsSince === null
+        ? null
+        : Math.min(row.waitsSince.getTime(), Date.now()),
     waitedMs: row.waitedMs,
     thread: row.thread,
     by: row.by === "owner" ? "owner" : "trigger",
