@@ -24,6 +24,8 @@ import {
   type CommandAnswer,
   historyPageSchema,
   VIEW_TAIL,
+  COMMANDS_HEADER,
+  COMMANDS_ON_CHANGE,
   type Cursor,
   type FileAnswer,
   type HistoryPage,
@@ -337,7 +339,10 @@ export function makeProtocolClient(
             {
               cursor: from,
               signal,
-              headers: { accept: "text/event-stream" },
+              headers: {
+                accept: "text/event-stream",
+                [COMMANDS_HEADER]: COMMANDS_ON_CHANGE,
+              },
             },
           )
           if (!response.ok) {

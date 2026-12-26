@@ -16,23 +16,24 @@ const review: SlashCommand[] = [
 ]
 
 // Runner issue 55: a runner sends the slash command list only when it
-// changes. A reader that took a frame with no list as "no commands" would
-// empty the slash menu at the end of each turn.
-test("a session frame with no list keeps the slash commands, and an empty list clears them", () => {
+// changes, and marks a frame with no list. A reader that took such a frame
+// as "no commands" would empty the slash menu at the end of each turn.
+test("a session frame marked kept keeps the slash commands, and a frame with no mark clears them", () => {
   let log = reduceThreadLog(initialThreadLog(), {
     type: "frame",
     frame: { type: "session", ...idle, commands: review },
   })
   log = reduceThreadLog(log, {
     type: "frame",
-    frame: { type: "session", ...idle, state: "running" },
+    frame: { type: "session", ...idle, state: "running", commandsKept: true },
   })
   expect(log.state?.state).toBe("running")
   expect(log.state?.commands).toEqual(review)
 
+  // The hub, and a runner of an older version, mark nothing.
   log = reduceThreadLog(log, {
     type: "frame",
-    frame: { type: "session", ...idle, commands: [] },
+    frame: { type: "session", ...idle },
   })
-  expect(log.state?.commands).toEqual([])
+  expect(log.state?.commands).toBeUndefined()
 })
