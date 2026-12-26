@@ -152,6 +152,46 @@ function binaryOf(version: string): string {
 }
 
 /**
+ * A sh function that removes the old version folders, after a start that
+ * comes up. It keeps the new version, the version installed before it (the
+ * newest other folder that holds a binary, by the time of its folder, so a
+ * step back needs no download), and each folder of a runner that runs: the
+ * binary of the start line, and on Linux each binary that a process runs
+ * (by `/proc/<pid>/exe`). The stop of a runner needs the binary that runs
+ * it. A name that is not a version is left as it is. It runs in a subshell,
+ * so its `set -f` stays in it.
+ */
+const PRUNE = `version_name() {
+  case "$1" in "" | *[!0-9A-Za-z.+-]* | [!0-9A-Za-z]*) return 1 ;; esac
+}
+prune() (
+  ROOT="$HOME/${REMOTE_FOLDER}/versions"
+  RUNS=
+  if [ -d /proc/self ]; then
+    RUNS=$(ls -l /proc/[0-9]*/exe 2>/dev/null | sed -n 's/.* -> //p')
+  fi
+  set -f
+  PREV=
+  for v in $(ls -1t "$ROOT"); do
+    [ "$v" != "$VERSION" ] && version_name "$v" && [ -x "$ROOT/$v/tiller-runner" ] || continue
+    PREV=$v
+    break
+  done
+  for v in $(ls -1 "$ROOT"); do
+    case "$v" in "$VERSION" | "$PREV") continue ;; esac
+    version_name "$v" || continue
+    case "$LINE" in *"/versions/$v/tiller-runner\\""*) continue ;; esac
+    real=$(cd "$ROOT/$v" 2>/dev/null && pwd -P) || continue
+    case "
+$RUNS
+" in *"
+$real/tiller-runner
+"*) continue ;; esac
+    rm -rf "$ROOT/$v"
+  done
+)`
+
+/**
  * Downloads the binary of `version` and SHA256SUMS, checks the line of the
  * asset, sets mode 700, puts it in place, then runs `start --json`. A file
  * that passes the check is not downloaded again. Lines of the form
@@ -235,8 +275,18 @@ else
   mv -f "$DIR/tiller-runner.part" "$BIN"
 fi
 rm -f "$DIR/check.sum" "$DIR/fetch.err"
+${PRUNE}
 printf 'step start\\n'
-exec "$BIN" start --json
+# The runner gets no stdout of its own, so the line comes when start ends.
+LINE=$("$BIN" start --json </dev/null)
+RC=$?
+printf '%s\\n' "$LINE"
+# A runner whose binary the line does not name may run from any folder.
+case "$LINE" in
+  *'"binary":null'*) ;;
+  *'"status":"up"'*'"managed":"plain"'*) prune ;;
+esac
+exit "$RC"
 `
 }
 

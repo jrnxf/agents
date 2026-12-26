@@ -6,12 +6,16 @@
 import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -41,7 +45,17 @@ afterEach(() => {
 const RUNNER = `#!/bin/sh
 printf '%s\\n' "$*" >> "$HOME/ran"
 case "$1" in
-  start) printf '%s\\n' '{"ok":true,"action":"start","status":"up","managed":"plain","started":true,"socket":"/s","id":"r1","build":"b"}' ;;
+  start)
+    # A runner of another folder that keeps serving names its binary.
+    if [ -f "$HOME/other" ]; then
+      printf '%s\\n' '{"ok":true,"action":"start","status":"up","managed":"other","started":false,"binary":null,"socket":"/s","id":"r1","build":"b"}'
+    elif [ -f "$HOME/down" ]; then
+      printf '%s\\n' '{"ok":true,"action":"start","status":"down","reason":"exited","error":"The runner exited."}'
+    elif [ -f "$HOME/serving" ]; then
+      printf '{"ok":true,"action":"start","status":"up","managed":"plain","started":false,"stale":true,"binary":"%s","socket":"/s","id":"r1","build":"b"}\\n' "$(cat "$HOME/serving")"
+    else
+      printf '%s\\n' '{"ok":true,"action":"start","status":"up","managed":"plain","started":true,"socket":"/s","id":"r1","build":"b"}'
+    fi ;;
   stop) printf '%s\\n' '{"ok":true,"action":"stop","status":"down","stopped":true}' ;;
 esac
 `
@@ -59,7 +73,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 file="$RELEASE/\${url##*/}"
-case "$url" in "https://github.com/jrnxf/tiller/releases/download/v${VERSION}/"*) ;; *) file=/nonexistent ;; esac
+case "$url" in "https://github.com/jrnxf/tiller/releases/download/v"*/*) ;; *) file=/nonexistent ;; esac
 if [ -f "$file" ]; then cp "$file" "$out"; printf 200; else printf 404; fi
 `
 
@@ -93,10 +107,8 @@ function setup(options: { sum: "good" | "bad" | "none" }) {
     })
     return { status: result.exitCode, stdout: result.stdout.toString() }
   }
-  const install = () =>
-    run(
-      installScript({ version: VERSION, asset: ASSET, download: "curl", sum }),
-    )
+  const install = (version = VERSION) =>
+    run(installScript({ version, asset: ASSET, download: "curl", sum }))
   const binary = join(home, REMOTE_FOLDER, "versions", VERSION, "tiller-runner")
   return { home, run, install, binary }
 }
@@ -125,6 +137,79 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
   expect(install().status).toBe(0)
   expect(statSync(binary).mtimeMs).toBe(before)
   expect(existsSync(join(home, "ran"))).toBe(true)
+})
+
+test("each install keeps every old runner version on the host", async () => {
+  const { home, install } = setup({ sum: "good" })
+  const versions = join(home, REMOTE_FOLDER, "versions")
+  const folders = () => readdirSync(versions).toSorted()
+  // The time of each install, so the order does not hang on the clock.
+  const installAt = (version: string, at: number) => {
+    expect(install(version).status).toBe(0)
+    utimesSync(join(versions, version), at, at)
+  }
+  installAt("0.1.0-pre.1", 1000)
+  installAt("0.1.0-pre.2", 2000)
+  installAt("0.1.0-pre.3", 3000)
+  // The new version, and the one before it for a step back.
+  expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.3"])
+
+  // A step back keeps the version that it steps back from.
+  installAt("0.1.0-pre.2", 4000)
+  expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.3"])
+
+  // An older runner that keeps serving keeps its folder.
+  installAt("0.1.0-pre.1", 5000)
+  writeFileSync(
+    join(home, "serving"),
+    join(versions, "0.1.0-pre.1", "tiller-runner"),
+  )
+  installAt("0.1.0-pre.4", 6000)
+  installAt("0.1.0-pre.5", 7000)
+  expect(folders()).toEqual(["0.1.0-pre.1", "0.1.0-pre.4", "0.1.0-pre.5"])
+  rmSync(join(home, "serving"))
+
+  // A start that does not come up removes nothing.
+  writeFileSync(join(home, "down"), "")
+  installAt("0.1.0-pre.6", 8000)
+  expect(folders()).toEqual([
+    "0.1.0-pre.1",
+    "0.1.0-pre.4",
+    "0.1.0-pre.5",
+    "0.1.0-pre.6",
+  ])
+  rmSync(join(home, "down"))
+
+  // The folder of a failed install holds no binary, so it is not the one
+  // before.
+  mkdirSync(join(versions, "0.1.0-pre.20"))
+  utimesSync(join(versions, "0.1.0-pre.20"), 9000, 9000)
+  installAt("0.1.0-pre.7", 10_000)
+  expect(folders()).toEqual(["0.1.0-pre.6", "0.1.0-pre.7"])
+
+  // A runner whose binary the start line does not name may run from any
+  // folder, so nothing goes.
+  writeFileSync(join(home, "other"), "")
+  installAt("0.1.0-pre.8", 11_000)
+  expect(folders()).toEqual(["0.1.0-pre.6", "0.1.0-pre.7", "0.1.0-pre.8"])
+  rmSync(join(home, "other"))
+
+  // On Linux, a process that runs the binary of a folder keeps it. CI runs
+  // this part.
+  if (process.platform !== "linux") return
+  const old = join(versions, "0.1.0-pre.1", "tiller-runner")
+  mkdirSync(join(old, ".."))
+  copyFileSync("/bin/sleep", old)
+  chmodSync(old, 0o700)
+  utimesSync(join(old, ".."), 500, 500)
+  const child = Bun.spawn([old, "30"])
+  try {
+    installAt("0.1.0-pre.9", 12_000)
+    expect(folders()).toEqual(["0.1.0-pre.1", "0.1.0-pre.8", "0.1.0-pre.9"])
+  } finally {
+    child.kill()
+    await child.exited
+  }
 })
 
 test("a download that does not match SHA256SUMS is removed and never runs", () => {

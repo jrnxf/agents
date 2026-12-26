@@ -1,6 +1,6 @@
 # The remote install keeps every old runner version
 
-Status: open. Found in the review of PR 816. Not built.
+Status: built in the PR of branch `fix/remove-old-runner-versions`. Found in the review of PR 816.
 
 Spec: [the desktop shell](../spec.md), section 5.26, a machine over SSH (the install).
 
@@ -27,6 +27,13 @@ After a new version starts and answers, remove each folder under `versions/` exc
 ## Tests
 
 One test of the install script in `desktop/main/remote/install.test.ts`, bug name "each install keeps every old runner version on the host".
+
+## How it was built
+
+- The install script runs `start --json` and keeps its exit code, in place of `exec`. The runner gets no stdout of its own (`stdio: ignore`), so the capture ends when `start` ends. Basis: read, `runner/remote/start.ts`.
+- "The one before it" is the newest other folder by time (`ls -t`) that holds a binary. An install touches its folder, so this is the version installed before. The folder of a failed install holds no binary, so it does not count. A step back from 0.1.0-pre.3 to 0.1.0-pre.2 keeps pre.3. Semver order would remove pre.3 and make the next step forward download again. Basis: the test.
+- A runner that runs keeps its folder: the folder of the `binary` of the start line, and on Linux each folder whose binary is the `/proc/<pid>/exe` of a process. macOS has no `/proc`, so there only the start line counts. Basis: the tests, on a Mac and on a Linux host.
+- A start that does not come up removes nothing. Neither does a start line with `managed: "other"` or `binary: null`: that runner may run from any folder, and macOS has no `/proc` to tell which.
 
 ## Dependencies
 
