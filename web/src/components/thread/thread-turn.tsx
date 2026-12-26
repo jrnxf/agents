@@ -41,6 +41,7 @@ import {
   HourglassIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
+  RefreshCwIcon,
   SearchIcon,
   SparklesIcon,
   TerminalIcon,
@@ -119,6 +120,8 @@ const lineIcons: Record<ThreadLine["kind"], LucideIcon> = {
   denied: XCircleIcon,
   unanswered: CircleSlashIcon,
   skipped: CircleHelpIcon,
+  taskStop: CircleStopIcon,
+  taskEnd: RefreshCwIcon,
 }
 
 /**
@@ -425,6 +428,23 @@ function SystemLine({ line }: { line: ThreadLine }) {
       <span className="min-w-0 wrap-break-word">
         <CodeSpans text={line.text} />
       </span>
+    </p>
+  )
+}
+
+/**
+ * The marker of a turn that the agent started at the end of a task in the
+ * background (thread screens issue 13): one quiet line in place of the
+ * bubble, as the turn has no message of the owner.
+ */
+function TaskTurnMarker() {
+  return (
+    <p
+      data-slot="thread-task-marker"
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
+    >
+      <TerminalIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+      <span className="min-w-0">A background task ended.</span>
     </p>
   )
 }
@@ -991,6 +1011,9 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
   return (
     // 8px between the blocks of the agent, as T3 Code spaces its rows.
     <div data-slot="thread-turn" className="flex flex-col gap-2">
+      {turn.origin === "task" && turn.messages.length === 0 && (
+        <TaskTurnMarker />
+      )}
       {turn.notices.map((notice, index) => (
         <NoticeRow
           // A notice has no id of its own, and the notices never reorder.
@@ -1028,6 +1051,9 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           )}
           <TakenLine draft={message.draftId} />
         </React.Fragment>
+      ))}
+      {turn.startLines.map((line, index) => (
+        <SystemLine key={index} line={line} />
       ))}
       {/* A turn that waits on a card has a fold too: the card shows the call. */}
       {turn.fold !== null && (

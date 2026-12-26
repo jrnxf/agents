@@ -43,6 +43,8 @@ import {
   type ThreadPlace,
   type ThreadStartEvent,
   type ThreadState,
+  type TaskStoppedEvent,
+  type TasksEndedEvent,
   type ThreadTask,
   type ThreadUpdateEvent,
   type UserMessageEvent,
@@ -50,12 +52,14 @@ import {
   firstLine,
   isDeviceFrom,
   lastTurnFailed,
+  movesThread,
   notesProblem,
   questionItemsSchema,
   raiseSeen,
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
+  TASK_STOP_RESEND_MS,
 } from "@jrnxf/tiller/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
@@ -233,6 +237,11 @@ export type ThreadHost = {
    * the driver (runner spec 5.13). Empty after the host stopped.
    */
   tasks(): readonly ThreadTask[]
+  /**
+   * The options whose change waits for a new agent process, from the last
+   * list of the driver (runner spec 5.13). Empty after the host stopped.
+   */
+  pending(): readonly string[]
   /**
    * The mode that the agent of `turn` reported last (`DriverSink.mode`), or
    * null when it reported none in that turn.
@@ -575,15 +584,9 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   const { turn } = entry
   summaryFacts(facts.summary, entry)
   facts.firstAt ??= entry.at
-  // A link by branch and a failed restart are the runner's own facts, not
-  // work of the thread, so an idle thread keeps its place in the sidebar
-  // and its age.
-  if (
-    (event.type !== "pr.link" || event.by !== "branch") &&
-    entry.event.type !== "restart.failed"
-  ) {
-    facts.lastAt = entry.at
-  }
+  // The runner's own facts keep an idle thread in its place in the sidebar
+  // and keep its age (`movesThread`).
+  if (movesThread(entry.event)) facts.lastAt = entry.at
   facts.seq = entry.seq
   switch (event.type) {
     case "thread.start":
@@ -1026,6 +1029,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   let recovering = false
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
+  /**
+   * The tasks whose stop is out at the driver, by id, with the time it
+   * went, until the driver answers or the task leaves the list. Not in the
+   * store.
+   */
+  const stopping = new Map<string, number>()
+  /** The options that wait for a new agent process. Not in the store. */
+  let pending: readonly string[] = []
   /** The last slash commands of the driver. Not in the store. */
   let commands: readonly SlashCommand[] | null = null
   /** The mode that the agent reported last, and the turn it ran in. */
@@ -1119,6 +1130,38 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     tasks(list) {
       if (closed) return
       tasks = [...list]
+      // A task that left the list can take no second stop.
+      for (const id of stopping.keys()) {
+        if (!tasks.some((task) => task.id === id)) stopping.delete(id)
+      }
+      options.onChange?.()
+    },
+    taskStopped(stopped) {
+      if (closed) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TaskStoppedEvent = { type: "task.stopped", ...stopped }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
+    },
+    tasksEnded(ended) {
+      if (closed || ended.tasks.length === 0) return
+      void serial(async () => {
+        if (facts.seq === 0) return
+        const event: TasksEndedEvent = { type: "tasks.ended", ...ended }
+        commit({}, [append(undefined, event)])
+      }).catch(() => undefined)
+    },
+    pending(list) {
+      if (closed) return
+      const next = [...new Set(list)]
+      if (
+        next.length === pending.length &&
+        next.every((option, i) => option === pending[i])
+      ) {
+        return
+      }
+      pending = next
       options.onChange?.()
     },
     mode(turn, mode) {
@@ -1446,6 +1489,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   function halt(): Promise<void> {
     closed = true
     tasks = []
+    stopping.clear()
+    pending = []
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
@@ -2305,8 +2350,31 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // has no effect (runner spec 5.13).
         // The stop changes no state of the thread, so it runs outside the
         // lane: a slow stop holds no other command.
-        if (tasks.some((task) => task.id === command.task)) {
-          void driver?.stopTask?.(command.task).catch(() => undefined)
+        // When the stop takes effect, the driver tells `taskStopped`, and
+        // one `task.stopped` entry names the task: Claude Code starts no
+        // turn for it, so the log shows the stop of the owner only by this
+        // entry (thread screens issue 13). The driver writes one entry for
+        // a task, however many stops took. A second `task.stop` while one
+        // is out reaches the driver only after `TASK_STOP_RESEND_MS`: a
+        // double click sends one stop. The panel lets the owner stop the
+        // task again only after the longer `TASK_STOP_WAIT_MS` from the
+        // click, so a stop sent again always goes, also when the first one
+        // reached the host late. The wait reads the monotonic clock, so a
+        // step of the wall clock does not change it.
+        const known = tasks.find((task) => task.id === command.task)
+        const at = performance.now()
+        const went = known === undefined ? undefined : stopping.get(known.id)
+        if (
+          known !== undefined &&
+          driver?.stopTask !== undefined &&
+          (went === undefined || at - went >= TASK_STOP_RESEND_MS)
+        ) {
+          const id = known.id
+          stopping.set(id, at)
+          const done = () => {
+            if (stopping.get(id) === at) stopping.delete(id)
+          }
+          void driver.stopTask(command.task).then(done, done)
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)
@@ -2788,6 +2856,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     waitsForOwner,
     startsLater,
     tasks: () => tasks,
+    pending: () => pending,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),
     facts: () => ({

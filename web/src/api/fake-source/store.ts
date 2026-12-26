@@ -10,6 +10,7 @@ import {
   deltaEventSchema,
   effortOption,
   firstLine,
+  movesThread,
   summaryFactsOf,
   threadStateSchema,
   threadSummarySchema,
@@ -31,7 +32,13 @@ import type { SummaryGaps } from "@jrnxf/tiller/chat/client"
  * The fields of a summary that a fixture sets: the gaps of spec 5.24, and
  * the start of the state, which a fixture puts in the past.
  */
-export type FakeGaps = SummaryGaps & { stateSince?: number }
+export type FakeGaps = SummaryGaps & {
+  stateSince?: number
+  /** The live tasks of the agent (runner spec 5.13). */
+  tasks?: ThreadSummary["tasks"]
+  /** The options that wait for a new process. */
+  pending?: ThreadSummary["pending"]
+}
 
 /** What a reader of one thread gets after its replay. */
 export type ThreadFrame =
@@ -232,7 +239,9 @@ export function makeFakeStore(options: { runner: string }) {
       ...(facts.parent === undefined ? {} : { parent: facts.parent }),
       ...(turn === null ? {} : { turn }),
       firstAt: thread.entries[0]?.at ?? null,
-      lastAt: thread.entries.at(-1)?.at ?? null,
+      lastAt:
+        thread.entries.findLast((entry) => movesThread(entry.event))?.at ??
+        null,
       seq: thread.entries.length,
       archived: facts.archived,
     })

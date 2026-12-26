@@ -31,6 +31,7 @@ import {
 import { questions } from "./fixtures/questions"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
+import { taskThreads } from "./fixtures/tasks"
 import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
@@ -100,6 +101,8 @@ export const fixtures: FakeFixture[] = [
   testsChild,
   // The size limit of an entry (thread protocol issue 15).
   entryLimit,
+  // The background tasks of the agent (thread screens issue 13).
+  ...taskThreads,
 ]
 
 /** The id of the fake runner. */
