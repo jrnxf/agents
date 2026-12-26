@@ -40,16 +40,12 @@ import {
   copyGone,
   copyIndex,
   copyState,
+  openRunner,
   readUnchangedIndex,
   takeRunnerSeen,
 } from "../db/copy"
 import { missingRunnerFiles } from "../db/hub-files"
-import {
-  heardRunner,
-  openRunner,
-  readSeenMarks,
-  storeMachine,
-} from "../db/hub-line"
+import { heardRunner, readSeenMarks, storeMachine } from "../db/hub-line"
 import { HttpError, type Route } from "../http/router"
 import { type CopyBus, createCopyBus } from "./bus"
 import { createHubMailbox, type HubMailbox } from "./mailbox"
@@ -394,7 +390,13 @@ export function createLineServer(options: LineServerOptions): LineServer {
     // timer that fired during the write would leave a runner row for a line
     // that never got its `welcome`.
     stopHelloTimer(line)
-    await openRunner(db, { id: frame.runner, name, version }, at)
+    const changed = await openRunner(
+      db,
+      { id: frame.runner, name, version },
+      at,
+    )
+    // A line that cleared the removal mark changes the owner of each copy.
+    for (const thread of changed) bus.publish(thread)
     if (line.closed) return
     const old = lines.get(frame.runner)
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
@@ -615,7 +617,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
         return
       case "receipt":
         // Only a command of this runner settles (spec 5.8).
-        await mailbox.receipt(runner, each.thread, each.receipt)
+        await mailbox.receipt(
+          runner,
+          each.thread,
+          each.receipt,
+          line.credential.id,
+        )
         return
       default:
         // Only a second `hello` is left: one `hello` for each line.

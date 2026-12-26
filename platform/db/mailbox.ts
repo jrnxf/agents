@@ -47,13 +47,14 @@ type MailboxRow = typeof mailboxCommands.$inferSelect
  * - lock: runs first in the transaction. A store locks the row of its runner
  *   here, so the stores of one runner run in line: the row locks of the
  *   commands do not stop two inserts, and each would count the rows before
- *   the other wrote.
+ *   the other wrote. A refusal that it gives ends the move with no change:
+ *   a store for a runner that the owner removed meanwhile (spec 5.9).
  */
 export type MoveOptions = {
   device?: string
   guard?: { runner?: string; thread?: string }
   cap?: number
-  lock?: (tx: Orm) => Promise<void>
+  lock?: (tx: Orm) => Promise<Refusal | null>
 }
 
 /** Moves the mailbox for one event, in one transaction. */
@@ -62,84 +63,97 @@ export async function moveMailboxRows(
   event: MailboxEvent,
   options: MoveOptions = {},
 ): Promise<MailboxResult> {
-  return inTransaction(db, async (client) => {
-    const tx = ormOf(client)
-    await options.lock?.(tx)
-    const id = commandOf(event)
-    const runner =
-      event.type === "store" || event.type === "drop"
-        ? event.runner
-        : await runnerOf(tx, id)
-    const where = [
-      ...(runner === null ? [] : [eq(mailboxCommands.runnerId, runner)]),
-      ...(id === null ? [] : [eq(mailboxCommands.id, id)]),
-    ]
-    const locked = where.length === 0 ? [] : await lockRows(tx, or(...where))
-    const { guard } = options
-    const rows =
-      guard === undefined
-        ? locked
-        : locked.filter(
-            (row) =>
-              row.id !== id ||
-              ((guard.runner === undefined || row.runnerId === guard.runner) &&
-                (guard.thread === undefined || row.threadId === guard.thread)),
-          )
-    const move = moveMailbox(rows.map(heldOf), event)
-    if (move.kind === "refused") return move
-    if (event.type === "store" && options.cap !== undefined) {
-      // The rows come oldest first.
-      const refused = rows.filter(
-        (row) => row.runnerId === event.runner && row.state === "refused",
-      )
-      const old = refused
-        .slice(0, Math.max(0, refused.length - options.cap))
-        .map((row) => row.id)
-      if (old.length > 0) {
-        await run(
-          tx.delete(mailboxCommands).where(inArray(mailboxCommands.id, old)),
+  return inTransaction(db, (client) =>
+    moveMailboxIn(ormOf(client), event, options),
+  )
+}
+
+/**
+ * Moves the mailbox for one event, in the transaction of `tx`, so a caller
+ * can move it with its own writes: the removal of a runner refuses its
+ * commands in the transaction that removes its credential (spec 5.9).
+ */
+export async function moveMailboxIn(
+  tx: Orm,
+  event: MailboxEvent,
+  options: MoveOptions = {},
+): Promise<MailboxResult> {
+  const lockRefusal = (await options.lock?.(tx)) ?? null
+  if (lockRefusal !== null) return { kind: "refused", reason: lockRefusal }
+  const id = commandOf(event)
+  const runner =
+    event.type === "store" || event.type === "drop" || event.type === "remove"
+      ? event.runner
+      : await runnerOf(tx, id)
+  const where = [
+    ...(runner === null ? [] : [eq(mailboxCommands.runnerId, runner)]),
+    ...(id === null ? [] : [eq(mailboxCommands.id, id)]),
+  ]
+  const locked = where.length === 0 ? [] : await lockRows(tx, or(...where))
+  const { guard } = options
+  const rows =
+    guard === undefined
+      ? locked
+      : locked.filter(
+          (row) =>
+            row.id !== id ||
+            ((guard.runner === undefined || row.runnerId === guard.runner) &&
+              (guard.thread === undefined || row.threadId === guard.thread)),
         )
-      }
+  const move = moveMailbox(rows.map(heldOf), event)
+  if (move.kind === "refused") return move
+  if (event.type === "store" && options.cap !== undefined) {
+    // The rows come oldest first.
+    const refused = rows.filter(
+      (row) => row.runnerId === event.runner && row.state === "refused",
+    )
+    const old = refused
+      .slice(0, Math.max(0, refused.length - options.cap))
+      .map((row) => row.id)
+    if (old.length > 0) {
+      await run(
+        tx.delete(mailboxCommands).where(inArray(mailboxCommands.id, old)),
+      )
     }
-    if (
-      event.type === "store" &&
-      options.cap !== undefined &&
-      rows.filter(
-        (row) => row.runnerId === event.runner && row.state !== "refused",
-      ).length >= options.cap
-    ) {
+  }
+  if (
+    event.type === "store" &&
+    options.cap !== undefined &&
+    rows.filter(
+      (row) => row.runnerId === event.runner && row.state !== "refused",
+    ).length >= options.cap
+  ) {
+    return {
+      kind: "refused",
+      reason: {
+        code: MAILBOX_FULL,
+        message: `The mailbox holds ${options.cap} commands for this Mac already.`,
+      },
+    }
+  }
+  for (const change of move.changes) {
+    const done = await write(tx, event, change, move.mailbox, options.device)
+    if (!done) {
       return {
         kind: "refused",
         reason: {
-          code: MAILBOX_FULL,
-          message: `The mailbox holds ${options.cap} commands for this Mac already.`,
+          code: MAILBOX_REFUSAL.stored,
+          message: "The mailbox holds this command already.",
         },
       }
     }
-    for (const change of move.changes) {
-      const done = await write(tx, event, change, move.mailbox, options.device)
-      if (!done) {
-        return {
-          kind: "refused",
-          reason: {
-            code: MAILBOX_REFUSAL.stored,
-            message: "The mailbox holds this command already.",
-          },
-        }
-      }
-    }
-    const threads = new Map(rows.map((row) => [row.id, row.threadId]))
-    if (event.type === "store") {
-      threads.set(event.command.id, event.command.thread)
-    }
-    return {
-      kind: "moved",
-      changes: move.changes.map((change) => ({
-        ...change,
-        thread: threads.get(change.command) ?? "",
-      })),
-    }
-  })
+  }
+  const threads = new Map(rows.map((row) => [row.id, row.threadId]))
+  if (event.type === "store") {
+    threads.set(event.command.id, event.command.thread)
+  }
+  return {
+    kind: "moved",
+    changes: move.changes.map((change) => ({
+      ...change,
+      thread: threads.get(change.command) ?? "",
+    })),
+  }
 }
 
 /** The commands of a runner in the mailbox, in the order in which they came. */
@@ -357,6 +371,7 @@ function commandOf(event: MailboxEvent): string | null {
     case "receipt":
       return event.receipt.command
     case "drop":
+    case "remove":
       return null
   }
 }

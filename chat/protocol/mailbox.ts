@@ -88,6 +88,9 @@ export type Mailbox = readonly MailboxCommand[]
  * - take_back: the sender takes back a waiting command, or removes a refused
  *   one. A command that the hub has sent cannot be taken back here. The app
  *   sends a normal command for it, such as `queue.remove`.
+ * - remove: the owner removed the runner from the hub (hub copy spec 5.9).
+ *   Each waiting and sent command of the runner is refused with `reason`,
+ *   since it can never reach a Mac.
  */
 export type MailboxEvent =
   | { type: "store"; command: Command; runner: string; at: number }
@@ -95,6 +98,7 @@ export type MailboxEvent =
   | { type: "receipt"; receipt: Receipt }
   | { type: "drop"; runner: string }
   | { type: "take_back"; command: string }
+  | { type: "remove"; runner: string; reason: Refusal }
 
 /** The codes of the refusals of the mailbox. */
 export const MAILBOX_REFUSAL = {
@@ -216,6 +220,15 @@ export function moveMailbox(
         if (h.runner !== event.runner || h.state !== "sent") return h
         changes.push({ command: h.command.id, state: "waiting" })
         return { ...h, state: "waiting" }
+      })
+      return moved(next, changes)
+    }
+    case "remove": {
+      const changes: MailboxChange[] = []
+      const next = mailbox.map((h): MailboxCommand => {
+        if (h.runner !== event.runner || h.state === "refused") return h
+        changes.push({ command: h.command.id, state: "refused" })
+        return { ...h, state: "refused", reason: event.reason }
       })
       return moved(next, changes)
     }

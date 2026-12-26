@@ -15,7 +15,7 @@ import {
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { join } from "node:path"
 
-import { openRunner } from "../db/hub-line"
+import { openRunner } from "../db/copy"
 import { moveMailboxRows, readHeldCommand, readMailbox } from "../db/mailbox"
 import { migrate } from "../db/migrate"
 import { createDb, run, type Db } from "../db/pool"

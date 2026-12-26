@@ -31,7 +31,7 @@ import {
 
 import { readDevice } from "../../db/access"
 import { readCopyRow } from "../../db/copy-reads"
-import { readRunnerRemoval } from "../../db/hub-line"
+import { readRunnerRemoval, RUNNER_REMOVED } from "../../db/hub-line"
 import { MAILBOX_FULL, readHeldCommand, readHeldCreate } from "../../db/mailbox"
 import { RECEIPT_WAIT_MS } from "../../hub/mailbox"
 import { HttpError, type Route, type RouteContext } from "../router"
@@ -235,12 +235,8 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
     if (runner === null) return threadUnknown()
     const removal = await readRunnerRemoval(db, runner)
     if (removal === null) return threadUnknown()
-    if (removal.removedAt !== null) {
-      return problem(
-        409,
-        REFUSAL.runnerRemoved,
-        "The Mac of this thread was removed from the hub.",
-      )
+    if (removal.removed) {
+      return problem(409, RUNNER_REMOVED.code, RUNNER_REMOVED.message)
     }
     const row = await readDevice(db, device)
     if (row === null) {
