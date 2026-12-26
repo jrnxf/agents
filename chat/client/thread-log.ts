@@ -402,6 +402,33 @@ export function reduceThreadLog(
  */
 const replayBatchMs = 100
 
+/**
+ * Reads the stream of a thread until it is live, and gives its log, or null
+ * when it is not live within `timeoutMs`. The new thread page waits for it
+ * before it opens the thread, so the view has the thread in its first frame
+ * and draws no skeleton, no empty composer and no "Reconnecting".
+ */
+export async function primeThreadLog(
+  source: SessionSource,
+  timeoutMs: number,
+): Promise<ThreadLog | null> {
+  const controller = new AbortController()
+  let log = initialThreadLog()
+  const live = new Promise<void>((resolve) => {
+    void follow(source, controller.signal, {
+      frame: (frame) => {
+        log = reduceThreadLog(log, { type: "frame", frame, at: Date.now() })
+        if (log.live) resolve()
+      },
+      connection: () => {},
+    }).finally(resolve)
+    setTimeout(resolve, timeoutMs)
+  })
+  await live
+  controller.abort()
+  return log.live ? log : null
+}
+
 /** Loads a history page of the thread (thread protocol 5.14). */
 export type LoadHistory = (
   before: Cursor,
@@ -430,6 +457,12 @@ export type EarlierTurns = {
 export function useThreadLog(
   source: SessionSource,
   history?: LoadHistory,
+  /**
+   * A log that `primeThreadLog` read up to `live`, so the view draws the
+   * whole thread in its first frame. The stream then replays from the
+   * start, and the reducer drops each entry that the log holds.
+   */
+  primed: ThreadLog | null = null,
 ): {
   log: ThreadLog
   connection: Connection
@@ -437,10 +470,12 @@ export function useThreadLog(
 } {
   const [log, dispatch] = React.useReducer(
     reduceThreadLog,
-    undefined,
-    initialThreadLog,
+    primed,
+    (first) => first ?? initialThreadLog(),
   )
-  const [connection, setConnection] = React.useState<Connection>("connecting")
+  const [connection, setConnection] = React.useState<Connection>(
+    primed === null ? "connecting" : "open",
+  )
   React.useEffect(() => {
     const controller = new AbortController()
     // A replay sends thousands of frames in a burst, and each dispatch
