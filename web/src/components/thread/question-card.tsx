@@ -407,14 +407,16 @@ export function QuestionCardView({
           data-slot="question-scroll"
           scrollbarGutter
         >
-          <header className="flex items-center gap-2.5 px-3.5 pt-3 pb-1">
+          {/* On a narrow card the keys go under the title, so the title
+              keeps room for its words. */}
+          <header className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5 pt-3 pb-1">
             <span
               aria-hidden
               className="grid size-7 shrink-0 place-items-center rounded-lg bg-attn-soft text-attn"
             >
               <CircleHelpIcon className="size-4" />
             </span>
-            <span className="min-w-0 flex-1">
+            <span className="min-w-0 flex-1 basis-16">
               <span className="block text-xs text-muted-foreground">
                 {many ? `${questions.length} questions` : "Question"}
               </span>
@@ -430,7 +432,7 @@ export function QuestionCardView({
             </span>
             <span
               // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale
-              className="flex shrink-0 items-center gap-1 self-start pt-1 text-[11.5px] whitespace-nowrap text-muted-foreground"
+              className="flex max-w-full min-w-0 flex-wrap items-center gap-1 self-start pt-1 text-[11.5px] text-muted-foreground"
             >
               {many && (
                 <>
@@ -562,8 +564,9 @@ export function QuestionCardView({
           )}
         </ScrollArea>
       </section>
-      <div className="flex shrink-0 items-center justify-between gap-3 px-1 pt-1.5 text-xs text-muted-foreground">
-        <span>
+      {/* On a narrow column the skip button goes under the hint. */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-1.5 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 basis-40">
           {many
             ? "Answer each question, or type your own answer."
             : textOnly
@@ -575,7 +578,7 @@ export function QuestionCardView({
           data-slot="question-skip"
           disabled={busy}
           onClick={skip}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
         >
           {pending === "skip" && (
             <Spinner aria-label="Sending" className="size-3" />
