@@ -103,7 +103,7 @@ export type RunnerSettingsView = {
 /** The settings of the runner of the app, for the screens. */
 export function useRunnerSettings(): RunnerSettingsView {
   const client = useQueryClient()
-  const { data, isError, refetch } = useQuery({
+  const { data, errorUpdatedAt, refetch } = useQuery({
     ...runnerSettingsQuery(appRunnerSettingsPath),
     enabled: readsMacRunner,
   })
@@ -115,5 +115,13 @@ export function useRunnerSettings(): RunnerSettingsView {
       changeRunnerSettings(client, appRunnerSettingsPath, patch),
     [client],
   )
-  return { values: data, failed: isError && data === undefined, retry, change }
+  // A refetch with no data sets the status back to pending, so `isError`
+  // goes false while a retry runs, and the rows would swap the error line
+  // for a skeleton and back. `errorUpdatedAt` stays set.
+  return {
+    values: data,
+    failed: data === undefined && errorUpdatedAt > 0,
+    retry,
+    change,
+  }
 }
