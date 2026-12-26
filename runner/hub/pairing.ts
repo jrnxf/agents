@@ -158,14 +158,17 @@ const ANSWER_LIMIT = 64 * 1024
 
 /**
  * The JSON body of an answer, or null when it is not JSON, cannot be read,
- * or holds more than `ANSWER_LIMIT` bytes. The owner types the URL, so it
- * can name any server: the runner never reads an answer of any size.
+ * or holds more than `limit` bytes. The owner types the URL, so it can name
+ * any server: the runner never reads an answer of any size.
  */
-async function jsonOf(response: Response): Promise<unknown> {
+async function jsonOf(
+  response: Response,
+  limit = ANSWER_LIMIT,
+): Promise<unknown> {
   const reader = response.body?.getReader()
   if (reader === undefined) return null
   // The header can say the size first, but only the read counts the bytes.
-  if (Number(response.headers.get("content-length")) > ANSWER_LIMIT) {
+  if (Number(response.headers.get("content-length")) > limit) {
     await reader.cancel().catch(() => {})
     return null
   }
@@ -176,7 +179,7 @@ async function jsonOf(response: Response): Promise<unknown> {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > ANSWER_LIMIT) {
+      if (size > limit) {
         await reader.cancel().catch(() => {})
         return null
       }
@@ -301,9 +304,16 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
 }
 
 /** The code of an error answer of the hub, `{ error: { code } }`. */
-async function hubCodeOf(response: Response): Promise<string | null> {
+/**
+ * The code of the error of an answer of the hub, or null. It reads at most
+ * `limit` bytes of the body, and cancels the rest.
+ */
+export async function hubCodeOf(
+  response: Response,
+  limit = ANSWER_LIMIT,
+): Promise<string | null> {
   try {
-    const body = (await jsonOf(response)) as {
+    const body = (await jsonOf(response, limit)) as {
       error?: { code?: unknown }
     } | null
     const code = body?.error?.code
@@ -311,6 +321,15 @@ async function hubCodeOf(response: Response): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * A code that a server chose, for a log line: 64 characters at most, with no
+ * control character (C0, DEL and C1), and quoted. So a long code or a line
+ * break cannot fill the log or fake a line of it.
+ */
+export function shownCode(code: string | null): string {
+  return JSON.stringify(code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null)
 }
 
 export function openHubPairing(options: HubPairingOptions): HubPairing {
@@ -430,12 +449,9 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     if (!response.ok) {
       const code = await hubCodeOf(response)
-      // The server chose the code: log 64 characters at most, with no
-      // control character (C0, DEL and C1), and quoted.
-      const shown = JSON.stringify(
-        code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null,
+      log(
+        `The hub ${url} refused the pairing: ${response.status} ${shownCode(code)}.`,
       )
-      log(`The hub ${url} refused the pairing: ${response.status} ${shown}.`)
       // The codes of a code that the owner can fix: pass them on.
       if (code === "pairing_invalid" || code === "pairing_limit") {
         throw new HubPairingError(

@@ -183,6 +183,32 @@ test("a file that a proxy refuses waits behind the others, for a few tries", asy
   expect(logs.filter((line) => line.includes(big.id))).toHaveLength(1)
 })
 
+// Bug: the sender logged the code of a refused put as it came, so a server
+// at the URL of the hub could fill the log with a long code, or fake a line
+// of it with a line break.
+test("a long code of a refused file logs 64 characters", async () => {
+  const files = openFiles()
+  const file = await files.put(bytesOf("a photo"), "a.png")
+  const code = `file_unnamed\nThe runner was removed. ${"x".repeat(3_000)}`
+  const logs: string[] = []
+  const sender = createFileSender({
+    store: files,
+    hub: () => hub,
+    log: (line) => logs.push(line),
+    fetch: async () =>
+      new Response(JSON.stringify({ error: { code } }), { status: 409 }),
+  })
+  cleanups.push(() => sender.stop())
+  sender.acked([entryNaming(1, file.id, file.bytes)])
+  await sender.idle()
+
+  expect(logs).toEqual([
+    `The hub refused the file ${file.id}: ${JSON.stringify(
+      code.slice(0, 64).replace("\n", ""),
+    )}.`,
+  ])
+})
+
 // Bug: the put followed a redirect of the hub, so Bun sent the bytes of the
 // file to the origin that the hub named, with no hub copy rule to stop it.
 test("a hub that redirects a put gets the file sent nowhere else", async () => {
