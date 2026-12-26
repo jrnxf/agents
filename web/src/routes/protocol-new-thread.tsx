@@ -177,7 +177,7 @@ function DesktopNewThreadSkeleton() {
         <div className={composerColumn}>
           <div
             ref={box}
-            className="flex h-27.75 flex-col justify-between rounded-lg border bg-card p-2.5 pb-3"
+            className="flex h-27.75 flex-col justify-between rounded-xl border bg-card p-2.5 pb-3"
           >
             <span className="flex h-5 items-center px-1">
               <Skeleton className="h-3 w-32" />
@@ -926,7 +926,7 @@ export function ProtocolNewThreadPage({
             label="Task"
             empty={empty}
             send={{ pending: sending, ready }}
-            className="**:data-[size=pick]:shrink *:data-[slot=input-group]:rounded-lg"
+            className="**:data-[size=pick]:shrink *:data-[slot=input-group]:rounded-xl"
             tools={
               <>
                 <RepositoryChip

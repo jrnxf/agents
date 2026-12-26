@@ -485,9 +485,10 @@ function TopBar({
 
 /**
  * The column of the conversation: --chat-width (the chat width setting), with 28px
- * between two turns. A turn keeps 12px between its own parts.
+ * between two turns. A turn keeps 12px between its own parts. The turns sit
+ * 8px inside the edges of the composer.
  */
-const COLUMN = "max-w-(--chat-width) gap-7 pt-5 pb-5 md:pt-6"
+const COLUMN = "max-w-(--chat-width) gap-7 px-2 pt-5 pb-5 md:pt-6"
 
 /** A short thread sits at the bottom, by the composer, as in round 12. */
 const AT_END = "justify-end"
@@ -679,7 +680,7 @@ function EarlierTurnsSkeleton({
       aria-label={`${earlier.count} earlier turns`}
       // The column of the turns. The bottom space and the top space of the
       // turns make the gap between two turns.
-      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 pt-5 pb-2 md:pt-6"
+      className="mx-auto flex w-full max-w-(--chat-width) flex-col gap-7 px-2 pt-5 pb-2 md:pt-6"
     >
       {failed ? (
         <div className="flex items-center justify-center gap-2 text-ui text-muted-foreground">
