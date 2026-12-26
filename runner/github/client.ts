@@ -269,6 +269,7 @@ export type GithubClient = {
     repository: Repository,
     number: number,
     signal?: AbortSignal,
+    options?: { threads?: boolean },
   ): Promise<PullRequestRead>
   /**
    * The open pull request whose head is `branch` in the same repository,
@@ -422,7 +423,6 @@ export const READ_QUERY = `query($owner: String!, $name: String!, $number: Int!)
     pullRequest(number: $number) {
       title url state isDraft mergeStateStatus reviewDecision headRefOid
       autoMergeRequest { enabledAt }
-      reviewThreads(last: 100) { nodes { isResolved } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion startedAt completedAt }
@@ -431,6 +431,15 @@ export const READ_QUERY = `query($owner: String!, $name: String!, $number: Int!)
     }
   }
 }`
+
+// The read of a pull request with the count of its open review threads,
+// for the agent's own reads. It costs 1 point, as READ_QUERY does, but on a
+// pull request with 100 threads it took about 0.3s more (measured
+// 2026-12-26), so the watch, which reads every 30s, uses READ_QUERY.
+export const READ_THREADS_QUERY = READ_QUERY.replace(
+  "autoMergeRequest { enabledAt }",
+  "autoMergeRequest { enabledAt }\n      reviewThreads(last: 100) { nodes { isResolved } }",
+)
 
 // The open pull request of a branch, in the same repository: a pull request
 // from a fork with a branch of the same name is not the thread's.
@@ -697,9 +706,13 @@ export function readOf(answer: unknown): PullRequestRead | null {
     green: asNode(commit?.statusCheckRollup)?.state === "SUCCESS",
     checks: nodesOf(contexts).flatMap((node) => checkOf(node) ?? []),
     autoMerge: asNode(pr.autoMergeRequest) !== null,
-    openThreads: nodesOf(pr.reviewThreads).filter(
-      (node) => node.isResolved === false,
-    ).length,
+    ...(asNode(pr.reviewThreads) === null
+      ? {}
+      : {
+          openThreads: nodesOf(pr.reviewThreads).filter(
+            (node) => node.isResolved === false,
+          ).length,
+        }),
   }
 }
 
@@ -1048,12 +1061,12 @@ export function makeGithubClient(
       }
     },
 
-    async read(repository, number, signal) {
+    async read(repository, number, signal, options = {}) {
       if (!Number.isSafeInteger(number) || number < 1) {
         throw new GithubError("not_found")
       }
       const answer = await graphql(
-        READ_QUERY,
+        options.threads === true ? READ_THREADS_QUERY : READ_QUERY,
         { owner: repository.owner, name: repository.name },
         { number },
         signal,

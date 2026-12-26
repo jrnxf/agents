@@ -384,7 +384,9 @@ export const prLink = defineTool({
         number = named.number
       }
       if (number === undefined) throw new PrRefusal("Give a number or a link.")
-      const read = await pulls.github.read(repository, number)
+      const read = await pulls.github.read(repository, number, undefined, {
+        threads: true,
+      })
       await link(context.caller.thread, pulls, repository, number, read, "link")
       return ok(viewOf(repository, number, read))
     })
@@ -407,7 +409,9 @@ export const prRead = defineTool({
         repository,
         input.number,
       )
-      const read = await pulls.github.read(repository, number)
+      const read = await pulls.github.read(repository, number, undefined, {
+        threads: true,
+      })
       pulls.poke(context.caller.thread)
       return ok(viewOf(repository, number, read))
     })
@@ -1200,7 +1204,9 @@ export const prUpdate = defineTool({
         })
       }
       if (input.ready === true) await pulls.github.ready(repository, number)
-      const read = await pulls.github.read(repository, number)
+      const read = await pulls.github.read(repository, number, undefined, {
+        threads: true,
+      })
       pulls.poke(context.caller.thread)
       return ok(viewOf(repository, number, read))
     })
