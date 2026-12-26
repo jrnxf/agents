@@ -30,7 +30,6 @@ import {
   type UserMessageEvent,
 } from "../protocol"
 import { cutLineOf, type CutLine } from "./cut-turn"
-import { deviceOf } from "./delivery"
 import { failedLineOf, type FailedLine } from "./failed-line"
 import {
   isApprovalEvent,
@@ -41,6 +40,7 @@ import {
 import { classifyCall, shortPath, workFolder } from "./outline"
 import { limitHolds, limitWindowName, resetClockTime } from "./owner-label"
 import { closedQuestionOf, type AnsweredQuestion } from "./question-card"
+import { noticeFromOf, type NoticeFrom } from "./sender"
 import {
   activeMs,
   buildTurns,
@@ -103,15 +103,6 @@ export type LiveRow = {
   argument: string
   ms: number
 }
-
-/**
- * Who sent a message that is not the owner's words (spec 5.8): a thread of
- * this runner, the watch of a pull request, or a sender of a newer runner.
- */
-export type NoticeFrom =
-  | { kind: "thread"; thread: string }
-  | { kind: "watch"; repository: string; number: number }
-  | { kind: "other" }
 
 /** A `user.message` with `from`: a notice row, never a message of the owner. */
 export type ThreadNotice = {
@@ -301,27 +292,6 @@ const emptyRun: RunView["steps"] = []
 
 function isUserMessage(event: SessionEvent): event is UserMessageEvent {
   return event.type === "user.message"
-}
-
-/**
- * Who sent a message, or null for the owner. A message with any other
- * `from` is a notice: a kind that this app does not know never reads as the
- * owner's. A `device` is another device of the owner (hub copy spec 6.1.4).
- */
-export function noticeFromOf(message: UserMessageEvent): NoticeFrom | null {
-  const from = message.from
-  if (from === undefined || deviceOf(message) !== null) return null
-  if (from.kind === "thread" && "thread" in from) {
-    return { kind: "thread", thread: String(from.thread) }
-  }
-  if (from.kind === "watch" && "number" in from && "repository" in from) {
-    return {
-      kind: "watch",
-      repository: String(from.repository),
-      number: Number(from.number),
-    }
-  }
-  return { kind: "other" }
 }
 
 /** The name of a tool as its definition names it: `thread.start`. */

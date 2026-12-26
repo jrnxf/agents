@@ -453,3 +453,121 @@ test("a command that the hub sent before its restart cannot be taken back", asyn
     await restarted.stop()
   }
 })
+
+/** A message of an automation to a new thread, as the service sends it. */
+function automated(runner: string) {
+  return {
+    command: create(runner) as unknown as Command,
+    runner,
+    from: {
+      kind: "automation" as const,
+      automation: crypto.randomUUID(),
+      name: "Morning triage",
+      run: crypto.randomUUID(),
+    },
+    at: Date.now(),
+  }
+}
+
+// Bug: the service stopped after it stored the command of a run, and its
+// second try started a second thread, or failed the run as a used id.
+test("a run that the service sends again after a restart starts twice", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  const credential = await signIn(db, { runner })
+  await closed(await connect(credential, runner), runner)
+  const sent = automated(runner)
+  const { command, from } = sent
+
+  expect(await hub.mailbox.storeFromService(sent)).toEqual({ kind: "held" })
+  expect((await readHeldCommand(db, command.id))?.state).toBe("waiting")
+  expect(await hub.mailbox.storeFromService(sent)).toEqual({ kind: "held" })
+
+  const line = await connect(credential, runner)
+  const got = await commandOn(line, command.id)
+  expect(got.type === "thread.create" ? got.from : null).toEqual(from)
+  line.send({
+    type: "receipt",
+    thread: command.thread,
+    receipt: { command: command.id, state: "accepted" },
+  })
+  await heard(line)
+
+  expect(commandsOf(line)).toEqual([command.id])
+  expect(await readHeldCommand(db, command.id)).toBeNull()
+  line.close()
+})
+
+// Bug: the owner took back the message of an automation while the Mac was
+// away. The service read the empty mailbox as "the Mac took it", so the run
+// worked for good, and a second try of the service sent the message again.
+test("a run that the owner took back still runs", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  const device = await signIn(db)
+  const sent = automated(runner)
+  const { id, thread } = sent.command
+  await hub.mailbox.storeFromService(sent)
+
+  const taken = await send(
+    "DELETE",
+    `/v1/threads/${thread}/mailbox/${id}`,
+    device,
+  )
+
+  expect(await taken.json()).toEqual({ command: id, state: "taken_back" })
+  expect(await hub.mailbox.storeFromService(sent)).toMatchObject({
+    kind: "refused",
+    reason: { code: "mailbox_taken_back" },
+  })
+  // The service read it, and removes it.
+  await hub.mailbox.takeBack(thread, id, "service")
+  expect(await readHeldCommand(db, id)).toBeNull()
+})
+
+// Bug: the runner closes its line on a command that fails the schema, and
+// the hub sends the command again on each new line, so one bad command of an
+// automation kept the Mac off the hub.
+test("a bad command of an automation keeps the Mac off the hub", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  const sent = automated(runner)
+
+  const answer = await hub.mailbox.storeFromService({
+    ...sent,
+    command: { ...sent.command, title: " " } as Command,
+  })
+
+  expect(answer).toMatchObject({ reason: { code: "command_invalid" } })
+  expect(await readMailbox(db, runner)).toEqual([])
+})
+
+// Bug: the Mac refused the command of a run, and the phone of the owner said
+// "The Mac refused your message", for a message that the owner never sent.
+test("a refused run says that the Mac refused the owner's message", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  const credential = await signIn(db, { runner })
+  const line = await connect(credential, runner)
+  const pushed: string[] = []
+  const off = hub.mailbox.onRefused((_, command) => pushed.push(command))
+  const reason = { code: "folder_missing", message: "The folder is gone." }
+  const sent = automated(runner)
+  const { command } = sent
+
+  await hub.mailbox.storeFromService(sent)
+  await commandOn(line, command.id)
+  line.send({
+    type: "receipt",
+    thread: command.thread,
+    receipt: { command: command.id, state: "refused", reason },
+  })
+  await heard(line)
+  off()
+
+  expect(pushed).toEqual([])
+  // The service reads why, and a second try gets the same answer.
+  expect(await hub.mailbox.storeFromService(sent)).toEqual({
+    kind: "refused",
+    reason,
+  })
+  line.close()
+})

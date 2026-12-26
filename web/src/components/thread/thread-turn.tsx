@@ -17,16 +17,13 @@ import {
   splitAnswer,
   type ChildStep,
   type LiveRow,
-  type NoticeFrom,
   type ThreadEntry,
   type ThreadLine,
-  type ThreadNotice,
   type ThreadRow,
   type ThreadStep,
   type ThreadTurn,
 } from "@jrnxf/tiller/chat/client"
 import { cutsOf } from "@jrnxf/tiller/chat/protocol"
-import { Link } from "@tanstack/react-router"
 import {
   BanIcon,
   BrainIcon,
@@ -40,7 +37,6 @@ import {
   FolderIcon,
   GaugeIcon,
   GitForkIcon,
-  GitPullRequestIcon,
   HourglassIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
@@ -64,6 +60,7 @@ import {
   sameWords,
   type LiveDraw,
 } from "./live-want"
+import { NoticeRow, useSummaries } from "./notice-row"
 import { PullRequestRow } from "./pull-request-row"
 import { AnsweredQuestionCard } from "./question-card"
 import { useSentCommands } from "./sent-commands"
@@ -74,7 +71,6 @@ import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
 import { useThreadViewEntries, useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { ThreadCallDetail, useWholeText } from "./whole-text"
-import { useThreadListSnapshot } from "@/app/thread-list"
 import { MarkdownText } from "@/components/ai/markdown"
 import { Shimmer } from "@/components/ai/shimmer"
 import { CodeSpans } from "@/components/chat/code-spans"
@@ -689,85 +685,6 @@ function DeviceLine({
     >
       {fromLine(device)}
     </span>
-  )
-}
-
-/** The summaries of the thread list by id, for the live marks of children. */
-function useSummaries(): ReadonlyMap<string, ThreadRow> {
-  const { all } = useThreadListSnapshot()
-  return React.useMemo(
-    () => new Map(all.map(({ summary }) => [summary.id, summary])),
-    [all],
-  )
-}
-
-/**
- * "From <thread title>" with a link, or "From the watch of #421", over the
- * stored text (spec 5.8). It sits on the left with a rule, not in the
- * bubble of the owner, so it never reads as the owner's words.
- */
-function NoticeRow({
-  notice,
-  summaries,
-}: {
-  notice: ThreadNotice
-  summaries: ReadonlyMap<string, ThreadRow>
-}) {
-  return (
-    <div
-      data-slot="thread-notice"
-      data-from={notice.from.kind}
-      className="flex flex-col gap-1 border-l-2 border-border pl-3"
-    >
-      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <NoticeHead from={notice.from} summaries={summaries} />
-      </p>
-      <p
-        // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
-        className="text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap text-soft-foreground"
-      >
-        {notice.text}
-      </p>
-    </div>
-  )
-}
-
-function NoticeHead({
-  from,
-  summaries,
-}: {
-  from: NoticeFrom
-  summaries: ReadonlyMap<string, ThreadRow>
-}) {
-  if (from.kind === "watch") {
-    return (
-      <>
-        <GitPullRequestIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate">From the watch of #{from.number}</span>
-      </>
-    )
-  }
-  if (from.kind === "thread") {
-    const title = summaries.get(from.thread)?.title ?? "a thread"
-    return (
-      <>
-        <GitForkIcon aria-hidden className="size-3.5 shrink-0" />
-        <span className="shrink-0">From</span>
-        <Link
-          to="/threads/$threadId"
-          params={{ threadId: from.thread }}
-          className="min-w-0 truncate font-medium text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
-        >
-          {title}
-        </Link>
-      </>
-    )
-  }
-  return (
-    <>
-      <WrenchIcon aria-hidden className="size-3.5 shrink-0" />
-      <span className="truncate">From another sender, not you</span>
-    </>
   )
 }
 

@@ -81,6 +81,7 @@ import type {
   Anchor,
   Capabilities,
   Cursor,
+  AutomationFrom,
   DeviceFrom,
   DiffAnchor,
   Draft,
@@ -934,10 +935,18 @@ export const deviceFromSchema = z.looseObject({
   client: z.string(),
 })
 
+export const automationFromSchema = z.looseObject({
+  kind: z.literal("automation"),
+  automation: z.uuid(),
+  name: z.string(),
+  run: z.uuid(),
+})
+
 const KNOWN_FROM_KINDS: ReadonlySet<string> = new Set([
   "thread",
   "watch",
   "device",
+  "automation",
 ])
 
 /**
@@ -959,6 +968,7 @@ export const messageFromSchema = z.union([
   threadFromSchema,
   watchFromSchema,
   deviceFromSchema,
+  automationFromSchema,
   otherFromSchema,
 ])
 
@@ -1539,6 +1549,7 @@ export type SchemaProofs = [
   Expect<Proof<ThreadFrom, typeof threadFromSchema>>,
   Expect<Proof<WatchFrom, typeof watchFromSchema>>,
   Expect<Proof<DeviceFrom, typeof deviceFromSchema>>,
+  Expect<Proof<AutomationFrom, typeof automationFromSchema>>,
   Expect<Proof<OtherFrom, typeof otherFromSchema>>,
   Expect<Proof<MessageFrom, typeof messageFromSchema>>,
   Expect<Proof<UserMessageEvent, typeof userMessageEventSchema>>,
