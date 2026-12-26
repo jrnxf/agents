@@ -38,6 +38,8 @@ The owner drives threads from the Mac and from the phone. The agents that run al
 
 Scheduled agents, webhook agents and ticket agents start work on the host only, never on the Mac. This is true today and stays.
 
+Amended on 2026-12-26. For an automation, the service decides when, and the runner that the owner names does the work (decision [0021](0021-automations.md)). The agents in code go (decision [0022](0022-settings-open-in-a-dialog-and-the-agents-in-code-go.md)).
+
 ## The options
 
 | Option | Why it lost, or won |
