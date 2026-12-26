@@ -211,6 +211,11 @@ export type Runner = {
    */
   threads(filter?: ArchivedFilter): ThreadSummary[]
   /**
+   * The summary of one thread, or null for a thread that the runner does
+   * not hold. One map read: `threads` builds and sorts the whole list.
+   */
+  thread(thread: string): ThreadSummary | null
+  /**
    * The summaries after a cursor of the list, then each change. With no
    * cursor, only the threads that match the filter (protocol 5.21).
    */
@@ -1190,6 +1195,7 @@ export function startRunner(options: RunnerOptions): Runner {
     command,
     refuseFirst,
     threads: (filter) => list.summaries(filter),
+    thread: (thread) => list.summary(thread),
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)

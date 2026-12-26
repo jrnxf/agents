@@ -24,6 +24,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { readChanges } from "../thread/changes"
 import { ownerCommit } from "./commit"
 import * as gitModule from "./git"
 
@@ -501,6 +502,42 @@ describe("the owner commit", () => {
     }
     expect(marked(marks)).toEqual([])
     expect(git(clone, "rev-parse", "feat", "work")).toBe(`${before}\n${before}`)
+  })
+
+  // Runner issue 44: `SAFE_CONFIG` starts with `--no-lazy-fetch`, which git
+  // 2.45 added. An older git exits 129, and no text named the version.
+  test("a git older than 2.45 fails each call with a text that names the version", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const real = Bun.which("git") ?? "git"
+    const old = join(temp("old-git"), "git")
+    writeFileSync(
+      old,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = --version ]; then echo "git version 2.39.5 (Apple Git-154)"; exit 0; fi',
+        'if [ "$1" = --no-lazy-fetch ]; then echo "unknown option: --no-lazy-fetch" >&2; exit 129; fi',
+        `exec ${JSON.stringify(real)} "$@"`,
+        "",
+      ].join("\n"),
+    )
+    chmodSync(old, 0o755)
+    const tools = { ...(await import("../system/tools")) }
+    mock.module("../system/tools", () => ({
+      ...tools,
+      ownerTool: (name: string) =>
+        name === "git" ? old : tools.ownerTool(name),
+    }))
+    try {
+      const needs = "needs git 2.45 or later"
+      expect(await commit(folder, ["b.txt"])).toMatchObject({
+        code: "git_failed",
+        message: expect.stringContaining(needs),
+      })
+      await expect(readChanges(folder)).rejects.toThrow(needs)
+    } finally {
+      mock.module("../system/tools", () => tools)
+    }
   })
 
   // The bug: each failed `update-index` said "is a folder, or git cannot

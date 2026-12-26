@@ -9,9 +9,9 @@ import {
   repositoryOfRemote,
   type Repository,
 } from "../github/client"
-import { NO_TRACE, SAFE_CONFIG } from "../github/git"
+import { NO_TRACE, safeGit } from "../github/git"
 import { runLimited } from "../github/limited"
-import { ownerTool, trustedPath } from "../system/tools"
+import { trustedPath } from "../system/tools"
 
 import type { ThreadPlace } from "@jrnxf/tiller/chat/protocol"
 
@@ -27,7 +27,7 @@ export type PlaceBranch = { repository: Repository; branch: string }
  */
 async function git(folder: string, args: readonly string[]) {
   try {
-    const done = await runLimited([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+    const done = await runLimited([...safeGit(), ...args], {
       limitMs: GIT_LIMIT_MS,
       cwd: folder,
       output: "pipe",

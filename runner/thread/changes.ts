@@ -52,9 +52,9 @@ import {
   NO_TRACE,
   onPush,
   pushedHead,
-  SAFE_CONFIG,
+  safeGit,
 } from "../github/git"
-import { ownerTool, trustedPath } from "../system/tools"
+import { MissingTool, trustedPath } from "../system/tools"
 
 /**
  * The looks again for a `.git` folder that has no `HEAD` yet, one each
@@ -177,6 +177,19 @@ export async function dropChangesMemo(memo: ChangesMemo): Promise<void> {
 }
 
 /**
+ * The start of a git call of the changes view: `safeGit`, with a git older
+ * than 2.45 as a `GitError`, so an owner commit gives its text.
+ */
+function gitStart(): string[] {
+  try {
+    return safeGit()
+  } catch (error) {
+    if (error instanceof MissingTool) throw new GitError(error.message)
+    throw error
+  }
+}
+
+/**
  * Runs git, and gives its output. A code that is not 0 is for the caller.
  * It throws when git cannot start, and `ChangesTimeout` when `signal`
  * aborts. Each call takes `SAFE_CONFIG`, so no hook of a hooks folder,
@@ -282,7 +295,7 @@ async function gitOnce(
   if (signal.aborted) throw new ChangesTimeout()
   const written = typeof input === "string" || input instanceof Uint8Array
   const start = () =>
-    Bun.spawn([ownerTool("git"), ...SAFE_CONFIG, ...args], {
+    Bun.spawn([...gitStart(), ...args], {
       cwd,
       signal,
       stdin: written ? "pipe" : (input ?? "ignore"),
@@ -987,16 +1000,13 @@ async function countAgainstBlob(
   )
   if (Number(size) > COUNT_LIMIT_BYTES) return { uncounted: true }
   if (signal.aborted) throw new ChangesTimeout()
-  const blob = Bun.spawn(
-    [ownerTool("git"), ...SAFE_CONFIG, "cat-file", "blob", before],
-    {
-      cwd: top,
-      signal,
-      stdout: "pipe",
-      stderr: "ignore",
-      env: { ...process.env, PATH: trustedPath(), ...NO_TRACE },
-    },
-  )
+  const blob = Bun.spawn([...gitStart(), "cat-file", "blob", before], {
+    cwd: top,
+    signal,
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { ...process.env, PATH: trustedPath(), ...NO_TRACE },
+  })
   const [code, diff] = await Promise.all([
     blob.exited,
     git(
