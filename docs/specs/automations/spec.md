@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner and the reminder line are built.
+Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner, the reminder line and the asks with nobody present are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -245,19 +245,21 @@ The tool text tells the agent to write pointers (a pull request number, a commit
 
 ### 5.9 Unattended rules
 
-**The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and again at the start of each run, because the default can change between the two. The runner does not check it against the default, because it holds no copy of that setting. It refuses a mode that its driver does not have.
+**The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, at the start of each run, and again right before the hub sends the command to the runner, because the default can change between them. A command can wait 12h for a Mac that sleeps, and a command that a lost line sends again is checked again too. A command that is too wide by then never leaves the hub: the run fails with `mode_too_wide`, and no agent starts. When the hub sent that command once before, the runner can have it. Then the run fails only after the log of the runner shows no message of it, and a run that did start goes on.
+
+The runner does not check the mode against the default, because it holds no copy of that setting. It refuses a mode that its driver does not have. A command that the runner took in time keeps its mode, also while it waits in the queue of its thread.
 
 The default mode of the owner is a setting of the service, by provider (`modes` of section 5.14). With none set, it is the default mode of the provider: `auto` for Claude and for Codex. The ranks are in `chat/protocol/modes.ts`, which the service, the runner and the app share. A mode with no rank counts as the widest, so an ACP agent takes only the default mode that the owner set for it, or its own default. The service reads the mode of a thread from its copy, and only for a save that the runner sends. With no copy yet, only the check against the default holds.
 
 **An ask.** When a turn of a run opens an approval or a question:
 
 1. The thread push of today sends the push, and the thread shows in Needs you with its usual state word.
-2. The run tracker sets the run to `waits`. The automation shows "Waits on you" with the age.
+2. The run tracker sets the run to `waits`, with the time of the ask and its words. The automation shows "Waits on you" with the age. With two asks open, the older one counts.
 3. The ask waits with no limit, as each thread ask does.
 4. Each later due time is `skipped`, with the reason "waits on you".
-5. One more push goes each 24h while it waits, because a push lives 24h.
+5. One more push goes each 24h while it waits, because a push lives 24h: "Still waits on you after 2d. Wants to Bash." It holds the name of the tool and no more, because it shows on the lock screen. The 24h count from the newest push about the thread, and a new ask starts them again. A thread that an app shows at that moment gets no push. One job for each run holds the next push. It ends when the owner answers, when the run ends, and when the automation or the thread is deleted. A restore brings it back.
 
-When the owner answers, the run goes on, and its history line says how long it waited.
+When the owner answers, the run goes on, and its history line says how long it waited. The waits of one run add up, and two asks that are open at one time count once.
 
 ### 5.10 Limits
 
@@ -283,12 +285,13 @@ Four of eight comparable products use a floor of one hour. No data on the owner'
 | `count` | The number of due times in the row. 1 for a run |
 | `outcome` | `ran`, `quiet`, `failed`, `skipped`, `missed`, `waits`. Empty until the run ends or asks |
 | `reason` | For `skipped`: `still_working`, `waits_on_you`, `waits_for_runner` or `daily_cap`. For `missed`: `runner_away` or `hub_away`. For `failed`: the cause of the turn, or the code of the refusal when no turn started |
-| `detail` | One line of at most 200 characters: the reason of a quiet run, the start of the final answer, how long the runner was offline, or why no turn started |
-| `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
+| `detail` | One line of at most 200 characters: the reason of a quiet run, the start of the final answer, how long the runner was offline, or why no turn started. While the run waits, the ask in words |
+| `started_at`, `ended_at`, `late_ms` | |
+| `waits_since`, `waited_ms` | When the ask came that the run waits on now, and the time of its waits that are over |
 | `thread`, `command` | The thread of the run, and the id of its command |
 | `by` | `trigger`, or `owner` for each "Run now". A runner that asks for one acts for the owner |
 
-**Which end is a failure.** A run that an error, a limit or a restart cut has `failed`: nothing starts it again. A turn that the runner resumes after a restart goes on as the same run. A run that the owner stopped has `ran`. A deny does not end a turn, so a run that ends in an error after a deny has `failed`. A run also fails with `never_started` (its command left the hub, and no turn came), `thread_gone`, `runner_removed` or `runner_too_old`.
+**Which end is a failure.** A run that an error, a limit or a restart cut has `failed`: nothing starts it again. A turn that the runner resumes after a restart goes on as the same run. A run that the owner stopped has `ran`. A deny does not end a turn, so a run that ends in an error after a deny has `failed`. A run also fails with `never_started` (its command left the hub, and no turn came), `thread_gone`, `runner_removed`, `runner_too_old` or `mode_too_wide`.
 
 The outcome words in the UI are exactly `Ran`, `Quiet`, `Failed`, `Skipped`, `Missed` and `Waits on you`. A late start is a mark on a run, not an outcome. Only `Waits on you` and `Failed` get color. Due times that are skipped or missed one after the other, with the same reason, share one row: "Missed, 4 times".
 
