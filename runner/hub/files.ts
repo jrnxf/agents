@@ -18,6 +18,7 @@
 
 import {
   type Entry,
+  fileBodyDeadlineMs,
   namedFileRefs,
   namedFiles,
   REFUSAL,
@@ -73,9 +74,11 @@ export type FileSenderOptions = {
   retry?: { firstMs: number; maxMs: number }
   /** For tests. The default is `PROXY_REFUSALS`. */
   proxyRefusals?: number
+  /** For tests. The time limit of a put. The default is `fileBodyDeadlineMs`. */
+  putDeadline?: (length: number) => number
 }
 
-type Outcome = "sent" | "dropped" | "retry" | "later" | "pause"
+type Outcome = "sent" | "dropped" | "retry" | "later" | "late" | "pause"
 
 export function createFileSender(options: FileSenderOptions): FileSender {
   const { store } = options
@@ -83,6 +86,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   const log = options.log ?? ((line: string) => console.warn(line))
   const retry = options.retry ?? FILE_RETRY
   const proxyRefusals = options.proxyRefusals ?? PROXY_REFUSALS
+  const putDeadline = options.putDeadline ?? fileBodyDeadlineMs
   // The refusals of a proxy of each file in the queue.
   const refusals = new Map<string, number>()
   // The files that a batch before a restart named, then each new one.
@@ -133,10 +137,11 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       } else if (outcome === "pause") {
         paused = true
       } else {
-        // A file that a proxy refuses goes to the end, so it holds back no
-        // other file. It keeps its hold.
-        if (outcome === "later") {
-          refusals.set(id, refused)
+        // A file that a proxy refuses, or whose put ran out of time, goes to
+        // the end, so it holds back no other file. It keeps its hold. A put
+        // out of time is no refusal: it counts toward no cap.
+        if (outcome === "later") refusals.set(id, refused)
+        if (outcome === "later" || outcome === "late") {
           queue.push(queue.shift() ?? id)
         }
         failures += 1
@@ -170,7 +175,15 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       log(`The file ${id} is not in the store, so it does not go to the hub.`)
       return "dropped"
     }
+    // The put ends after the time limit that the hub sets for its body, so
+    // a hub or a proxy that takes the bytes and never answers holds back no
+    // later file for good. It counts as a failure that a new try may fix:
+    // the file keeps its hold, and goes again after the wait, behind the
+    // other files of the queue.
+    const limit = new AbortController()
+    const timer = setTimeout(() => limit.abort(), putDeadline(opened.file.size))
     let response: Response
+    let code: string | undefined
     try {
       response = await send(`${target.url}/v1/runner/files/${id}`, {
         method: "PUT",
@@ -182,12 +195,14 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         // No redirect: Bun follows a 307 to another origin with the body,
         // so the bytes would leave for a server that is not the hub.
         redirect: "error",
-        signal,
+        signal: AbortSignal.any([signal, limit.signal]),
       })
+      code = await codeOf(response)
     } catch {
-      return "retry"
+      return limit.signal.aborted ? "late" : "retry"
+    } finally {
+      clearTimeout(timer)
     }
-    const code = await codeOf(response)
     if (response.status === 200 || response.status === 201) return "sent"
     // The credential is gone or another kind: the line stops too, and a new
     // line resumes.

@@ -183,6 +183,45 @@ test("a file that a proxy refuses waits behind the others, for a few tries", asy
   expect(logs.filter((line) => line.includes(big.id))).toHaveLength(1)
 })
 
+// Bug: a put had no time limit, so a hub or a proxy that took the bytes and
+// never answered held back each later file of the queue while the line
+// stayed open, and the phone showed each image after it as not copied.
+test("a put that the hub never answers ends after its time limit", async () => {
+  const files = openFiles()
+  const stuck = await files.put(bytesOf("the file that hangs"), "a.txt")
+  const next = await files.put(bytesOf("the file behind it"), "b.txt")
+  const tries: string[] = []
+  const sender = createFileSender({
+    store: files,
+    hub: () => hub,
+    log: () => {},
+    retry: { firstMs: 1, maxMs: 1 },
+    putDeadline: () => 50,
+    fetch: (url, init) => {
+      const id = url.split("/").at(-1) ?? ""
+      tries.push(id === stuck.id ? "stuck" : "next")
+      // The first put of the first file never gets an answer.
+      if (id === stuck.id && tries.length === 1) {
+        return new Promise((_, fail) => {
+          init?.signal?.addEventListener("abort", () =>
+            fail(new Error("abort")),
+          )
+        })
+      }
+      return Promise.resolve(new Response("{}", { status: 201 }))
+    },
+  })
+  cleanups.push(() => sender.stop())
+  sender.acked([
+    entryNaming(1, stuck.id, stuck.bytes),
+    entryNaming(2, next.id, next.bytes),
+  ])
+  await sender.idle()
+
+  expect(tries).toEqual(["stuck", "next", "stuck"])
+  expect(files.held(HUB_OWNER)).toEqual([])
+})
+
 // Bug: the put followed a redirect of the hub, so Bun sent the bytes of the
 // file to the origin that the hub named, with no hub copy rule to stop it.
 test("a hub that redirects a put gets the file sent nowhere else", async () => {
