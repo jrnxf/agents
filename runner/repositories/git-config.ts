@@ -708,13 +708,16 @@ type Options = { short?: string; long?: string[] }
  * long option counts by any start of its name, as getopt and git take it.
  * Each letter of a group of short options counts (`-nf x`). The kind is
  * "flag" for an option of `flags`, which takes no value, "unknown" for any
- * other option, and "operand" for a word that is not an option.
+ * other option, and "operand" for a word that is not an option. With
+ * `flags`, the reader is strict: a letter it does not know ends the group
+ * as "unknown", as that letter can take the rest of the word as its value
+ * (`sed -ie p` is `-i` with the suffix `e`).
  */
 function optionOf(
   later: string[],
   at: number,
   sets: [string, Options][],
-  flags: Options = {},
+  flags?: Options,
 ): { kind: string; value: string; skip: number } {
   const word = later[at] ?? ""
   const next = later[at + 1] ?? ""
@@ -728,7 +731,7 @@ function optionOf(
         ? { kind, value: next, skip: 1 }
         : { kind, value: long[3] ?? "", skip: 0 }
     }
-    const flag = (flags.long ?? []).some((one) => one.startsWith(name))
+    const flag = (flags?.long ?? []).some((one) => one.startsWith(name))
     return { kind: flag ? "flag" : "unknown", value: "", skip: 0 }
   }
   let kind = "flag"
@@ -741,10 +744,30 @@ function optionOf(
         ? { kind: set[0], value: next, skip: 1 }
         : { kind: set[0], value: rest, skip: 0 }
     }
-    if (!(flags.short ?? "").includes(char)) kind = "unknown"
+    if ((flags?.short ?? "").includes(char)) continue
+    if (flags !== undefined) return { kind: "unknown", value: "", skip: 0 }
+    kind = "unknown"
   }
   return { kind, value: "", skip: 0 }
 }
+
+// A bracket expression of a pattern (`[0-9]`, `[^]a]`, `[[:alpha:]]`)
+// holds no delimiter, `[` or backslash here: sed reads a delimiter in it
+// as part of it (`s/[/]/x/`), so the rule does not take such a pattern.
+const sedBracket = (delimiter: string) =>
+  String.raw`\[\^?\]?(?:\[:[a-z]+:\]|(?!${delimiter})[^\][\\\n])*\]`
+const sedPattern = (delimiter: string) =>
+  String.raw`(?:\\[\s\S]|${sedBracket(delimiter)}|(?!${delimiter})(?!\[)[^\\\n])*`
+const sedPlain = (delimiter: string) =>
+  String.raw`(?:\\[\s\S]|(?!${delimiter})[^\\\n])*`
+const SED_ADDRESS = String.raw`(?:[0-9]+(?:~[0-9]+)?|\$|/${sedPattern("/")}/[IM]*)`
+const SED_STEP = new RegExp(
+  String.raw`[ \t\n;]*(?:${SED_ADDRESS}(?:[ \t]*,[ \t]*(?:${SED_ADDRESS}|[+~][0-9]+))?[ \t]*!?[ \t]*)?` +
+    String.raw`(?:s([/|#,:@%])${sedPattern("\\1")}\1${sedPlain("\\1")}\1[gpiImM0-9]*` +
+    String.raw`|y([/|#,:@%])${sedPlain("\\2")}\2${sedPlain("\\2")}\2` +
+    String.raw`|[dDgGhHlnNpPxz={}]|[qQ][0-9]*|[btT][ \t]*[A-Za-z0-9_]*|:[A-Za-z0-9_]+)`,
+  "y",
+)
 
 /**
  * True when the `sed` script `script` holds only commands that read and
@@ -753,17 +776,10 @@ function optionOf(
  * address or delimiter that the rule does not read (`\%x%`).
  */
 function sedReadsOnly(script: string): boolean {
-  const address = String.raw`(?:[0-9]+(?:~[0-9]+)?|\$|/(?:\\[\s\S]|[^\\/\n])*/[IM]*)`
-  const step = new RegExp(
-    String.raw`[ \t\n;]*(?:${address}(?:[ \t]*,[ \t]*(?:${address}|[+~][0-9]+))?[ \t]*!?[ \t]*)?` +
-      String.raw`(?:[sy]([/|#,:@%])(?:\\[\s\S]|(?!\1)[^\\\n])*\1(?:\\[\s\S]|(?!\1)[^\\\n])*\1[gpiImM0-9]*` +
-      String.raw`|[dDgGhHlnNpPxz={}]|[qQ][0-9]*|[btT][ \t]*[A-Za-z0-9_]*|:[A-Za-z0-9_]+)`,
-    "y",
-  )
   let at = 0
   while (at < script.length) {
-    step.lastIndex = at
-    const match = step.exec(script)
+    SED_STEP.lastIndex = at
+    const match = SED_STEP.exec(script)
     if (match === null) return /^[ \t\n;]*$/.test(script.slice(at))
     at += match[0].length
   }
@@ -838,8 +854,9 @@ const AWK: DataProgram = {
 }
 const LESS: DataProgram = {
   runs: { short: "k", long: ["lesskey-file", "lesskey-src"] },
-  // `-o` and `-O` write a log file.
-  blocks: { short: "oO", long: ["log-file", "LOG-FILE"] },
+  // `-o` and `-O` write a log file, and `--lesskey-content` holds the
+  // text of a lesskey file, which can set `LESSOPEN`.
+  blocks: { short: "oO", long: ["log-file", "LOG-FILE", "lesskey-content"] },
   blockWord: /^\+.*[!|#]/,
 }
 const DATA_PROGRAM = new Map<string, DataProgram>([
@@ -868,8 +885,6 @@ const DATA_PROGRAM = new Map<string, DataProgram>([
     "dirname",
     "true",
     "false",
-    "test",
-    "[",
     "jq",
     "date",
     "sleep",
@@ -878,8 +893,11 @@ const DATA_PROGRAM = new Map<string, DataProgram>([
   ].map((name): [string, DataProgram] => [name, {}]),
   ["sort", { blocks: { short: "o", long: ["compress-program", "output"] } }],
   ["rg", { blocks: { long: ["pre", "hostname-bin"] } }],
-  // `printf -v` sets a variable, as `PATH`.
+  // `printf -v` sets a variable, as `PATH`, and bash reads the index of
+  // the array in `test -v 'a[$(x)]'` as code.
   ["printf", { blocks: { short: "v" } }],
+  ["test", { blocks: { short: "v" } }],
+  ["[", { blocks: { short: "v" } }],
   [
     "uniq",
     {
@@ -1025,7 +1043,8 @@ const GIT_GLOBAL_VALUE: Options = {
 
 /**
  * The words of one subcommand of `git` that run a command: `rebase -x`,
- * `difftool -x`, `clone -u`, `grep -O`, `submodule foreach`, `bisect run`.
+ * `difftool -x`, `clone -u`, `grep -O`, `submodule foreach`, `bisect run`
+ * and `bisect view`, and a remote that `git remote add` names.
  */
 const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
   rebase: { short: "x" },
@@ -1033,20 +1052,28 @@ const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
   clone: { short: "uc" },
   grep: { short: "O" },
   submodule: /^foreach$/,
-  bisect: /^run$/,
+  bisect: /^(run|view|visualize)$/,
+  // A remote that the command adds is in no config that the check read.
+  remote: /^(add|set-url)$/,
 }
 
 /**
  * The builtins of a shell that change how a later command runs, in a way
  * the rule does not follow: an alias, a path for a name (`hash -p`), a
  * builtin from a file (`enable -f`), a command at a signal (`trap`), a
- * variable from the input (`read PATH`) or a shell option (`set`).
+ * variable from the input (`read PATH`) or a shell option (`set`), and the
+ * builtins whose words bash reads as arithmetic, with the index of an
+ * array as code (`let`, `unset`, `[[`).
  */
 const SHELL_CHANGE =
-  /^(alias|hash|enable|trap|bind|complete|read|mapfile|readarray|getopts|set|shopt)$/
+  /^(alias|hash|enable|trap|bind|complete|read|mapfile|readarray|getopts|set|shopt|let|unset|wait|\[\[)$/
 
 /** The builtins of a shell that set the environment from their words. */
 const SHELL_SET = /^(export|declare|typeset|readonly|local)$/
+
+/** The long options of a shell that take no value. */
+const SHELL_LONG =
+  /^--(norc|noprofile|posix|login|noediting|verbose|version|help|restricted)$/
 
 /**
  * The programs that run their later words as a command (`nice sh run.sh`,
@@ -1193,7 +1220,7 @@ const WRITE_OK = /^\/dev\/(null|stdout|stderr|tty)$/
  * outside single quotes. Null for a quote with no end, which git refuses.
  */
 /** A blank of `isspace`, which splits an alias with no `!`. */
-const blank = (char: string) => /^[ \t\n\v\f\r]$/.test(char)
+const blank = (char: string) => /^[ \t\n\r]$/.test(char)
 
 function gitWords(text: string): string[] | null {
   const words: string[] = []
@@ -1418,6 +1445,10 @@ function runShape(
       if (global.kind === "value") at += global.skip
     }
     if (sub !== "" && !GIT_DATA.has(sub)) blocked = true
+    // A push to a repository on the disk runs its hooks, with its config.
+    if (sub === "push") {
+      for (const word of after) if (!word.startsWith("-")) run(word)
+    }
     const runs = GIT_SUBCOMMAND_RUNS[sub]
     if (runs instanceof RegExp) {
       if (after.some((word) => runs.test(word))) blocked = true
@@ -1448,7 +1479,12 @@ function runShape(
         continue
       }
       const option = options
-        ? optionOf(later, at, sets, data.flags)
+        ? optionOf(
+            later,
+            at,
+            sets,
+            data.strict === true ? (data.flags ?? {}) : undefined,
+          )
         : { kind: "operand", value: "", skip: 0 }
       if (option.kind === "operand") operands.push(word)
       else if (option.kind === "blocks") blocked = true
@@ -1492,13 +1528,16 @@ function runShape(
       if (word === "-") blocked = true
       if (!/^[-+]./s.test(word)) break
       if (LOAD_OPTION.test(word)) blocked = true
-      if (word.startsWith("--")) continue
+      // A long option can take the next word (`zsh --emulate sh`).
+      if (word.startsWith("--")) {
+        if (!SHELL_LONG.test(word)) blocked = true
+        continue
+      }
       for (const char of word.slice(1)) {
         if (char === "c") command = true
-        // `fish -C` runs code before the script.
-        else if (char === "s" || (char === "C" && name.startsWith("fish"))) {
-          blocked = true
-        }
+        // `sh -s` reads the code from the input, and fish takes a value
+        // after most of its letters (`fish -C`).
+        else if (char === "s" || name.startsWith("fish")) blocked = true
         // `-o` and `-O` take the name of a shell option.
         else if (char === "o" || char === "O") at += 1
       }

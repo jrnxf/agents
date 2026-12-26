@@ -937,6 +937,18 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!git log -1 >&.git/hooks/x",
     "!git log > 2",
     "!bash -c -e 'f=run; sh ./$f.sh'",
+    // The fifth review.
+    "!gsed 's/[/]/g;s/e;/x/p' notes.txt",
+    "!sed 's/[/]/g/w ./p' f",
+    "!bash -c \"test -v 'a[\\$(sh n)]'\"",
+    "!test -v 'a[$(sh n)]'",
+    "!let 'a[$(sh n)]=1'",
+    "!less --lesskey-content='#env'",
+    "!sed -ie p file",
+    "!awk -Wexec=./x.awk",
+    "!zsh --emulate sh -c 'cat notes > .git/hooks/pre-commit'",
+    "!git remote add t ../m.git && git push t",
+    "bisect view git/../evil",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -965,6 +977,7 @@ test("each word of a program that is not a data program may be a file it runs", 
     ["!git status a\\\n# ; ./evil", "./evil"],
     ["!op run -- awk 'BEGIN{system(\"./x\")}'", "./x"],
     ["!op run -- git -c core.pager=./x log", "./x"],
+    ["push ../m.git HEAD", "../m.git"],
   ]) {
     expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
       value,
@@ -979,6 +992,11 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!bash -c -e 'git fetch'",
     "!git status # look first",
     "log --format='%h %s' -n 5",
+    "!sed 's/[0-9]*$//' f",
+    "!sed -n '/^[[:space:]]*$/d;s|[^/]*/||p' f",
+    "!sed -n -e p f",
+    "!bash --norc -c 'git status'",
+    "!git remote -v",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
