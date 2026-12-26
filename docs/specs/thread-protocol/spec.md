@@ -310,6 +310,7 @@ The runner opens one line to the hub and keeps it open (question 7.1). The frame
 | Hub to runner | `watch` | An app watches this thread now, or no app does |
 | Runner to hub | `delta`, `snapshot` | The live frames of a watched thread |
 | Hub to runner | `command` | A command from the mailbox |
+| Hub to runner | `files` | After `welcome`: the ids of the files that the entries of the live copies of the runner name and that the hub lacks, at most 1,000 in one frame (hub copy spec 5.10). The runner sends each one that its store holds. A runner of before skips the frame (rule 7), so it needs no new version |
 | Runner to hub | `receipt` | The receipt of a command |
 | Runner to hub | `gone` | The owner deleted this thread |
 | Runner to hub | `machine` | The numbers of the Mac, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }` (hub copy spec 5.12). The hub keeps the last one |

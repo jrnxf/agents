@@ -18,6 +18,7 @@ import {
   type IndexThread,
   LINE_CLOSE,
   type LineDelta,
+  MAX_FILES_IDS,
   type LineHello,
   lineHelloSchema,
   type LineSnapshot,
@@ -41,6 +42,7 @@ import {
   copyState,
   takeRunnerSeen,
 } from "../db/copy"
+import { missingRunnerFiles } from "../db/hub-files"
 import {
   heardRunner,
   openRunner,
@@ -404,6 +406,28 @@ export function createLineServer(options: LineServerOptions): LineServer {
     await mailbox.opened(frame.runner)
     if (line.closed) return
     ready(frame.runner)
+    await sendMissingFiles(line, frame.runner)
+  }
+
+  /**
+   * The files that the copies of the runner name and that the hub lacks
+   * (spec 5.10, issue 18). The sender of the runner hears only an `ack`, so
+   * a thread that the hub copied before it, or a batch whose `ack` the line
+   * lost, leaves files that no `ack` names again. A file that the hub holds
+   * is not in the list, so it does not cross the network again. A failed
+   * read leaves the line open: the next line lists them.
+   */
+  async function sendMissingFiles(line: Line, runner: string): Promise<void> {
+    let ids: string[]
+    try {
+      ids = await missingRunnerFiles(db, runner)
+    } catch (error) {
+      log(`the files that the hub lacks could not be read: ${String(error)}`)
+      return
+    }
+    for (let at = 0; at < ids.length && !line.closed; at += MAX_FILES_IDS) {
+      send(line, { type: "files", ids: ids.slice(at, at + MAX_FILES_IDS) })
+    }
   }
 
   async function index(

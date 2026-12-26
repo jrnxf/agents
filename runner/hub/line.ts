@@ -978,6 +978,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
       case "command":
         runCommand(line, each.command)
         return
+      case "files":
+        // The hub lacks these files of its copies: a thread that it copied
+        // before the sender, or a batch whose `ack` a drop lost (issue 18).
+        files?.missing(each.ids)
+        return
       case "ping":
         send(line, { type: "pong" })
         return
@@ -1494,12 +1499,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
   return {
     state,
     async pair(body) {
-      const before = await pairing.state()
+      const was = await pairing.hubId()
       const after = await pairing.pair(body)
-      // Another hub: the files of the hub of before go to no hub. A refused
-      // `hub.json` keeps its hub id, but the answer of `state()` drops it,
-      // so the files of a refused pairing go to no hub either.
-      const was = before.state === "paired" ? before.hub.id : null
+      // Another hub: the files of the hub of before go to no hub. A pairing
+      // again with the hub of a refused `hub.json` (`signin_required`)
+      // keeps them, as `hubId` reads the hub of a refused file too.
       const now = after.state === "paired" ? after.hub.id : null
       if (was === null || was !== now) files?.forget()
       if (running) restart()
@@ -1521,6 +1525,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     line: () => pairing.line(),
     refuse: (code, credential) => pairing.refuse(code, credential),
     hubIdAt: (url) => pairing.hubIdAt(url),
+    hubId: () => pairing.hubId(),
     start() {
       if (running) return
       running = true

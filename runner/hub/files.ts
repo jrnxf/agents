@@ -51,6 +51,15 @@ export type FileSender = {
    * entries name and that it does not queue already. Returns at once.
    */
   acked(entries: readonly Entry[]): void
+  /**
+   * The hub lacks these files, which the entries of its copies name (the
+   * `files` frame after `welcome`, issue 18): the sender holds and queues
+   * each one that it does not queue already. A file that it let go of with
+   * no put in this run (the store lost it, or the hub or a proxy refused
+   * it) is skipped, so it costs one try in each run, not one at each
+   * connect. Returns at once.
+   */
+  missing(ids: readonly string[]): void
   /** Sends again after a pause: the line opened again. */
   resume(): void
   /**
@@ -88,6 +97,10 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
+  // The files that the sender let go of with no put in this run: the store
+  // lost them, the hub refused them with a code, or a proxy refused them
+  // too often. The `files` frame of each connect names them again.
+  const gaveUp = new Set<string>()
   let paused = false
   let stopped = false
   let running: Promise<void> | null = null
@@ -129,6 +142,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         queued.delete(id)
         refusals.delete(id)
         store.release(HUB_OWNER, id)
+        if (outcome !== "sent") gaveUp.add(id)
         failures = 0
       } else if (outcome === "pause") {
         paused = true
@@ -209,16 +223,24 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     return "retry"
   }
 
+  function add(ids: Iterable<string>): void {
+    for (const id of ids) {
+      if (queued.has(id)) continue
+      store.hold(HUB_OWNER, id)
+      queued.add(id)
+      queue.push(id)
+    }
+    kick()
+  }
+
   return {
     acked(entries) {
       if (stopped) return
-      for (const id of namedFiles(entries)) {
-        if (queued.has(id)) continue
-        store.hold(HUB_OWNER, id)
-        queued.add(id)
-        queue.push(id)
-      }
-      kick()
+      add(namedFiles(entries))
+    },
+    missing(ids) {
+      if (stopped) return
+      add(ids.filter((id) => !gaveUp.has(id)))
     },
     resume() {
       paused = false
@@ -231,6 +253,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       queue.length = 0
       queued.clear()
       refusals.clear()
+      gaveUp.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
       // finds the queue empty.
       abort.abort()
