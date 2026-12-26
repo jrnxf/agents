@@ -142,40 +142,53 @@ describe("readChanges", () => {
     })
   })
 
-  // Bug: an agent that put a link or a FIFO in place of a new file between
-  // the lstat and the open of the count got the line count of a file
-  // outside the work tree, or a read that never ended.
-  test.each(["link", "fifo"] as const)(
-    "a %s put in place of a new file after its lstat is uncounted, and the read ends",
+  // Bug: an agent that put a link or a FIFO in place of a new file, or a
+  // link in place of its folder, between the lstat and the open of the
+  // count got the line count of a file outside the work tree, or a read
+  // that never ended.
+  test.each(["link", "fifo", "folder link"] as const)(
+    "a %s put in place after the lstat of a new file is uncounted, and the read ends",
     async (kind) => {
       const folder = repository()
       const outside = mkdtempSync(join(tmpdir(), "runner-changes-outside-"))
       folders.push(outside)
-      writeFileSync(join(outside, "secret.txt"), "y\n".repeat(1000))
-      const file = join(folder, "swap.txt")
+      mkdirSync(join(outside, "in"))
+      writeFileSync(join(outside, "in", "swap.txt"), "y\n".repeat(1000))
+      mkdirSync(join(folder, "sub"))
+      const file = join(folder, "sub", "swap.txt")
       writeFileSync(file, "aaaaaaaaa\n".repeat(10))
       const swap = join(outside, "swap")
-      if (kind === "link") symlinkSync(join(outside, "secret.txt"), swap)
-      else Bun.spawnSync(["mkfifo", swap])
+      if (kind === "link") symlinkSync(join(outside, "in", "swap.txt"), swap)
+      if (kind === "fifo") Bun.spawnSync(["mkfifo", swap])
+      if (kind === "folder link") symlinkSync(join(outside, "in"), swap)
       const real = { ...fsPromises }
       let swapped = false
-      // The lstat sees the file, then the path turns into the link or FIFO.
+      let opened = false
+      // The lstat sees the file, then the path or its folder turns into
+      // the link or the FIFO.
       void mock.module("node:fs/promises", () => ({
         ...real,
         lstat: async (...args: Parameters<typeof real.lstat>) => {
           const info = await real.lstat(...args)
-          if (!swapped && String(args[0]).endsWith("/swap.txt")) {
+          if (!swapped && String(args[0]).endsWith("/sub/swap.txt")) {
             swapped = true
-            renameSync(swap, file)
+            if (kind === "folder link") {
+              renameSync(join(folder, "sub"), join(outside, "old"))
+              renameSync(swap, join(folder, "sub"))
+            } else renameSync(swap, file)
           }
           return info
+        },
+        open: (...args: Parameters<typeof real.open>) => {
+          if (String(args[0]).endsWith("/sub/swap.txt")) opened = true
+          return real.open(...args)
         },
       }))
       try {
         const changes = await readChanges(folder)
-        expect(swapped).toBe(true)
+        expect({ swapped, opened }).toEqual({ swapped: true, opened: true })
         expect(
-          changes?.uncommitted.files.find((row) => row.path === "swap.txt"),
+          changes?.uncommitted.files.find((row) => row.path === "sub/swap.txt"),
         ).toMatchObject({ uncounted: true })
       } finally {
         void mock.module("node:fs/promises", () => real)

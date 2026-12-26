@@ -835,15 +835,18 @@ async function dropSameBinaries(
  * binary, as git checks. `Buffer.indexOf` finds each `\n` in native code,
  * so an 8MB file takes about a millisecond and never blocks the runner.
  *
- * The agent can swap the path between the `lstat` of `countAll` and this
- * open. The open follows no link (a link throws `ELOOP`), and does not wait
- * for the writer of a FIFO. Only a regular file is read, and no more than
- * the size that both the `lstat` and the open file give, so the byte budget
- * holds. Any other path is uncounted.
+ * The agent can swap the path, or a folder above it, between the `lstat`
+ * of `countAll` and this open. The open follows no link at the end of the
+ * path (it throws `ELOOP`), and does not wait for the writer of a FIFO.
+ * Only the file that the `lstat` saw is read: the same device and inode,
+ * and a regular file, so a folder swapped for a link reaches nothing
+ * outside the work tree. No more than the size of both is read, so the
+ * byte budget holds. Any other file throws, so the row is uncounted and
+ * the memo keeps nothing: the next read counts it again.
  */
 async function countFile(
   path: string | Buffer,
-  lstatSize: number,
+  seen: { dev: number; ino: number; size: number },
 ): Promise<Count> {
   const handle = await open(
     path,
@@ -851,8 +854,10 @@ async function countFile(
   )
   try {
     const info = await handle.stat()
-    if (!info.isFile()) return { uncounted: true }
-    const size = Math.min(lstatSize, info.size)
+    if (!info.isFile() || info.dev !== seen.dev || info.ino !== seen.ino) {
+      throw new Error("The file changed after its lstat.")
+    }
+    const size = Math.min(seen.size, info.size)
     const bytes = Buffer.allocUnsafe(size)
     let got = 0
     while (got < size) {
@@ -982,7 +987,7 @@ async function countAll(
         count =
           before !== undefined
             ? await countAgainstBlob(top, path, before, signal, config)
-            : await countFile(full, info.size)
+            : await countFile(full, info)
       } catch (error) {
         if (error instanceof ChangesTimeout) throw error
         // Retry transient failures on the next read, even if the file is unchanged.
