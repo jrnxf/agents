@@ -27,6 +27,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { constants } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 
@@ -35,6 +36,7 @@ import { defaultDataFolder, SOCKET_FILE } from "../launchd/paths"
 import { readSmallFile } from "../launchd/starts"
 import { systemTool } from "../system/tools"
 import { STOP_WAIT_MS } from "./limits"
+import { openPidfd, type Pidfd } from "./pidfd"
 
 /** The run file in the data folder. */
 export const RUN_FILE = "runner.json"
@@ -577,8 +579,25 @@ export async function startRunner(options: Options): Promise<StartLine> {
 }
 
 export async function stopRunner(options: Options): Promise<StopLine> {
+  const run = readRunFile(options.folder)
+  // On Linux, the pidfd is open before the check, so the check sees the
+  // process that the signal reaches, or a new one that fails the check
+  // (runner issue 37). On macOS, a gap stays between the check and the
+  // signal.
+  const held = run === null ? null : openPidfd(run.pid)
+  try {
+    return await stopHeld(options, run, held === "gone" ? null : held)
+  } finally {
+    if (held !== null && held !== "gone") held.close()
+  }
+}
+
+async function stopHeld(
+  options: Options,
+  run: RunFile | null,
+  held: Pidfd | null,
+): Promise<StopLine> {
   const { folder } = options
-  const run = readRunFile(folder)
   const state = run === null ? "gone" : await runState(run, options.execPath)
   if (run !== null && state === "other-binary") {
     // The run file stays: the stop of the version that runs needs it.
@@ -616,7 +635,10 @@ export async function stopRunner(options: Options): Promise<StopLine> {
     return { ok: true, action: "stop", status: "down", stopped: false }
   }
   try {
-    process.kill(run.pid, "SIGTERM")
+    // Through the pidfd, a runner that ended after the check gives ESRCH,
+    // and no process that took its pid gets the signal.
+    if (held === null) process.kill(run.pid, "SIGTERM")
+    else held.send(constants.signals.SIGTERM)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
       return { ok: false, action: "stop", error: message(error) }
