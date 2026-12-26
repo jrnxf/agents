@@ -305,6 +305,11 @@
           "target": "@components/chat/skill-chip.tsx"
         },
         {
+          "path": "web/src/components/chat/long-text.tsx",
+          "type": "registry:component",
+          "target": "@components/chat/long-text.tsx"
+        },
+        {
           "path": "web/src/components/chat/steps.tsx",
           "type": "registry:component",
           "target": "@components/chat/steps.tsx"

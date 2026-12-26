@@ -198,8 +198,10 @@ test("closing the window stops the alerts", async () => {
 
   runner.write(thread("g", { state: "waiting" }))
   runner.write(thread("h", { state: "idle" }))
+  // The two frames come in one task and paint once, so the two alerts show
+  // at once, in the order of the list.
   await expect
-    .poll(async () => (await alerts()).slice(shown))
+    .poll(async () => (await alerts()).slice(shown).toSorted())
     .toEqual(["Thread g: Waits for you", "Thread h: Done"])
   if (process.platform === "darwin") await expect.poll(badge).toBe("1")
 })

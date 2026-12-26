@@ -4,6 +4,7 @@ import {
   type FootFaces,
   type FootKey,
   keptFootFaces,
+  upcomingAt,
 } from "@/api/new-thread-view"
 
 const faces: FootFaces = {
@@ -36,5 +37,22 @@ describe("keptFootFaces", () => {
       kept.faces,
     )
     expect(keptFootFaces(kept, plain, undefined)).toBeNull()
+  })
+})
+
+// The bug: the saved run-now row draws a past time on the next day. The row
+// saved the slot of a daily schedule yesterday, and the skeleton of today
+// must draw the slot after it, in the zone of the schedule.
+describe("upcomingAt", () => {
+  test("the saved run-now row draws a past time on the next day", () => {
+    const next = {
+      // Sat 26 Dec 2026 07:00 in Berlin (UTC+1), saved on Friday evening.
+      at: Date.parse("2026-12-26T06:00:00Z"),
+      schedules: [{ cron: "0 7 * * *", timeZone: "Europe/Berlin" }],
+    }
+    const friday = Date.parse("2026-12-25T19:00:00Z")
+    const saturday = Date.parse("2026-12-26T08:50:00Z")
+    expect(upcomingAt(next, friday)).toBe(next.at)
+    expect(upcomingAt(next, saturday)).toBe(Date.parse("2026-12-27T06:00:00Z"))
   })
 })

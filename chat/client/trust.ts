@@ -6,7 +6,7 @@
 // the app reads its list and sets a mark with `POST /v1/repositories`.
 import { RepositoryRefusal } from "./repositories"
 
-import type { Repository } from "../protocol"
+import type { Repository, RepositorySetup } from "../protocol"
 
 /**
  * A folder path with its `.` and `..` parts resolved, no double and no
@@ -107,6 +107,57 @@ export async function trustFolder(
     }
     if (error.status === 503 || error.status === 504) {
       return { kind: "close", message: TRUST_RUNNER_DOWN }
+    }
+    return { kind: "close", message: error.message }
+  }
+}
+
+/**
+ * The setup script of the folder of a new thread (runner issue 30): the
+ * row of that folder, or else the nearest row above it, with its setup, or
+ * null. The runner reads the file in the checkout of the row, and takes an
+ * approval from any row of that checkout.
+ */
+export function setupOf(
+  rows: readonly Repository[] | null | undefined,
+  folder: string,
+): { id: string; setup: RepositorySetup } | null {
+  const row = (rows ?? [])
+    .filter(
+      (one) => folder === one.folder || folder.startsWith(`${one.folder}/`),
+    )
+    .reduce<Repository | undefined>(
+      (best, one) =>
+        best === undefined || one.folder.length > best.folder.length
+          ? one
+          : best,
+      undefined,
+    )
+  if (row?.setup === undefined || row.setup === null) return null
+  return { id: row.id, setup: row.setup }
+}
+
+/** The line when the setup script changed while its dialog showed. */
+export const SETUP_CHANGED =
+  "The setup script changed. Read its steps again, then approve them."
+
+/**
+ * Approves the setup script by the hash that the dialog showed, then says
+ * what the page does: a changed file keeps the dialog open with a line, so
+ * the owner reads the new steps.
+ */
+export async function approveSetupHash(
+  approve: () => Promise<unknown>,
+): Promise<TrustOutcome> {
+  try {
+    await approve()
+    return { kind: "start" }
+  } catch (error) {
+    if (!(error instanceof RepositoryRefusal)) {
+      return { kind: "close", message: TRUST_RUNNER_DOWN }
+    }
+    if (error.code === "setup_changed") {
+      return { kind: "stay", message: SETUP_CHANGED }
     }
     return { kind: "close", message: error.message }
   }

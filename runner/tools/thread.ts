@@ -145,6 +145,12 @@ export const threadStart = defineTool({
       .string()
       .optional()
       .describe("A permission mode as narrow as yours, or narrower."),
+    worktree: z
+      .boolean()
+      .optional()
+      .describe(
+        "True: the child works in a new git worktree of its own, on a new branch from your HEAD commit, so it sees your commits and does not change your files. Commit first what it must see.",
+      ),
   }),
   changes: true,
   parentsOnly: true,
@@ -160,7 +166,13 @@ export const threadStart = defineTool({
 })
 
 async function start(
-  input: { title: string; prompt: string; model?: string; mode?: string },
+  input: {
+    title: string
+    prompt: string
+    model?: string
+    mode?: string
+    worktree?: boolean
+  },
   context: ToolContext,
 ) {
   const { caller, runner, toolUseId, signal } = context
@@ -206,7 +218,16 @@ async function start(
     thread,
     type: "thread.create",
     runner: runner.id,
-    place: own.place,
+    // A child shares the folder of its parent (tools spec, section 6,
+    // item 3). With `worktree`, it gets a worktree of its own, with the
+    // HEAD commit of the parent as its base (runner spec 5.12).
+    ...(input.worktree === true
+      ? {
+          place:
+            own.place.folder === undefined ? {} : { folder: own.place.folder },
+          worktree: { base: "HEAD" },
+        }
+      : { place: own.place }),
     provider: own.provider,
     model,
     permissionMode: mode,
