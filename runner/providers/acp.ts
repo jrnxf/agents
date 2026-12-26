@@ -261,9 +261,29 @@ function agentOf(row: AcpAgentRow): AcpAgent {
  * short value can be found by a guess.
  */
 function digestOf(key: Uint8Array, command: RunnerCommand): string {
-  return new Bun.CryptoHasher("sha256", key)
+  const hmac = new Bun.CryptoHasher("sha256", key)
     .update(canonical(command))
     .digest("hex")
+  return `${keyId(key)}:${hmac}`
+}
+
+/**
+ * A short id of the receipt key, which each digest starts with, so a retry
+ * after a new key tells the new key from a new body. It is an HMAC of a
+ * fixed text, so it says nothing of the key. A digest from before the id
+ * has none.
+ */
+function keyId(key: Uint8Array): string {
+  return new Bun.CryptoHasher("sha256", key)
+    .update("receipt key id")
+    .digest("hex")
+    .slice(0, 8)
+}
+
+/** The key id that a kept digest starts with, or null for an old digest. */
+function keptKeyId(digest: string): string | null {
+  const at = digest.indexOf(":")
+  return at === -1 ? null : digest.slice(0, at)
 }
 
 /** The reason of an agent that the runner checks now. */
@@ -365,13 +385,20 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
       const digest = digestOf(rows.receiptKey, command)
       const kept = rows.receipt(command.id)
       if (kept !== null) {
-        return kept.digest === digest
-          ? kept.receipt
-          : refused(
-              command,
-              REFUSAL.idReused,
-              "This command id was sent before with another body.",
-            )
+        const was = keptKeyId(kept.digest)
+        // A digest from before the key id is the bare HMAC.
+        const same =
+          was === null
+            ? kept.digest === digest.slice(digest.indexOf(":") + 1)
+            : kept.digest === digest
+        if (same) return kept.receipt
+        return refused(
+          command,
+          REFUSAL.idReused,
+          was !== null && was !== keyId(rows.receiptKey)
+            ? "This command id was sent before the runner made a new receipt key, so it cannot tell whether the body is the same. The command did not run again. Send it with a new id."
+            : "This command id was sent before with another body.",
+        )
       }
       const accepted: Receipt = { command: command.id, state: "accepted" }
       const receipt = (r: Receipt): RunnerReceipt => ({ digest, receipt: r })
