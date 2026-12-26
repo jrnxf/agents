@@ -1,0 +1,401 @@
+// The API of automations, end to end: real credentials and a real Postgres
+// with the queue schema (automations spec 5.14).
+
+import {
+  type Automation,
+  type AutomationList,
+  type AutomationRunPage,
+  type AutomationSettings,
+  PROTOCOL_VERSION,
+} from "@jrnxf/tiller/chat/protocol"
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { runMigrations } from "graphile-worker"
+import { join } from "node:path"
+
+import { automationJobKey } from "../db/automations"
+import { copyIndex, copyState } from "../db/copy"
+import { migrate } from "../db/migrate"
+import { createDb, type Db } from "../db/pool"
+import { createExecutor, type Executor } from "../runs/executor"
+import { createFakeRunner } from "../runtime/fake-runner"
+import { startServer, type HttpServer } from "./server"
+import { loadConfig } from "@/platform/config"
+import { loadRegistry } from "@/platform/registry"
+import {
+  POSTGRES_START_TIMEOUT_MS,
+  startPostgres,
+  type TestPostgres,
+} from "@/platform/testing/postgres"
+import { signIn, type SignedIn } from "@/tests/support/sign-in"
+
+let postgres: TestPostgres
+let db: Db
+let executor: Executor
+let server: HttpServer
+let device: SignedIn
+let macA: SignedIn
+let macB: SignedIn
+
+beforeAll(async () => {
+  postgres = await startPostgres()
+  await migrate(postgres.url)
+  // The queue makes its schema at its first start. The store needs it.
+  await runMigrations({ connectionString: postgres.url })
+  db = createDb(postgres.url)
+  const config = loadConfig({
+    DATABASE_URL: postgres.url,
+    PUBLIC_ORIGIN: "https://tiller.example.com",
+  })
+  const registry = await loadRegistry(
+    join(import.meta.dir, "../../tests/fixtures/agents"),
+  )
+  executor = createExecutor({
+    db,
+    registry,
+    runner: createFakeRunner({ recordings: "text" }),
+    liveRunLimit: config.liveRunLimit,
+  })
+  server = startServer({ config, deps: { registry, db, executor }, port: 0 })
+  for (const runner of ["mac-a", "mac-b"]) {
+    await db.query(
+      "INSERT INTO hub_runners (id, name, version) VALUES ($1, 'Mac', $2)",
+      [runner, PROTOCOL_VERSION],
+    )
+  }
+  device = await signIn(db)
+  macA = await signIn(db, { runner: "mac-a" })
+  macB = await signIn(db, { runner: "mac-b" })
+}, POSTGRES_START_TIMEOUT_MS)
+
+afterAll(async () => {
+  await server?.stop()
+  await executor?.close()
+  await db?.close()
+  await postgres?.stop()
+})
+
+beforeEach(async () => {
+  await db.query("DELETE FROM automations")
+  await db.query("DELETE FROM automation_settings")
+})
+
+function send(
+  as: SignedIn | null,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<Response> {
+  return fetch(`http://127.0.0.1:${server.port}/v1/automations${path}`, {
+    method,
+    headers: {
+      ...(as === null ? {} : { authorization: as.authorization }),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+}
+
+async function read<T>(response: Response, status = 200): Promise<T> {
+  const body: unknown = await response.json()
+  expect([response.status, body]).toEqual([status, expect.anything()])
+  return body as T
+}
+
+/** The status and the code of a refusal. */
+async function refusal(response: Response) {
+  const body = (await response.json()) as { error?: { code: string } }
+  return [response.status, body.error?.code]
+}
+
+function runBody(fields: Record<string, unknown> = {}) {
+  return {
+    kind: "run",
+    name: "Check the deploy",
+    prompt: "Check that the last deploy is healthy.",
+    trigger: {
+      kind: "time",
+      rule: { type: "cron", cron: "0 9 * * *", timeZone: "America/New_York" },
+    },
+    madeBy: { kind: "page" },
+    runner: "mac-a",
+    provider: "claude",
+    model: "",
+    ...fields,
+  }
+}
+
+const make = async (as: SignedIn, fields?: Record<string, unknown>) =>
+  read<Automation>(await send(as, "POST", "", runBody(fields)), 201)
+
+async function jobsOf(id: string): Promise<Date[]> {
+  const rows = await db.query<{ run_at: Date }>(
+    "SELECT run_at FROM graphile_worker.jobs WHERE key = $1",
+    [automationJobKey(id)],
+  )
+  return rows.map((row) => row.run_at)
+}
+
+/** Gives the hub a copy of a thread of the runner "mac-a" in this mode. */
+async function copyThread(thread: string, mode: string): Promise<void> {
+  await copyIndex(db, "mac-a", {
+    thread,
+    log: "log-1",
+    seq: 0,
+    summary: {
+      id: thread,
+      runner: "mac-a",
+      state: "idle",
+      needsYou: false,
+      place: {},
+      provider: "claude",
+      model: "",
+      firstAt: null,
+      lastAt: null,
+      seq: 0,
+      archived: false,
+    },
+  })
+  await copyState(db, "mac-a", {
+    type: "state",
+    thread,
+    seq: 0,
+    state: {
+      state: "idle",
+      can: {
+        send: { whileBusy: "queue", interrupt: true },
+        cancel: true,
+        approvals: true,
+        attachments: false,
+      },
+      options: [
+        { id: "permissionMode", label: "Mode", value: mode, choices: [] },
+      ],
+      queued: [],
+    },
+  })
+}
+
+test("an automation runs in a wider mode than the owner's default", async () => {
+  const wide = { permissionMode: "bypassPermissions" }
+  expect(await refusal(await send(device, "POST", "", runBody(wide)))).toEqual([
+    400,
+    "mode_too_wide",
+  ])
+  // Claude with no mode runs the mode of its own settings, which can be any.
+  const none = runBody({ permissionMode: "" })
+  expect(await refusal(await send(device, "POST", "", none))).toEqual([
+    400,
+    "invalid",
+  ])
+  const made = await make(device)
+  expect(made.permissionMode).toBe("auto")
+  const path = `/${made.id}`
+  expect(await refusal(await send(device, "PATCH", path, wide))).toEqual([
+    400,
+    "mode_too_wide",
+  ])
+  // "auto" of Codex is narrower than "auto" of Claude: the rank decides, not
+  // the name. A lower default holds the next save.
+  await send(device, "PATCH", "/settings", { modes: { claude: "default" } })
+  expect(
+    await refusal(await send(device, "PATCH", path, { name: "B" })),
+  ).toEqual([400, "mode_too_wide"])
+  const narrowed = { name: "B", permissionMode: "plan" }
+  expect(await read(await send(device, "PATCH", path, narrowed))).toMatchObject(
+    narrowed,
+  )
+
+  // A runner cannot widen the default that holds it.
+  const widen = { modes: { claude: "bypassPermissions" } }
+  expect((await send(macA, "PATCH", "/settings", widen)).status).toBe(403)
+
+  // A thread in a narrow mode makes no automation in a wider one.
+  const thread = crypto.randomUUID()
+  await copyThread(thread, "plan")
+  const madeBy = { kind: "thread", thread }
+  const wider = runBody({ madeBy, permissionMode: "default" })
+  expect(await refusal(await send(macA, "POST", "", wider))).toEqual([
+    400,
+    "mode_too_wide",
+  ])
+  await make(macA, { madeBy, permissionMode: "plan" })
+})
+
+test("a deleted automation still fires", async () => {
+  const { id } = await make(device)
+  expect(await jobsOf(id)).toHaveLength(1)
+  await read(await send(device, "DELETE", `/${id}`))
+  expect(await jobsOf(id)).toEqual([])
+  expect((await send(device, "GET", `/${id}`)).status).toBe(404)
+  const { automations } = await read<AutomationList>(
+    await send(device, "GET", ""),
+  )
+  expect(automations).toEqual([])
+  // A late change of an open form must not arm it again.
+  const late = await send(device, "PATCH", `/${id}`, { trigger: hourly })
+  expect(late.status).toBe(404)
+  expect(await jobsOf(id)).toEqual([])
+})
+
+const hourly = {
+  kind: "time",
+  rule: { type: "cron", cron: "0 * * * *", timeZone: "Etc/UTC" },
+}
+
+test("a restore brings back an automation with no job", async () => {
+  const made = await make(device)
+  await send(device, "DELETE", `/${made.id}`)
+  const back = await read<Automation>(
+    await send(device, "POST", `/${made.id}/restore`),
+  )
+  expect(back).toMatchObject({ state: "active", deletedAt: null })
+  expect(await jobsOf(made.id)).toEqual([new Date(back.nextAt ?? 0)])
+})
+
+test("a device without a credential reads the automations", async () => {
+  const { id } = await make(device)
+  for (const path of ["", `/${id}`, `/${id}/runs`, "/settings"]) {
+    expect(await refusal(await send(null, "GET", path))).toEqual([
+      401,
+      "signin_required",
+    ])
+    expect((await send(device, "GET", path)).status).toBe(200)
+  }
+})
+
+test("a runner reads, changes or starts the automation of another Mac", async () => {
+  const { id } = await make(device)
+  const list = async (as: SignedIn) =>
+    (await read<AutomationList>(await send(as, "GET", ""))).automations.length
+  expect([await list(macA), await list(macB)]).toEqual([1, 0])
+  for (const [method, path, body] of [
+    ["GET", ""],
+    ["GET", "/runs"],
+    ["PATCH", "", { prompt: "Delete it all." }],
+    ["POST", "/pause"],
+    ["DELETE", ""],
+  ] as const) {
+    const response = await send(macB, method, `/${id}${path}`, body)
+    expect([method, path, response.status]).toEqual([method, path, 404])
+  }
+  const madeBy = { kind: "thread", thread: crypto.randomUUID() }
+  const other = await send(macB, "POST", "", runBody({ madeBy }))
+  expect(other.status).toBe(403)
+  const moved = await send(macA, "PATCH", `/${id}`, { runner: "mac-b" })
+  expect(moved.status).toBe(403)
+  expect(await read(await send(device, "GET", `/${id}`))).toMatchObject({
+    runner: "mac-a",
+    state: "active",
+    prompt: "Check that the last deploy is healthy.",
+  })
+})
+
+test("a twin of a thread is refused with no way to the first one", async () => {
+  const madeBy = { kind: "thread", thread: crypto.randomUUID() }
+  const first = await make(macA, { madeBy })
+  const response = await send(macA, "POST", "", runBody({ madeBy }))
+  expect(await read(response, 400)).toMatchObject({
+    error: { code: "name_taken" },
+    automation: { id: first.id },
+  })
+})
+
+test("a limit that the owner set does not hold a save", async () => {
+  const quarter = {
+    kind: "time",
+    rule: { type: "cron", cron: "*/15 * * * *", timeZone: "Etc/UTC" },
+  }
+  const body = runBody({ trigger: quarter })
+  expect(await refusal(await send(device, "POST", "", body))).toEqual([
+    400,
+    "too_often",
+  ])
+  const limits = { minGapMs: 15 * 60_000, runsPerDay: 96 }
+  await send(device, "PATCH", "/settings", { limits })
+  // A second patch keeps the first one.
+  const settings = await read<AutomationSettings>(
+    await send(device, "PATCH", "/settings", { defaults: { quiet: false } }),
+  )
+  expect(settings).toMatchObject({ limits, defaults: { quiet: false } })
+  expect(await make(device, { trigger: quarter })).toMatchObject({
+    quiet: false,
+    dailyCap: 96,
+  })
+})
+
+test("a change that does not fit a reminder answers 500", async () => {
+  const reminder = {
+    kind: "reminder",
+    name: "Deploy",
+    prompt: "Check the deploy.",
+    trigger: hourly,
+    madeBy: { kind: "page" },
+  }
+  const { id } = await read<Automation>(
+    await send(device, "POST", "", reminder),
+    201,
+  )
+  for (const patch of [
+    { model: "sonnet" },
+    { prompt: "a".repeat(201) },
+    { runner: "mac-a" },
+    { name: "a\0b" },
+  ]) {
+    const response = await send(device, "PATCH", `/${id}`, patch)
+    expect(await refusal(response)).toEqual([400, "invalid"])
+  }
+})
+
+test("a run that waits on the owner hides behind the due times it skips", async () => {
+  const { id } = await make(device)
+  await db.query(
+    `INSERT INTO automation_runs (automation_id, slot_key, due_at, outcome, reason)
+     VALUES ($1, 'a', '2027-01-01T09:00Z', 'ran', NULL),
+            ($1, 'b', '2027-01-02T09:00Z', 'waits', NULL),
+            ($1, 'c', '2027-01-03T09:00Z', 'skipped', 'waits_on_you')`,
+    [id],
+  )
+  const { automations } = await read<AutomationList>(
+    await send(device, "GET", ""),
+  )
+  expect(automations[0]?.lastRun?.outcome).toBe("waits")
+
+  // The history holds each row once, newest first, across its pages.
+  const outcomes: (string | null)[] = []
+  let before = ""
+  for (;;) {
+    const page = await read<AutomationRunPage>(
+      await send(device, "GET", `/${id}/runs?limit=2${before}`),
+    )
+    outcomes.push(...page.runs.map((run) => run.outcome))
+    if (page.next === null) break
+    before = `&before=${page.next}`
+  }
+  expect(outcomes).toEqual(["skipped", "waits", "ran"])
+})
+
+test("an open app keeps the old list after a save", async () => {
+  const stop = new AbortController()
+  const response = await fetch(`http://127.0.0.1:${server.port}/api/events`, {
+    headers: { authorization: device.authorization },
+    signal: stop.signal,
+  })
+  const frames = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+  if (frames === undefined) throw new Error("The stream has no body.")
+  let text = ""
+  const until = async (event: string) => {
+    while (!text.includes(`event: ${event}\n`)) {
+      const { done, value } = await frames.read()
+      if (done) throw new Error(`The stream ended before ${event}.`)
+      text += value
+    }
+  }
+  try {
+    await until("snapshot")
+    expect(text).not.toContain("event: automations")
+    await make(device)
+    await until("automations")
+  } finally {
+    stop.abort()
+  }
+})

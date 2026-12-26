@@ -9,6 +9,7 @@ import {
 } from "@jrnxf/tiller/chat/server"
 
 import { connections } from "../../access/connections"
+import { subscribeAutomationChanges } from "../../automations/changes"
 import {
   getRun,
   listLiveRuns,
@@ -415,6 +416,16 @@ function streamLive(
     }),
   )
 
+  // An automation changed: the app reads the automations again. One frame
+  // stands for any number of changes before the snapshot.
+  let automationsBuffered = false
+  stream.onClose(
+    subscribeAutomationChanges(() => {
+      if (following) send({ type: "automations" })
+      else automationsBuffered = true
+    }),
+  )
+
   const credentials = credentialFrames(deps, send)
   if (credentials !== null) stream.onClose(credentials.stop)
 
@@ -435,6 +446,7 @@ function streamLive(
     threadsBuffered.clear()
     if (marksBuffered) send({ type: "marks" })
     if (profilesBuffered) send({ type: "profiles" })
+    if (automationsBuffered) send({ type: "automations" })
   })()
 }
 

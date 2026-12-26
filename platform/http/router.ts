@@ -40,6 +40,10 @@ export type Route = {
   // of a runner (`/v1/runner/files/:sha256`). A device credential
   // gets 403 here, as a runner credential does on each other route.
   runnerPath?: boolean
+  // Takes a runner credential beside a device credential (sign-in spec 5.9):
+  // the automation routes (automations spec 5.14). The handler holds a runner
+  // to its own automations.
+  acceptsRunner?: boolean
   // Skips the Origin check, for a route that proves itself in another way
   // (the webhook route, by its signature). Host and Content-Type stay.
   exemptOrigin?: boolean

@@ -158,6 +158,7 @@ export type RouteMarks = Pick<
   Route,
   | "public"
   | "runnerPath"
+  | "acceptsRunner"
   | "exemptOrigin"
   | "acceptsTicketToken"
   | "acceptsRunsToken"
@@ -176,8 +177,9 @@ const signinRequired = (message: string) =>
 const credentialPrefix = /^ag[dr]_/
 
 // The proof of a checked credential on this route. A runner credential holds
-// the runner paths, and nothing else. A device credential holds each other
-// route (sign-in rule 5).
+// the runner paths and the paths that take it beside a device (the
+// automations), and nothing else. A device credential holds each route but
+// the runner paths (sign-in rule 5).
 function credentialProof(
   checked: CheckedCredential | null,
   route: RouteMarks | null,
@@ -186,12 +188,16 @@ function credentialProof(
   if (checked === null) {
     return signinRequired("This credential is not valid. Sign in again.")
   }
-  if ((checked.kind === "runner") !== (route?.runnerPath === true)) {
+  const fits =
+    checked.kind === "runner"
+      ? route?.runnerPath === true || route?.acceptsRunner === true
+      : route?.runnerPath !== true
+  if (!fits) {
     return new HttpError(
       403,
       ACCESS_REFUSAL.credentialKind,
       checked.kind === "runner"
-        ? "A runner credential holds the line and the files of its runner, and nothing else."
+        ? "A runner credential holds the line, the files and the automations of its runner, and nothing else."
         : "This path takes a runner credential.",
     )
   }

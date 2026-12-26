@@ -249,9 +249,17 @@ async function readsOf(
       runs: [feedReads],
       tickets: ticketReads,
       schedule: ["/api/schedule", "/api/reminders"],
+      // The Automations page (automations spec 5.15). Its settings give the
+      // limit of the count line.
+      automations: ["/v1/automations", "/v1/automations/settings"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
     }
     return fixed[first] ?? []
+  }
+  // The detail of an automation, with the first page of its history.
+  if (first === "automations") {
+    const path = `/v1/automations/${encodeURIComponent(second)}`
+    return uuidPattern.test(second) ? [path, `${path}/runs`] : []
   }
   if (first === "agents") {
     // The page opens on the Runs tab and loads the other tabs early. A link

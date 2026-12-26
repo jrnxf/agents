@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store is built.
+Status: in progress. The automation store and the API are built. The API has no `/run` route yet.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -237,6 +237,8 @@ The tool text tells the agent to write pointers (a pull request number, a commit
 
 **The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and the runner checks it again when the command comes, because a default can change between the two.
 
+The default mode of the owner is a setting of the service, by provider (`modes` of section 5.14). With none set, it is the default mode of the provider: `auto` for Claude and for Codex. The ranks are in `chat/protocol/modes.ts`, which the service, the runner and the app share. A mode with no rank counts as the widest, so an ACP agent takes only the default mode that the owner set for it, or its own default. The service reads the mode of a thread from its copy, and only for a save that the runner sends. With no copy yet, the check of the runner alone holds.
+
 **An ask.** When a turn of a run opens an approval or a question:
 
 1. The thread push of today sends the push, and the thread shows in Needs you with its usual state word.
@@ -319,19 +321,23 @@ The draft is never saved by itself. The preview shows it: the summary sentence, 
 
 Routes of the service. A device credential or a runner credential opens each.
 
+A runner is held to its own work, as sign-in spec rule 4 asks. It reads and changes only the automations whose runner it is, and each other one answers 404. It makes automations only for itself, and names the thread that made each one. It reads the settings, and a change of them answers 403: a runner that could widen the default mode would lift the rule of section 5.9.
+
 | Method and path | What it does |
 |---|---|
-| `GET /v1/automations` | Each automation that is not deleted, with its state, its next time and its last run |
+| `GET /v1/automations` | Each automation that is not deleted, with its state, its schedule in words, its next three times and its last run. A due time that was skipped or missed is no run, so a run that waits on the owner stays the last one |
 | `POST /v1/automations` | Make one. It checks the trigger, the limits, the mode and the twin rule. 201 with the row |
 | `GET /v1/automations/:id` | One automation |
 | `PATCH /v1/automations/:id` | Change fields. It arms the job again when the trigger changed |
 | `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now |
 | `DELETE /v1/automations/:id` | A soft delete. `POST /v1/automations/:id/restore` undoes it for 30 days |
 | `DELETE /v1/automations/:id/note` | Clear the note |
-| `GET /v1/automations/:id/runs` | The history, newest first, in pages |
-| `GET` and `PATCH /v1/automations/settings` | The limits and the defaults of section 5.10 |
+| `GET /v1/automations/:id/runs` | The history, newest first, in pages: `limit` (50 by default, at most 200) and `before`, the `next` of the page before |
+| `GET` and `PATCH /v1/automations/settings` | `limits` (section 5.10), `defaults` (the result place and the quiet runs of a new automation) and `modes` (section 5.9) |
 
-A refused save answers 400 with a code and a sentence for the owner. An unknown id answers 404.
+A refused save answers 400 with a code and a sentence for the owner. The refusal of a twin also gives the first automation. An unknown id answers 404.
+
+Each write sends an `automations` frame on the live stream of the service (`/api/events`), and the app reads the automations again.
 
 ### 5.15 The screens
 
