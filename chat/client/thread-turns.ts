@@ -199,8 +199,8 @@ export type ThreadTurn = {
    * The line at the top of the work of the turn: "Working 12s" while `live`,
    * then "Worked for 13s · 2 child threads" in the same place, so the end of
    * the turn moves nothing (the T3 Code model of the streaming survey). Null
-   * for a turn that did no work and said nothing. `children` counts the
-   * `thread.start` calls of the turn.
+   * until the turn has its first step, so a turn of text alone has no fold.
+   * `children` counts the `thread.start` calls of the turn.
    */
   fold: {
     workMs: number
@@ -1257,10 +1257,13 @@ export function threadTurns(
         !(repeats && s === last),
     )
     const inNotes = new Set(notes)
+    // A text with no word yet is no step: else a reply of text alone shows
+    // a fold for the moment between its start and its first word.
     const shown = own.filter(
       (s) =>
         s !== answerStep &&
         !inNotes.has(s) &&
+        !(s.kind === "text" && s.text.trim() === "") &&
         !(s.kind !== "tool" && s.text.trim() === "" && s.status !== "running"),
     )
     // A stopped turn leaves its call open: its time ends with the stop.
@@ -1380,11 +1383,11 @@ export function threadTurns(
       running,
       waiting,
       workMs,
+      // No fold until the first step: a turn of text alone has nothing to
+      // open, and a turn that shows no fold while it runs moves nothing at
+      // its end.
       fold:
-        !running &&
-        steps.length === 0 &&
-        notes.length === 0 &&
-        answerStep === null
+        steps.length === 0
           ? null
           : {
               workMs,
