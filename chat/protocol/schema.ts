@@ -1402,6 +1402,27 @@ export const automationLinkEventSchema = z.looseObject({
 })
 export type AutomationLinkEvent = z.infer<typeof automationLinkEventSchema>
 
+/**
+ * The most bytes of the note of an automation (automations spec 5.8), as
+ * UTF-8. Each run reads it whole in its first message.
+ */
+export const AUTOMATION_NOTE_MAX_BYTES = 4096
+
+/**
+ * The agent of a run left a note for the next run of the same automation
+ * (automations spec 5.8). The runner writes it in the turn of the call, while
+ * that turn runs. A turn can hold more than one, and the last one counts.
+ * The run tracker of the hub stores it when the run ends.
+ */
+export const automationNoteEventSchema = z.looseObject({
+  type: z.literal("automation.note"),
+  /** The id of the automation. */
+  automation: z.string(),
+  /** Words of an agent, not of the owner. */
+  text: z.string(),
+})
+export type AutomationNoteEvent = z.infer<typeof automationNoteEventSchema>
+
 export type ThreadEvent =
   | ThreadStartEvent
   | ThreadUpdateEvent
@@ -1412,6 +1433,7 @@ export type ThreadEvent =
   | TasksEndedEvent
   | ReminderEvent
   | AutomationLinkEvent
+  | AutomationNoteEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1528,6 +1550,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["tasks.ended", tasksEndedEventSchema],
   ["reminder", reminderEventSchema],
   ["automation.link", automationLinkEventSchema],
+  ["automation.note", automationNoteEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })
