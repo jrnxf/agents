@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   averageCost,
+  formatCost,
   liveDur,
   startedLabel,
   stripOf,
@@ -160,6 +161,16 @@ describe("averageCost", () => {
     // No finished run gives a dash.
     expect(averageCost([])).toBe("-")
     expect(averageCost([apiRun({ state: "running" })])).toBe("-")
+  })
+})
+
+describe("formatCost", () => {
+  // Bug: a spend under half a tenth of a cent showed as "$0.000", which
+  // reads as no spend beside a real "$0.00".
+  test("a tiny spend is not drawn as zero", () => {
+    expect(formatCost(0.0002)).toBe("<$0.001")
+    expect(formatCost(0.004)).toBe("$0.004")
+    expect(formatCost(0)).toBe("$0.00")
   })
 })
 

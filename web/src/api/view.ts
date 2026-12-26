@@ -211,7 +211,12 @@ export function runStatusOf(state: ApiRunState): RunStatus {
   return state === "queued" ? "scheduled" : state
 }
 
+/**
+ * A spend: "$1.25", "$0.004" under a cent, and "<$0.001" for a spend that
+ * three decimals round to "$0.000", which reads as no spend at all.
+ */
 export function formatCost(usd: number): string {
+  if (usd > 0 && usd < 0.0005) return "<$0.001"
   return usd > 0 && usd < 0.01 ? `$${usd.toFixed(3)}` : `$${usd.toFixed(2)}`
 }
 
