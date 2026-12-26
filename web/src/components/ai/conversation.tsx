@@ -262,6 +262,7 @@ export function ConversationContent({
   label = "Conversation",
   ref,
   viewportRef,
+  roomRef,
   before,
 }: {
   className?: string
@@ -278,6 +279,15 @@ export function ConversationContent({
   ref?: React.Ref<HTMLDivElement>
   /** The element that scrolls. */
   viewportRef?: React.Ref<HTMLDivElement>
+  /**
+   * An empty part at the end of the messages, which a view shows to keep the
+   * messages in place while the space under the view grows (the room of a
+   * card that leaves, thread screens issue 33). It is hidden until then.
+   * With a room, the free space of a short thread sits above the messages,
+   * as with something above them, so the room can take what the messages
+   * draw next.
+   */
+  roomRef?: React.Ref<HTMLDivElement>
 }) {
   const followRef = React.use(FollowContext)
   const note = (event: FollowEvent) => {
@@ -289,7 +299,9 @@ export function ConversationContent({
   // the view, as the messages alone do: the free space of a short thread
   // goes above that part, not between it and the messages. An auto margin,
   // not justify-end, so the start of a tall thread stays in reach.
-  const above = before !== undefined && before !== null && before !== false
+  const above =
+    (before !== undefined && before !== null && before !== false) ||
+    roomRef !== undefined
   // The scroll position of the last scroll event, or of the moment of an
   // input of the owner that does not move down, so a scroll event can tell a
   // move up or down.
@@ -438,6 +450,7 @@ export function ConversationContent({
           aria-hidden
           className="-mt-5 h-[calc(var(--conversation-overlay,0px)+var(--conversation-bar,0px))] shrink-0"
         />
+        {roomRef !== undefined && <div ref={roomRef} aria-hidden hidden />}
       </MessageScrollerContent>
     </MessageScrollerViewport>
   )
