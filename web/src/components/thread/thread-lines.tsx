@@ -214,10 +214,13 @@ export type DeliveryAction = {
 export function DeliveryLine({
   delivery,
   action,
+  from = null,
   className,
 }: {
   delivery: Delivery
   action?: DeliveryAction | undefined
+  /** "From your phone": the device that sent it, before the line. */
+  from?: string | null
   className?: string
 }) {
   const Icon = deliveryIcons[delivery.kind]
@@ -234,6 +237,11 @@ export function DeliveryLine({
       )}
     >
       <Icon aria-hidden className="size-2.75 shrink-0" />
+      {from !== null && (
+        <span data-slot="thread-delivery-from" className="shrink-0">
+          {from} ·
+        </span>
+      )}
       <span className="min-w-0">{delivery.text}</span>
       {delivery.kind === "waiting" && delivery.since !== null && (
         <WaitAge since={delivery.since} />

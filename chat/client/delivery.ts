@@ -1,6 +1,7 @@
 // The delivery line of a message that this device sent through the mailbox
 // of the hub (thread screens spec 5.10, issue 07). The line follows the
-// command: at the hub, sent down the line, taken by the Mac, or refused.
+// command: at the hub, sent down the line, taken by the Mac (by its name
+// from the hub when known), or refused.
 // Only the device that sent the command knows its id, so only that device
 // shows the line (spec 5.14). Pure, so `bun test` covers it.
 import {
@@ -68,10 +69,33 @@ export type Delivery =
   | { kind: "taken_back"; text: string }
 
 /**
- * The name of the runner in the line. Through the hub it is a gap (spec
- * 5.14), so the line says "the Mac", as the place pill does.
+ * The name of the runner in the line when the hub gives none (hub copy spec
+ * 5.12): "the Mac", as the place pill says.
  */
 const MAC = "the Mac"
+
+/**
+ * The name of a runner as the hub gives it (`owner.name`), trimmed. Null
+ * for none or a blank name, so the line says "the Mac" and never
+ * "Waiting for ".
+ */
+export function ownerNameOf(owner: unknown): string | null {
+  if (typeof owner !== "object" || owner === null) return null
+  const name = (owner as { name?: unknown }).name
+  if (typeof name !== "string") return null
+  const trimmed = name.trim()
+  return trimmed === "" ? null : trimmed
+}
+
+/**
+ * The name of the runner of a thread, from `owner.name` of a `session` frame
+ * of a hub (hub copy spec 5.12), such as "Studio Mac". Null for a runner,
+ * which leaves the owner out, or a hub that gives no name.
+ */
+export function runnerNameOf(state: unknown): string | null {
+  if (typeof state !== "object" || state === null) return null
+  return ownerNameOf((state as { owner?: unknown }).owner)
+}
 
 /** The line of a message that another device took back from the hub. */
 export const TAKEN_BACK = "Taken back on another device"
@@ -86,6 +110,11 @@ export type DeliveryInput = {
   /** The `queued` of the latest `session` frame. */
   queued: readonly QueuedDraft[]
   entries: readonly ThreadEntry[]
+  /**
+   * The name of the runner (`runnerNameOf`): "Waiting for Studio Mac". Null
+   * or unset for "the Mac".
+   */
+  name?: string | null
   /**
    * The clock of the hub minus the clock of this device, in ms, for the
    * age of a waiting command. 0 when unknown.
@@ -197,14 +226,15 @@ function messageOf(
 
 /** The delivery line of a command that this device sent. */
 export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
+  const mac = input.name ?? MAC
   const message = messageOf(input.entries, sent.draft)
   if (message !== undefined) {
-    return { kind: "taken", text: `Taken by ${MAC}`, at: message.at }
+    return { kind: "taken", text: `Taken by ${mac}`, at: message.at }
   }
   if (input.queued.some((q) => q.draftId === sent.draft)) {
     return {
       kind: "taken",
-      text: `Taken by ${MAC}`,
+      text: `Taken by ${mac}`,
       at: sent.queuedAt ?? null,
     }
   }
@@ -212,7 +242,7 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
   if (held === undefined) {
     // Never listed: the hub holds it, and no frame shows it yet.
     if (!sent.listed) {
-      return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+      return { kind: "waiting", text: `Waiting for ${mac}`, since: null }
     }
     // This device takes it back now: the frame without it can come before
     // the `DELETE` answers, on an open line or a closed one. A Remove of a
@@ -220,8 +250,8 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     if (input.takingBack?.has(sent.command) === true) {
       const reason = input.refusedBefore?.get(sent.command)
       return reason === undefined
-        ? { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
-        : refusedOf(reason)
+        ? { kind: "waiting", text: `Waiting for ${mac}`, since: null }
+        : refusedOf(reason, mac)
     }
     const handed =
       sent.handed === true && input.waitingAgain?.has(sent.command) !== true
@@ -239,7 +269,7 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     //   tombstone of the hub would close it (hub copy issue 22).
     if (!handed && input.lineOpen === false) {
       return input.behind === true
-        ? { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+        ? { kind: "waiting", text: `Waiting for ${mac}`, since: null }
         : { kind: "taken_back", text: TAKEN_BACK }
     }
     // Sent and gone: the runner accepted it, and the line stays "Sent" until
@@ -247,26 +277,26 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     // hub deleted past the newest 1,000 refused commands of its runner (hub
     // copy spec 5.8) shows "Sent" too: this device cannot tell it from an
     // accepted one.
-    return { kind: "sent", text: `Sent to ${MAC}` }
+    return { kind: "sent", text: `Sent to ${mac}` }
   }
   switch (held.state) {
     case "waiting":
       return {
         kind: "waiting",
-        text: `Waiting for ${MAC}`,
+        text: `Waiting for ${mac}`,
         since: held.at - (input.clockOffsetMs ?? 0),
       }
     case "sent":
-      return { kind: "sent", text: `Sent to ${MAC}` }
+      return { kind: "sent", text: `Sent to ${mac}` }
     case "refused":
-      return refusedOf(held.reason)
+      return refusedOf(held.reason, mac)
   }
 }
 
-function refusedOf(reason: Refusal): Delivery {
+function refusedOf(reason: Refusal, mac: string): Delivery {
   return {
     kind: "refused",
-    text: `${capital(MAC)} refused it: ${reason.message}`,
+    text: `${capital(mac)} refused it: ${reason.message}`,
     reason,
   }
 }
@@ -335,6 +365,7 @@ export function othersWaiting(
   mailbox: readonly MailboxCommand[],
   own: ReadonlySet<string>,
   clockOffsetMs = 0,
+  name: string | null = null,
 ): WaitingMessage[] {
   return mailbox.flatMap((held) => {
     const { command } = held
@@ -348,7 +379,7 @@ export function othersWaiting(
         from: device === null ? null : fromLine(device),
         delivery: {
           kind: "waiting",
-          text: `Waiting for ${MAC}`,
+          text: `Waiting for ${name ?? MAC}`,
           since: held.at - clockOffsetMs,
         },
       },
