@@ -1,8 +1,8 @@
 // The source list (desktop shell spec 5.22): the sources that the app reads,
 // each with its base URL, its kind, its info from `GET /v1/info` and its
 // connection state. The shell has the runner of this Mac, and a hub once
-// one is paired. The browser build has the host threads (spec 5.4) and the
-// hub at its own origin (hub copy spec 5.1).
+// one is paired. The browser build has the hub at its own origin (hub copy
+// spec 5.1), whose list holds the host threads too (hub copy spec 5.14).
 import { BRIDGE_PATH, type RunnerReason, type SourceInfo } from "../../protocol"
 
 /**
@@ -10,12 +10,11 @@ import { BRIDGE_PATH, type RunnerReason, type SourceInfo } from "../../protocol"
  * - `hub`: the copy of the threads of each runner on a hub (hub copy spec
  *   5.1). The shell reads it through the main process at `app://app/hub`,
  *   and the browser at its own origin with the cookie.
- * - `host`: the host threads of the browser build, from the host API.
  */
-export type SourceKind = "runner" | "hub" | "host"
+export type SourceKind = "runner" | "hub"
 
 export type SourceConfig = {
-  /** A name that is unique in the list, such as `runner` or `host`. */
+  /** A name that is unique in the list, such as `runner` or `hub`. */
   key: string
   kind: SourceKind
   /** The base URL of the paths, such as `app://app/runner`. */
@@ -30,6 +29,14 @@ export type SourceConfig = {
    * included. Else `TAIL_CAP` of `tails.ts`.
    */
   tailCap?: number
+  /**
+   * The app shows the host threads of the list of the source (`runner:
+   * "host"`, hub copy spec 5.14), and reads the host API for them: the
+   * browser build, whose hub is the service. Else the app leaves them out:
+   * the shell reads no host path (desktop shell spec 5.4), so a host thread
+   * would open nothing.
+   */
+  hostThreads?: boolean
 }
 
 /**
@@ -46,7 +53,7 @@ export type SourceConnection = "connecting" | "open" | "retrying" | "refused"
 
 export type SourceState = {
   config: SourceConfig
-  /** Null until `GET /v1/info` answers. The host source has none. */
+  /** Null until `GET /v1/info` answers. */
   info: SourceInfo | null
   connection: SourceConnection
   /** The source gave its whole list once: the rows can leave their skeleton. */
@@ -108,17 +115,24 @@ export function shellSources(origin: string, hub?: string): SourceConfig[] {
 }
 
 /**
- * The sources of the browser build: the host threads of the service, and
- * the copy of the hub at the same origin. The page sends its cookie only to
- * its own origin. `hub.tailCap` caps the thread streams of the hub.
+ * The sources of the browser build: the hub at the same origin, whose list
+ * holds the copies and the host threads (hub copy spec 5.14). The page sends
+ * its cookie only to its own origin. `hub.tailCap` caps the thread streams
+ * of the hub.
  */
 export function browserSources(
   origin: string,
   hub: { tailCap?: number } = {},
 ): SourceConfig[] {
   return [
-    { key: "host", kind: "host", baseUrl: origin },
-    { key: "hub", kind: "hub", baseUrl: origin, seenPath: true, ...hub },
+    {
+      key: "hub",
+      kind: "hub",
+      baseUrl: origin,
+      seenPath: true,
+      hostThreads: true,
+      ...hub,
+    },
   ]
 }
 

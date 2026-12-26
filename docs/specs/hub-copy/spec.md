@@ -347,7 +347,9 @@ The wire is frozen (decision 0014, item 5). Each item below is an optional field
 Until the host runner moves to rule 1 (decision 0014, item 4), the host has its own run chains. The browser build reads them through the host-thread source (section 2.1).
 
 - `GET /v1/threads` of the hub also lists the host threads, as summaries with `runner: "host"`. The map of `chat/client/threads/host.ts` moves to the service, so each app reads one list.
+- Only a reader that asks with `host=include` (the browser build) gets the host threads and the profile waits, on the list and on its stream. A paired shell does not ask, so its stream wakes on no host change.
 - A host summary carries `pullRequests` from `pull_request_states` and `snoozedUntil`, as the host API gives them today.
+- The run profiles of the host that wait for the owner (desktop shell spec section 5.10) ride beside the host threads: a `profiles` field on the first page of the default list, and a `profiles` frame of the list stream, with no id, that each connect sends before `live` and a change sends again. A failed read of the host leaves the field out and sends no host frame, and the list and its stream still reach `live`. The app keeps the host rows and the waits it has: it drops a host row at `live` only after a `profiles` frame.
 - A host thread opens in the run page of today. Its stream stays on the host paths until the host runner spec.
 - The browser build then drops the host-thread source and reads the hub source only (desktop shell spec section 5.4).
 

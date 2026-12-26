@@ -7,7 +7,7 @@ Wave 4. Spec: [automations](../spec.md), section 5.15.
 ## What
 
 1. The route `/automations` in `web/src/routes/automations.tsx`, with the stable id `automations`.
-2. The layout of the approved mock: the sentence field with its label, the suggestions as a two by two grid with "See all 10", then the list in one card.
+2. The layout of the approved mock: the sentence field with its label, the suggestions as a two by two grid with "See all 11", then the list in one card.
 3. A row: an icon, the name, the schedule in words with the repository, and the state on the right. A row that waits sorts first, with "Waits on you 2h" and an outline Open button. A failed last run shows in the destructive color. A paused row has Resume. A reminder row is lighter.
 4. The row menu: Run now, Pause, Edit, Delete.
 5. The count line: "5 of 20 active", and "reminders have no cap".

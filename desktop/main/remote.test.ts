@@ -73,7 +73,11 @@ const UP = {
   build: null,
 }
 
-async function known(folder: string, version: string): Promise<RemoteMachine> {
+async function known(
+  folder: string,
+  version: string,
+  extra: Partial<RemoteMachine> = {},
+): Promise<RemoteMachine> {
   const machine: RemoteMachine = {
     id: "m1",
     host: "dev@build-box",
@@ -85,8 +89,10 @@ async function known(folder: string, version: string): Promise<RemoteMachine> {
     managed: "plain",
     agents: [],
     stopsAtLogout: false,
+    logoutScope: null,
     fault: null,
     checkedAt: 0,
+    ...extra,
   }
   await writeMachines(folder, [machine])
   return machine
@@ -115,6 +121,22 @@ test("Reconnect after an app update starts the runner version on the host and ke
   })
   const [saved] = readMachines(folder)
   expect(saved?.version).toBe("0.1.0-pre.9")
+})
+
+// A start that finds the runner running leaves it where an earlier start
+// put it (runner issue 39). A Reconnect that dropped the saved scope would
+// swap the linger notice of the card for one that contradicts it.
+test("Reconnect to a runner that runs already keeps the saved logout scope", async () => {
+  const { home, folder, ssh } = host()
+  runner(home, "0.1.0-pre.9", UP)
+  await known(folder, "0.1.0-pre.9", {
+    stopsAtLogout: true,
+    logoutScope: "no-linger",
+  })
+
+  await reconnectMachine(deps(folder, ssh, "0.1.0-pre.9"), "m1")
+  const [saved] = readMachines(folder)
+  expect(saved?.logoutScope).toBe("no-linger")
 })
 
 // A runner of another binary keeps serving (runner spec 5.19). The machine

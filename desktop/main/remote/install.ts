@@ -30,8 +30,10 @@ export type Probe = {
   agents: string[]
   /**
    * logind ends the processes of a session at logout
-   * (`KillUserProcesses=yes`). The runner stays in the session scope of the
-   * ssh login, so it stops at logout whether linger is on or off.
+   * (`KillUserProcesses=yes`). A runner that starts outside a user scope
+   * stays in the session scope of the ssh login, so it stops at logout
+   * whether linger is on or off. With linger on, the start puts it in a user
+   * scope (`start_runner`).
    */
   stopsAtLogout: boolean
 }
@@ -150,6 +152,50 @@ function quoted(value: string, pattern: RegExp): string {
 function binaryOf(version: string): string {
   return `"$HOME/${REMOTE_FOLDER}/versions/"${quoted(version, VERSION)}"/tiller-runner"`
 }
+
+/**
+ * A sh function that runs `"$1" start --json` and sets LINE and RC (runner
+ * issue 39). The line goes through the file `$2`, not a pipe: the detached
+ * runner holds no end of it open. On Linux with systemd-run and linger on, it runs it in a user
+ * scope under the user manager, so logind does not end the runner at logout,
+ * and prints `scope kept`. Each start gets its own unit name, as a second
+ * start with one name fails with "already loaded". With no XDG_RUNTIME_DIR, it
+ * takes the folder of the user under /run/user, which linger keeps. With
+ * linger off, the user manager stops after the last session and takes each
+ * scope with it, so the runner starts as before and the line is
+ * `scope no-linger`. When the user manager does not answer, or systemd-run
+ * fails before `start` runs (the inner shell writes a mark file first), the
+ * runner starts as before and the line is `scope none <error>`. A `start` that
+ * ran in the scope never runs twice.
+ */
+const START_RUNNER = `start_runner() {
+  if [ "$(uname -s)" = Linux ] && command -v systemd-run >/dev/null 2>&1; then
+    case "$(loginctl show-user "$(id -u)" --property=Linger --value 2>/dev/null)" in
+      yes)
+        if [ -z "\${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+        fi
+        if bus=$(systemctl --user show-environment 2>&1 >/dev/null) && mark=$(mktemp 2>/dev/null); then
+          rm -f "$mark"
+          systemd-run --user --scope --quiet --collect --unit="tiller-runner-$$-$(date +%s)" /bin/sh -c ': >"$1" && shift && exec "$1" start --json' sh "$mark" "$1" </dev/null >"$2"
+          RC=$?
+          LINE=$(cat "$2")
+          if [ -e "$mark" ]; then
+            rm -f "$mark"
+            printf 'scope kept\\n'
+            return
+          fi
+          bus="systemd-run did not start the runner (status $RC)."
+        fi
+        printf 'scope none %s\\n' "$(printf '%s\\n' "$bus" | grep . | tail -n 1)" ;;
+      no) printf 'scope no-linger\\n' ;;
+    esac
+  fi
+  "$1" start --json </dev/null >"$2"
+  RC=$?
+  LINE=$(cat "$2")
+}`
 
 /**
  * Removes the old runner versions after a start that answers `up` (issue
@@ -305,14 +351,13 @@ fi
 rm -f "$DIR/check.sum" "$DIR/fetch.err"
 ${PRUNE}
 printf 'step start\\n'
-# A file, not a pipe: the detached runner holds no end of it open.
-"$BIN" start --json > "$DIR/start.out"
-RC=$?
-START=$(cat "$DIR/start.out")
+${START_RUNNER}
+start_runner "$BIN" "$DIR/start.out"
+START=$LINE
 rm -f "$DIR/start.out"
 case "$START" in *'"status":"up"'*) PRUNED=$(prune) && [ -n "$PRUNED" ] && printf '%s\\n' "$PRUNED" ;; esac
 printf '%s\\n' "$START"
-exit $RC
+exit "$RC"
 `
 }
 
@@ -339,7 +384,12 @@ if [ ! -x ${bin} ]; then
   printf 'fail missing The runner is not on the host.\\n'
   exit 3
 fi
-exec ${bin} start --json
+${START_RUNNER}
+OUT="$(dirname ${bin})/start.out"
+start_runner ${bin} "$OUT"
+rm -f "$OUT"
+printf '%s\\n' "$LINE"
+exit "$RC"
 `
 }
 
@@ -441,15 +491,31 @@ export type ScriptOutput = {
   start: StartLine | null
   /** A JSON line of `start` with `ok: false`, or one with a wrong shape. */
   startError: string | null
+  /**
+   * Where the start ran on Linux with systemd-run: in a user scope with
+   * linger on (`kept`), outside one with linger off (`no-linger`), outside
+   * one as the user manager did not answer (`none`), or null with no
+   * systemd-run or no linger answer.
+   */
+  scope: "kept" | "no-linger" | "none" | null
+  /** The last line of the user manager probe, or the status of systemd-run. */
+  scopeError: string | null
 }
 
 export function parseScript(stdout: string): ScriptOutput {
   let fail: ScriptOutput["fail"] = null
   let start: StartLine | null = null
   let startError: string | null = null
+  let scope: ScriptOutput["scope"] = null
+  let scopeError: string | null = null
   for (const raw of stdout.split("\n")) {
     const line = raw.trim()
-    if (line.startsWith("fail ")) {
+    if (line === "scope kept" || line === "scope no-linger") {
+      scope = line === "scope kept" ? "kept" : "no-linger"
+    } else if (line === "scope none" || line.startsWith("scope none ")) {
+      scope = "none"
+      scopeError = line.slice("scope none".length).trim() || null
+    } else if (line.startsWith("fail ")) {
       const rest = line.slice(5)
       const space = rest.indexOf(" ")
       fail =
@@ -475,5 +541,5 @@ export function parseScript(stdout: string): ScriptOutput {
       }
     }
   }
-  return { fail, start, startError }
+  return { fail, start, startError, scope, scopeError }
 }

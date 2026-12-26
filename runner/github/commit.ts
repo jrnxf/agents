@@ -41,7 +41,7 @@ import {
   type Refusal,
   type ThreadPlace,
 } from "@jrnxf/tiller/chat/protocol"
-import { mkdtemp, rm } from "node:fs/promises"
+import { lstat, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -52,6 +52,7 @@ import {
   noFilters,
   ownBranch,
   refsOf,
+  wirePath,
 } from "../thread/changes"
 import { git, GitError, objectStore } from "./git"
 
@@ -82,20 +83,18 @@ export function pathProblem(path: string): string | null {
  * The bytes of a ticked path. The changes list sends a name that is not
  * UTF-8, starts with `"` or holds a byte below 0x20 or 0x7f, as git
  * quotes it (`"n\376"`, quote.c), and `update-index` takes the bytes of
- * the name. Null for a 0 byte, or a quoted path that has no escape or
- * an escape that git never writes.
+ * the name. Null for a quoted path that breaks the quote syntax. It takes
+ * forms that git never writes, such as `"abc"` or `"\141"`: the commit
+ * refuses each path that `wirePath` would not send for its bytes, so a form
+ * that no row of the changes list shows names no file.
  */
 function pathBytes(path: string): Buffer | null {
-  if (!path.startsWith('"')) {
-    const bytes = Buffer.from(path)
-    return bytes.includes(0) ? null : bytes
-  }
+  if (!path.startsWith('"')) return Buffer.from(path)
   const body =
     /^"((?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\[0-3][0-7]{2}|\\[abtnvfr"\\])*)"$/.exec(
       path,
     )?.[1]
-  // Git quotes a name only when it needs an escape.
-  if (body === undefined || !body.includes("\\")) return null
+  if (body === undefined) return null
   const bytes: number[] = []
   for (const part of body.split(/(\\[0-3][0-7]{2}|\\.)/)) {
     if (!part.startsWith("\\")) {
@@ -103,17 +102,7 @@ function pathBytes(path: string): Buffer | null {
       continue
     }
     if (part.length === 4) {
-      const byte = Number.parseInt(part.slice(1), 8)
-      // Git writes `\a` to `\r` for the bytes 7 to 13, a printable byte as
-      // it is, and never a 0 byte.
-      if (
-        byte === 0 ||
-        (byte >= 7 && byte <= 13) ||
-        (byte >= 0x20 && byte < 0x7f)
-      ) {
-        return null
-      }
-      bytes.push(byte)
+      bytes.push(Number.parseInt(part.slice(1), 8))
       continue
     }
     // `\a` to `\r` are the bytes 7 to 13, in this order.
@@ -134,6 +123,94 @@ function shown(path: string): string {
       (_, at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`,
     ).join(""),
   )
+}
+
+/** The text of a failed `update-index` that matches no known cause. */
+const UPDATE_INDEX_FAILED =
+  "A ticked path is a folder, or git cannot read it. Tick the files in a folder."
+
+/**
+ * The first folder above the ticked name `bytes` (one char for each byte)
+ * in the work tree `top` for which `test` holds, as the changes list shows
+ * it, or null.
+ */
+async function firstAbove(
+  top: string,
+  bytes: string,
+  test: (at: Buffer) => Promise<boolean>,
+): Promise<string | null> {
+  const parts = bytes.split("/").slice(0, -1)
+  for (let end = 1; end <= parts.length; end += 1) {
+    const above = parts.slice(0, end).join("/")
+    const at = Buffer.concat([
+      Buffer.from(`${top}/`),
+      Buffer.from(above, "latin1"),
+    ])
+    if (await test(at)) return shown(wirePath(above).path)
+  }
+  return null
+}
+
+/**
+ * The sentence for a failed `update-index`, from its stderr (git 2.54, in
+ * the C locale). Git names the path that it could not take in its last
+ * line, and the cause in an `error:` line that holds the same path. Only
+ * those whole lines count, so a name that holds the words of another cause
+ * cannot pick it. A cause that matches no known line keeps the text of
+ * before.
+ */
+async function updateIndexProblem(
+  top: string,
+  err: string,
+  named: ReadonlyMap<string, string>,
+): Promise<string> {
+  const raw = /^fatal: Unable to process path (.*)$/m.exec(err)?.[1]
+  // Git prints the bytes of the name, and the stderr is UTF-8 text, so two
+  // names that are not UTF-8 can give the same text: then none is named.
+  const matches = [...named.keys()].filter(
+    (name) => Buffer.from(name, "latin1").toString() === raw,
+  )
+  const [bytes] = matches
+  if (raw === undefined || bytes === undefined || matches.length > 1) {
+    return UPDATE_INDEX_FAILED
+  }
+  const lines = err.split("\n")
+  const path = shown(named.get(bytes) ?? bytes)
+  if (
+    lines.includes(`error: ${raw}: is a directory - add files inside instead`)
+  ) {
+    return `${path} is a folder. Tick the files in it.`
+  }
+  if (lines.includes(`error: '${raw}' is beyond a symbolic link`)) {
+    const link = await firstAbove(top, bytes, async (at) =>
+      lstat(at).then(
+        (stat) => stat.isSymbolicLink(),
+        () => false,
+      ),
+    )
+    return link === null
+      ? `${path} is beyond a link. Commit it from a terminal.`
+      : `${path} is beyond ${link}, a link. Commit it from a terminal.`
+  }
+  if (
+    lines.includes(`error: '${raw}' appears as both a file and as a directory`)
+  ) {
+    // A folder with its own `.git` is a submodule. Else a folder above the
+    // path is a file in the commit that the temp index reads.
+    const submodule = await firstAbove(top, bytes, async (at) =>
+      lstat(Buffer.concat([at, Buffer.from("/.git")])).then(
+        () => true,
+        () => false,
+      ),
+    )
+    return submodule === null
+      ? `${path} is under a path that is a file in the last commit. Commit it from a terminal.`
+      : `${path} is in the submodule ${submodule}. Commit it in the submodule from a terminal.`
+  }
+  if (lines.some((line) => line.startsWith(`error: open("${raw}"): `))) {
+    return `git cannot read ${path}. Make it readable, then commit again.`
+  }
+  return UPDATE_INDEX_FAILED
 }
 
 /**
@@ -268,7 +345,12 @@ async function commit(
   const named = new Map<string, string>()
   for (const path of paths) {
     const bytes = pathBytes(path)
-    if (bytes === null || pathProblem(bytes.toString("latin1")) !== null) {
+    // `wirePath` gives a 0 byte back as `"\000"`: `pathProblem` refuses it.
+    if (
+      bytes === null ||
+      wirePath(bytes.toString("latin1")).path !== path ||
+      pathProblem(bytes.toString("latin1")) !== null
+    ) {
       return failed(`A ticked path is not a name: ${shown(path)}.`)
     }
     named.set(bytes.toString("latin1"), path)
@@ -328,9 +410,7 @@ async function commit(
       },
     )
     if (updated.code !== 0) {
-      return failed(
-        "A ticked path is a folder, or git cannot read it. Tick the files in a folder.",
-      )
+      return failed(await updateIndexProblem(top, updated.err, named))
     }
     const written = await git(top, ["write-tree"], { env: index })
     const before = await git(top, ["rev-parse", `${command.head}^{tree}`], {
@@ -367,7 +447,21 @@ async function commit(
         command.head,
       ],
       { env },
-    )
+    ).catch(async (error: unknown) => {
+      if (!(error instanceof GitError)) throw error
+      // A time limit can stop `update-ref` after it wrote the ref: then the
+      // commit landed, and the owner must not commit it again.
+      const now = await git(top, ["rev-parse", "--verify", "-q", current], {
+        env,
+      }).catch(() => null)
+      if (now?.out.trim() === made.out.trim()) return error
+      throw error
+    })
+    if (moved instanceof GitError) {
+      return failed(
+        `The commit landed, but git stopped before it finished. ${moved.message} Run git status in a terminal.`,
+      )
+    }
     if (moved.code !== 0) {
       // The new commit stays with no ref. `git gc` prunes it once it is
       // older than `gc.pruneExpire`, two weeks by default.
@@ -379,6 +473,8 @@ async function commit(
     }
     // The index takes the committed files, as `git commit --only` does.
     // The names go by their bytes on stdin, as `update-index` takes them.
+    // The branch moved already, so each failure of this step, a throw too
+    // (a time limit, a config that an agent broke), says the commit landed.
     const reset = await git(
       top,
       [
@@ -395,10 +491,14 @@ async function commit(
           "latin1",
         ),
       },
-    )
-    if (reset.code !== 0) {
+    ).catch((error: unknown) => {
+      if (error instanceof GitError) return error
+      throw error
+    })
+    if (reset instanceof GitError || reset.code !== 0) {
+      const why = reset instanceof GitError ? ` ${reset.message}` : ""
       return failed(
-        "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
+        `The commit landed, but git could not update the index afterward.${why} Run git status in a terminal.`,
       )
     }
     return null

@@ -17,38 +17,11 @@ import type {
 const ThreadListContext = React.createContext<{
   list: ThreadList
   titles: () => ReadonlyMap<string, string>
-  /** Reads the host threads again, once at a time. */
-  refreshHost: () => void
   /** Sets the open card of a thread that the page follows, or null. */
   reportOpenCard: (thread: string, card: OpenCard | null) => void
   /** Sets the rows in view of one list of the page (the sidebar, the sheet). */
   reportInView: (view: object, ids: readonly string[] | null) => void
 } | null>(null)
-
-/** Runs `run` once at a time. A call while it runs runs it once more after. */
-function coalesce(run: () => Promise<void>): () => void {
-  let running = false
-  let again = false
-  const go = () => {
-    if (running) {
-      again = true
-      return
-    }
-    running = true
-    run()
-      .catch(() => {
-        // The store keeps the last list. The next change reads it again.
-      })
-      .finally(() => {
-        running = false
-        if (again) {
-          again = false
-          go()
-        }
-      })
-  }
-  return go
-}
 
 export function ThreadListProvider({
   children,
@@ -79,7 +52,6 @@ export function ThreadListProvider({
     return {
       list,
       titles: titleReader(list),
-      refreshHost: coalesce(() => list.refresh()),
       reportOpenCard,
       reportInView,
     }
@@ -236,20 +208,17 @@ export function useReportShown(ids: readonly string[]) {
   React.useEffect(() => () => report?.(view, null), [report, view])
 }
 
-/** Reads the host threads again. A host thread list has no stream. */
-export function useRefreshHostThreads(): () => void {
-  return useThreadListContext().refreshHost
-}
-
 /**
- * True when the host source answers: the service of the browser build, whose
- * host API the screens may read (its marks can have an image). The shell
- * reads no host path, also with a paired hub (desktop shell spec 5.4).
+ * True when the hub source of the browser build answers: the service of the
+ * page, whose host API the screens may read (its marks can have an image).
+ * The shell reads no host path, also with a paired hub (desktop shell spec
+ * 5.4), so its hub source lists no host threads.
  */
 export function useHasHub(): boolean {
   const snapshot = useThreadListSnapshot()
   return snapshot.sources.some(
-    (source) => source.config.kind === "host" && source.connection === "open",
+    (source) =>
+      source.config.hostThreads === true && source.connection === "open",
   )
 }
 

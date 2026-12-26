@@ -10,6 +10,7 @@ import {
   type Draft,
   type MailboxCommand,
   type QueuedDraft,
+  REFUSAL,
   type Refusal,
 } from "../protocol"
 import { outgoingLanded, type Outgoing } from "./composer"
@@ -57,7 +58,9 @@ export type SentCommand = {
  * - sent: the hub sent it, or the runner accepted it. No "Take back": the
  *   hub refuses to take back a command that it sent (`mailbox_sent`).
  * - taken: in the queue or in the conversation, with the time.
- * - refused: the runner refused it. "Remove" sends the `DELETE` too.
+ * - refused: the runner refused it, or the hub did for a runner that the
+ *   owner removed ("The Mac was removed from the hub"). "Remove" sends the
+ *   `DELETE` too.
  * - taken_back: another device of the owner took it back from the hub.
  *   The page that sent it still holds the draft, to send again or to edit.
  */
@@ -290,11 +293,21 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
 }
 
 function refusedOf(reason: Refusal, mac: string): Delivery {
+  // Only the fallback starts with a small letter: a real name keeps its
+  // case ("mac-gaps").
+  const subject = mac === MAC ? "The Mac" : mac
+  // The hub refused it for the runner (hub copy spec 5.9): the line says so
+  // in place of the delivery line.
+  if (reason.code === REFUSAL.runnerRemoved) {
+    return {
+      kind: "refused",
+      text: `${subject} was removed from the hub`,
+      reason,
+    }
+  }
   return {
     kind: "refused",
-    // Only the fallback starts with a small letter: a real name keeps its
-    // case ("mac-gaps").
-    text: `${mac === MAC ? "The Mac" : mac} refused it: ${reason.message}`,
+    text: `${subject} refused it: ${reason.message}`,
     reason,
   }
 }

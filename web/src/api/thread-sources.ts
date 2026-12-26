@@ -4,10 +4,11 @@
 //   (`app://app/runner`), in a dev build too, because the thread view of the
 //   shell reads the bridge and a fake row would open nothing. A paired hub
 //   joins it through the main process (`app://app/hub`);
-// - in a dev build in the browser, the host threads and the hub of the
-//   service that the Vite proxy reaches, plus the fake source in the page as
-//   the runner;
-// - else the host threads and the hub of the service, at the page origin.
+// - in a dev build in the browser, the hub of the service that the Vite
+//   proxy reaches, plus the fake source in the page as the runner;
+// - else the hub of the service, at the page origin.
+// In the browser the list of the hub also holds the host threads (hub copy
+// issue 14), so no source reads the host thread API.
 // Each list of the app (the thin sidebar, the alerts, the Dock badge) reads
 // `appThreadList()`, so the window follows each source once.
 import {

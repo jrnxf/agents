@@ -39,9 +39,14 @@ import {
   makeClaudeDriver,
 } from "./drivers/claude/driver"
 import { extractCli } from "./drivers/claude/extract"
-import { claudePlace, makeThreadHome } from "./drivers/claude/thread-home"
+import {
+  claudePlace,
+  makeThreadHome,
+  threadHomeOf,
+} from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
+  holdsDataFolder,
   isCodexData,
   makeCodexDriver,
 } from "./drivers/codex/driver"
@@ -95,11 +100,14 @@ function logFolder(): string {
  * hand prints there. stderr keeps only what a crash prints before the log
  * opens, so the `StandardErrorPath` file stays small.
  *
- * stdout is only a copy. When its reader goes away (a closed pipe gives
- * EPIPE, a closed terminal EIO), the copy stops and the runner goes on: the
- * log file has each line. With no listener, the error event ends the
- * runner (exit 1) soon after the failed write. stderr gets a listener too:
- * a closed terminal or a stopped journald closes both, and Bun writes a
+ * stdout is only a copy. When its reader goes away, the copy stops and the
+ * runner goes on: the log file has each line. A closed pipe gives EPIPE. A
+ * closed terminal sends SIGHUP first, and the runner stops as on SIGTERM. A
+ * write gives EIO only when SIGHUP is ignored, as after `trap '' HUP` in the
+ * shell that starts it (measured with Bun 1.4.5 on macOS and Linux, runner
+ * issue 41). With no listener, the
+ * error event ends the runner (exit 1) soon after the failed write. stderr
+ * gets a listener too: a stopped journald closes both, and Bun writes a
  * warning to stderr directly.
  */
 function useLog(log: RunnerLog) {
@@ -260,7 +268,10 @@ async function makeDriver(
         sink,
         path,
         cwd: place.folder ?? homedir(),
-        folderless: place.folder === undefined,
+        // The workspace-write sandbox of Codex has no deny path, so a thread
+        // whose working folder holds the data folder gets the read-only
+        // sandbox in the auto mode (runner spec 5.9, issue 24).
+        holdsData: () => holdsDataFolder(place.folder, folder),
         records,
         models: codexModels,
         // A new driver of the thread gets a new token (tools for threads
@@ -286,6 +297,16 @@ async function makeDriver(
       agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
+      // A thread with no folder runs in a folder of its own, as a Claude
+      // thread does, not in the home folder above the data folder (issue 24).
+      ...(place.folder === undefined
+        ? {
+            home: {
+              path: threadHomeOf(folder, thread),
+              make: () => makeThreadHome(folder, thread),
+            },
+          }
+        : {}),
     })
     if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)
@@ -386,6 +407,8 @@ function stopOn(
   }
   process.on("SIGTERM", () => stop("SIGTERM"))
   process.on("SIGINT", () => stop("SIGINT"))
+  // A closed terminal: a clean stop, not the default end of the process.
+  process.on("SIGHUP", () => stop("SIGHUP"))
 }
 
 async function main() {

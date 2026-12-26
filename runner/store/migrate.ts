@@ -408,7 +408,8 @@ function markFirstFolders(orm: BunSQLiteDatabase, now: number) {
     }
     if (typeof folder !== "string" || folder === "") continue
     const real = realFolder(folder)
-    if (real === null || !canHoldMark(real, { underHome: true })) continue
+    if (real === null || canHoldMark(real, { underHome: true }) !== null)
+      continue
     folders.add(real)
   }
   for (const folder of folders) {
