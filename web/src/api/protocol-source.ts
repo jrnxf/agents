@@ -6,6 +6,7 @@
 // own origin with the cookie, the shell through `app://app/hub` once it is
 // paired. Without a source that holds the id, a thread opens on the run page
 // (thread screens spec 6.3, item 8).
+import { HOST_RUNNER } from "@jrnxf/tiller/chat/protocol"
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../../../desktop/contract"
@@ -298,7 +299,7 @@ export async function threadSourceOf(
   const row = [...all, ...archived].find(
     (thread) => thread.summary.id === threadId,
   )
-  if (row?.sourceKind === "host") return null
+  if (row?.place === "host") return null
   if (row?.sourceKind === "runner") {
     const source = await runnerSource()
     if (source !== null) return source
@@ -314,6 +315,9 @@ export async function threadSourceOf(
   const runner = await runnerHolds(queries, threadId)
   if (runner === "held") return runnerSource()
   const hub = await hubHolds(queries, threadId)
+  // A host thread rides in the hub list (hub copy spec 5.14), but it has no
+  // copy: it opens in the run page.
+  if (hub?.runner === HOST_RUNNER) return null
   const own = ownRunnerId(queries)
   if (runner === "down") {
     if (hub === null || own === null || hub.runner === own) {

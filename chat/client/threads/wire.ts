@@ -8,6 +8,7 @@ import {
   ACCESS_REFUSAL,
   PROTOCOL_VERSION,
   commandAnswerSchema,
+  HOST_THREADS_QUERY,
   PROTOCOL_VERSION_HEADER,
   runnerReasonOf,
   searchHitSchema,
@@ -20,6 +21,7 @@ import {
   type SourceInfo,
   type ThreadSummary,
 } from "../../protocol"
+import { profileWaitsOf, type ProfileWait } from "./profile-waits"
 import { sseMessages } from "./sse"
 
 /** The `fetch` of the app. The shell passes the one that reaches the bridge. */
@@ -152,10 +154,21 @@ function summariesOf(list: unknown): ThreadSummary[] {
 /**
  * A list path with its archived filter (protocol 5.21). `exclude` is the
  * default, so the default list sends no query and keeps the path of before.
+ * `host` asks a hub for the host threads and profile waits (hub copy spec
+ * 5.14).
  */
-function listUrl(base: string, path: string, archived: ArchivedFilter) {
+function listUrl(
+  base: string,
+  path: string,
+  archived: ArchivedFilter,
+  host: boolean,
+) {
   const url = sourceUrl(base, path)
-  return archived === "exclude" ? url : `${url}?archived=${archived}`
+  const query = new URLSearchParams()
+  if (archived !== "exclude") query.set("archived", archived)
+  if (host) query.set(HOST_THREADS_QUERY.name, HOST_THREADS_QUERY.value)
+  const text = query.toString()
+  return text === "" ? url : `${url}?${text}`
 }
 
 /**
@@ -171,15 +184,31 @@ export async function readThreads(
   base: string,
   archived: ArchivedFilter,
   signal?: AbortSignal,
-): Promise<ThreadSummary[]> {
+  host = false,
+): Promise<ThreadPage> {
   const body = await getJson(
     fetch,
-    listUrl(base, "/v1/threads", archived),
+    listUrl(base, "/v1/threads", archived, host),
     signal,
   )
-  return typeof body === "object" && body !== null && "threads" in body
-    ? summariesOf(body.threads)
-    : []
+  if (typeof body !== "object" || body === null) {
+    return { threads: [], profiles: null }
+  }
+  return {
+    threads: "threads" in body ? summariesOf(body.threads) : [],
+    profiles: "profiles" in body ? profileWaitsOf(body.profiles) : null,
+  }
+}
+
+/** The first page of `GET /v1/threads`. */
+export type ThreadPage = {
+  threads: ThreadSummary[]
+  /**
+   * The run profiles of the host that wait for the owner (hub copy spec
+   * 5.14), or null when the answer has none: a runner, a hub of before, or
+   * a hub whose read of its host failed.
+   */
+  profiles: ProfileWait[] | null
 }
 
 /** One frame of `GET /v1/threads/events` (protocol 5.8). */
@@ -190,6 +219,8 @@ export type ListFrame =
   | { type: "reset" }
   /** The info of the source changed (a runner's GitHub sign-in). */
   | { type: "info" }
+  /** The host's run profiles that wait for the owner (hub copy 5.14). */
+  | { type: "profiles"; profiles: ProfileWait[] }
 
 function listFrameOf(
   event: string,
@@ -215,6 +246,10 @@ function listFrameOf(
       return { type: "reset" }
     case "info":
       return { type: "info" }
+    case "profiles":
+      return "profiles" in data
+        ? { type: "profiles", profiles: profileWaitsOf(data.profiles) }
+        : null
     default:
       // A frame of a newer protocol: the app keeps reading (rule 7).
       return null
@@ -233,8 +268,10 @@ export async function* listFrames(
   cursor: string | null,
   archived: ArchivedFilter,
   signal: AbortSignal,
+  host = false,
 ): AsyncGenerator<ListFrame> {
-  const response = await fetch(listUrl(base, "/v1/threads/events", archived), {
+  const url = listUrl(base, "/v1/threads/events", archived, host)
+  const response = await fetch(url, {
     headers: headers({
       accept: "text/event-stream",
       ...(cursor === null ? {} : { "last-event-id": cursor }),
