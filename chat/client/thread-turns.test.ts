@@ -230,6 +230,36 @@ describe("threadTurns", () => {
     })
   })
 
+  test("a turn of text alone has no fold, while it runs and after it ends", () => {
+    // Bug: a reply to "hi" showed "Worked for 3s" with nothing under it.
+    const lines: Line[] = [
+      { turn: "a", at: 0, body: message("hi") },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Hi! What can I help you with?", 2 * s),
+    ]
+    const [starts] = threadTurns({
+      log: play(lines.slice(0, 2)),
+      now: s,
+      clock,
+    })
+    expect(starts?.running).toBe(true)
+    expect(starts?.fold).toBeNull()
+    // The text step starts before its first word comes.
+    const opens = play([...lines.slice(0, 2), ...lines.slice(2, 3)])
+    expect(threadTurns({ log: opens, now: 2 * s, clock })[0]?.fold).toBeNull()
+    const [runs] = threadTurns({ log: play(lines), now: 3 * s, clock })
+    expect(runs?.running).toBe(true)
+    expect(runs?.fold).toBeNull()
+    const ended = play([
+      ...lines,
+      { turn: "a", at: 3 * s, body: result("success") },
+    ])
+    const [done] = threadTurns({ log: ended, now: 4 * s, clock })
+    expect(done?.running).toBe(false)
+    expect(done?.answer?.lead).toBe("Hi! What can I help you with?")
+    expect(done?.fold).toBeNull()
+  })
+
   test("a running turn streams its reply with no live row", () => {
     const lines: Line[] = [
       { turn: "a", at: 0, body: message("Which is least loved?") },
@@ -1566,6 +1596,30 @@ describe("the child steps", () => {
       },
     ])
   })
+
+  // Bug: a message from the phone shows as a notice on the Mac.
+  test("a message from another device of the owner shows as the owner's", () => {
+    const log = play([
+      {
+        turn: "a",
+        at: 0,
+        body: message("Fix the login bug", {
+          from: {
+            kind: "device",
+            device: "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c",
+            name: "Pixel",
+            client: "web",
+          },
+        }),
+      },
+      { turn: "a", at: 0, body: runStart() },
+      ...say("a", 1, "Fixed.", 1 * s),
+      { turn: "a", at: 2 * s, body: result("success") },
+    ])
+    const [turn] = threadTurns({ log, now: 5 * s, clock })
+    expect(turn?.notices).toEqual([])
+    expect(turn?.messages.map((one) => one.text)).toEqual(["Fix the login bug"])
+  })
 })
 
 describe("the batched load", () => {
@@ -1612,5 +1666,45 @@ describe("the batched load", () => {
       }
       expect(log).toEqual(one)
     }
+  })
+})
+
+// The background tasks of the agent (thread screens issue 13).
+describe("the task turns", () => {
+  test("a turn that a task started shows no bubble of the owner, and says why it ran", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Run the import") },
+      { turn: "a", at: 0, body: runStart() },
+      { turn: "a", at: 2 * s, body: result("success") },
+      { turn: "b", at: 60 * s, body: { ...runStart(true), origin: "task" } },
+      { turn: "b", at: 62 * s, body: result("success") },
+    ])
+    const turns = threadTurns({ log, now: 63 * s, clock })
+    expect(turns.map((turn) => turn.origin)).toEqual([null, "task"])
+    expect(turns[1]?.messages).toEqual([])
+  })
+
+  test("a stop of a task, written with no turn, shows on the last turn and names the task", () => {
+    const log = play([
+      { turn: "a", at: 0, body: message("Start the dev server") },
+      { turn: "a", at: 0, body: runStart() },
+      { turn: "a", at: 2 * s, body: result("success") },
+      {
+        turn: null,
+        at: 30 * s,
+        body: {
+          type: "task.stopped",
+          task: "t1",
+          description: "bun run dev",
+        },
+      },
+    ])
+    const lines = threadTurns({ log, now: 31 * s, clock })[0]?.lines ?? []
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        kind: "taskStop",
+        text: expect.stringContaining("bun run dev"),
+      }),
+    )
   })
 })

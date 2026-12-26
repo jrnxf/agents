@@ -27,7 +27,7 @@ import {
 } from "@/api/new-thread-view"
 import {
   hasProtocolSource,
-  isProtocolThread,
+  threadSourceOf,
   protocolClient,
   protocolInfoQuery,
   protocolThreadsQuery,
@@ -530,19 +530,17 @@ const threadRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/threads/$threadId",
   loader: async ({ params: { threadId } }) => {
-    // The thread source decides: a thread that it holds gets the thread
-    // view, any other id the run page (thread screens spec 6.3, item 8). A
-    // production build has no such source yet, so this answers at once.
-    // A runner that is down does not fail the route (desktop shell 5.5): the
-    // page then reads the info of the source from the thread list.
-    if (await isProtocolThread(queryClient, threadId)) {
+    // The thread sources decide: a thread that the runner or the copy of
+    // the hub holds gets the thread view, any other id the run page (thread
+    // screens spec 6.3, item 8, hub copy issue 15). A runner that is down
+    // does not fail the route (desktop shell 5.5): the page then reads the
+    // info of the source from the thread list.
+    const source = await threadSourceOf(queryClient, threadId)
+    if (source !== null) {
       // The info names the place in the first frame ("This Mac"). A runner
       // that does not answer leaves it to the thread list.
-      const [client] = await Promise.all([
-        protocolClient(),
-        queryClient.ensureQueryData(protocolInfoQuery).catch(() => null),
-      ])
-      if (client !== null) return { protocol: client }
+      await queryClient.ensureQueryData(protocolInfoQuery).catch(() => null)
+      return { protocol: source }
     }
     if (!readsHost) gone()
     const [first] = await Promise.all([
@@ -582,7 +580,8 @@ const threadRoute = createRoute({
       return (
         <ProtocolThreadPage
           key={threadId}
-          client={protocol}
+          client={protocol.client}
+          kind={protocol.kind}
           threadId={threadId}
         />
       )

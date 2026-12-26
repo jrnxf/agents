@@ -77,10 +77,20 @@ export type FakeDriver = Driver & {
   task(): Promise<string | null>
   /** Reports the list of the live tasks to the sink. */
   reportTasks(list: readonly ThreadTask[]): void
+  /** Reports the options that wait for a new process to the sink. */
+  reportPending(list: readonly string[]): void
   /** Reports the list of the slash commands to the sink. */
   reportCommands(list: readonly SlashCommand[]): void
+  /**
+   * Holds the next stops of a task until the answer: whether the agent took
+   * the stop. A stop that it took tells the sink of the stop. A stop with no
+   * hold takes effect at once.
+   */
+  holdStops(): (took: boolean) => void
   /** The ids of the tasks that `stopTask` got, in order. */
   readonly stoppedTasks: readonly string[]
+  /** How many calls of `stopTask` gave their answer. */
+  readonly stopsAnswered: number
 }
 
 /** The result of a turn that a stop ended. */
@@ -150,6 +160,14 @@ export function makeFakeDriver(options: {
   const requests: FakeRequest[] = []
   let tasksEnded = 0
   const stoppedTasks: string[] = []
+  let stopsAnswered = 0
+  let reported: readonly ThreadTask[] = []
+  /** The listed tasks that got their stop line, as the Claude driver keeps. */
+  const told = new Set<string>()
+  let stopHold: {
+    promise: Promise<boolean>
+    resolve: (took: boolean) => void
+  } | null = null
   let live: Playing | null = null
   /** Each turn that has not ended, also a stopped one. */
   const playing = new Map<string, Playing>()
@@ -258,7 +276,24 @@ export function makeFakeDriver(options: {
       tasksEnded += 1
     },
     async stopTask(task) {
+      const known = reported.find((one) => one.id === task)
+      if (known === undefined) return false
       stoppedTasks.push(task)
+      const took = await (stopHold === null ? true : stopHold.promise)
+      stopsAnswered += 1
+      if (took && !told.has(task)) {
+        told.add(task)
+        sink.taskStopped({ task, description: known.description })
+      }
+      return took
+    },
+    holdStops() {
+      const hold = Promise.withResolvers<boolean>()
+      stopHold = hold
+      return (took) => {
+        stopHold = null
+        hold.resolve(took)
+      }
     },
     async task() {
       const id = crypto.randomUUID()
@@ -267,13 +302,23 @@ export function makeFakeDriver(options: {
       return id
     },
     reportTasks(list) {
+      reported = list
+      for (const id of told) {
+        if (!list.some((task) => task.id === id)) told.delete(id)
+      }
       sink.tasks(list)
+    },
+    reportPending(list) {
+      sink.pending(list)
     },
     reportCommands(list) {
       sink.commands(list)
     },
     get stoppedTasks() {
       return stoppedTasks
+    },
+    get stopsAnswered() {
+      return stopsAnswered
     },
     get tasksEnded() {
       return tasksEnded

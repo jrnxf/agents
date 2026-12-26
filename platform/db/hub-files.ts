@@ -86,6 +86,40 @@ export async function runnerNamesFile(
 }
 
 /**
+ * The files that the entries of the live copies of `runner` name and that
+ * the hub lacks, in the order of their ids: what the runner still has to
+ * send (issue 18). A thread that the hub copied before the file sender, or a
+ * batch whose `ack` the line lost, leaves such files.
+ */
+export async function missingRunnerFiles(
+  db: Db,
+  runner: string,
+): Promise<string[]> {
+  const rows = await run(
+    db.orm
+      .selectDistinct({ sha256: threadFiles.sha256 })
+      .from(threadFiles)
+      .innerJoin(threadCopies, eq(threadCopies.threadId, threadFiles.threadId))
+      .where(
+        and(
+          eq(threadCopies.runnerId, runner),
+          isNull(threadCopies.goneAt),
+          not(
+            exists(
+              db.orm
+                .select({ sha256: hubFiles.sha256 })
+                .from(hubFiles)
+                .where(eq(hubFiles.sha256, threadFiles.sha256)),
+            ),
+          ),
+        ),
+      )
+      .orderBy(threadFiles.sha256),
+  )
+  return rows.map((row) => row.sha256)
+}
+
+/**
  * True when an entry of a live copy of any runner names the file: a file
  * that the Mac sends, so a device that reads it before it comes gets
  * `file_pending` (issue 11).

@@ -7,6 +7,8 @@
 // read: they are the owner's own setup, not the repository's. The parse of
 // the text of `git config` is pure, so a test reads fixed text.
 import { spawnSync } from "node:child_process"
+import { statSync } from "node:fs"
+import { join } from "node:path"
 
 import { ownerTool, trustedFile, trustedPath } from "../system/tools"
 
@@ -785,6 +787,9 @@ function git(
         // A FIFO at a config path blocks the read. A check that waits longer
         // fails closed.
         timeout: 2_000,
+        // The list of a large index is more than the 1MB default: 50k files
+        // give about 3.5MB.
+        maxBuffer: 256 * 1024 * 1024,
       },
     )
     // A path that is not valid UTF-8 fails the call: a lossy read would put
@@ -872,12 +877,45 @@ export function configWorkTree(common: string): string | null {
 }
 
 /**
+ * The submodule paths of the last read of each repository, by its work tree
+ * and git folder, with the identity of the index that the read saw.
+ */
+const gitlinks = new Map<string, { index: string; paths: string[] }>()
+
+/**
+ * The identity of the index file in the git folder `gitDir`: its device,
+ * inode, size, and change and modify times in ns. Git writes a new index
+ * to a lock file and renames it over the old one, and any write in place
+ * moves the change time, which no user can set. So the same identity means
+ * the same index, and the same submodules. Null when there is no index.
+ */
+function indexIdentity(gitDir: string): string | null {
+  try {
+    const stat = statSync(join(gitDir, "index"), { bigint: true })
+    if (!stat.isFile()) return null
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+  } catch {
+    return null
+  }
+}
+
+/**
  * The paths of the submodules in the index of the repository whose git
  * folder is `gitDir`, relative to the root of its work tree `top`, or null
  * when git fails. A `git status` goes into each one that is there and runs
  * the monitor of its own config.
+ *
+ * The read lists every entry of the index: 50k files take about 20ms and
+ * 3.5MB. The trust check runs at each turn, so an index that has not
+ * changed since the last read gives the same paths again (`indexIdentity`).
+ * The identity is read before git runs: an index that changes during the
+ * read gets a new identity, so the next check reads it again.
  */
 export function submodulePaths(top: string, gitDir: string): string[] | null {
+  const key = `${top}\0${gitDir}`
+  const index = indexIdentity(gitDir)
+  const known = gitlinks.get(key)
+  if (index !== null && known?.index === index) return [...known.paths]
   const run = git(top, ["ls-files", "--stage", "-z"], { GIT_DIR: gitDir })
   if (!run.ok) return null
   const paths = new Set<string>()
@@ -885,7 +923,10 @@ export function submodulePaths(top: string, gitDir: string): string[] | null {
     const tab = line.indexOf("\t")
     if (line.startsWith("160000 ") && tab > 0) paths.add(line.slice(tab + 1))
   }
-  return [...paths]
+  const found = [...paths]
+  if (index === null) gitlinks.delete(key)
+  else gitlinks.set(key, { index, paths: found })
+  return [...found]
 }
 
 /**

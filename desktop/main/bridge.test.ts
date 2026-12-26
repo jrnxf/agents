@@ -10,6 +10,7 @@ import { Agent, createServer } from "node:https"
 import { createServer as createTcpServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { constants, createBrotliCompress } from "node:zlib"
 
 import {
   FAKE_THREAD,
@@ -18,6 +19,7 @@ import {
 } from "../test/fake-runner"
 import { HUB_BODIES_MAX, HUB_BODY_MAX, hubBridge, runnerBridge } from "./bridge"
 
+import type { IncomingMessage, ServerResponse } from "node:http"
 import type { IncomingHttpHeaders } from "node:http"
 
 let runner: FakeRunner
@@ -220,7 +222,12 @@ type TlsHub = {
  * slow line does: the bytes wait in the socket.
  */
 async function startTlsHub(
-  options: { readAfterMs?: number; answerTimeoutMs?: number } = {},
+  options: {
+    readAfterMs?: number
+    answerTimeoutMs?: number
+    /** Answers each request in place of the `{}` of the hub. */
+    answer?: (request: IncomingMessage, response: ServerResponse) => void
+  } = {},
 ): Promise<TlsHub> {
   const folder = mkdtempSync(join(tmpdir(), "bridge-hub-"))
   const key = join(folder, "key.pem")
@@ -252,6 +259,15 @@ async function startTlsHub(
   const hub = createServer(
     { key: readFileSync(key), cert: readFileSync(cert) },
     (request, response) => {
+      if (options.answer !== undefined) {
+        seen.push({
+          path: request.url ?? "",
+          headers: request.headers,
+          bytes: 0,
+        })
+        options.answer(request, response)
+        return
+      }
       let bytes = 0
       request.on("end", () => {
         seen.push({ path: request.url ?? "", headers: request.headers, bytes })
@@ -541,3 +557,47 @@ async function waitFor(check: () => boolean): Promise<void> {
     await Bun.sleep(10)
   }
 }
+
+test("a compressed stream of the hub reaches the window plain, one flushed frame at a time", async () => {
+  // Bug: the bridge asked for no coding, so the Mac app read each hub list
+  // and thread stream plain, 4x to 17x the bytes, on a slow link too. The
+  // risk of the fix: a decoder that holds a flushed frame stalls a live
+  // thread until the next one comes.
+  const second = Promise.withResolvers<void>()
+  const hub = await startTlsHub({
+    answer(_request, response) {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "content-encoding": "br",
+      })
+      const encoder = createBrotliCompress()
+      encoder.pipe(response)
+      encoder.write("event: live\ndata: {}\n\n")
+      encoder.flush(constants.BROTLI_OPERATION_FLUSH)
+      void second.promise.then(() => encoder.end("event: entry\ndata: {}\n\n"))
+    },
+  })
+  try {
+    const answer = await hub.bridge(
+      schemeRequest("/hub/v1/threads/events", { initiator: "app://app" }),
+    )
+    expect(hub.seen[0]?.headers["accept-encoding"]).toBe("br, gzip")
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get("content-encoding")).toBeNull()
+    const reader = answer.body?.getReader()
+    if (reader === undefined) throw new Error("The answer has no body.")
+    const decoder = new TextDecoder()
+    const first = await reader.read()
+    expect(decoder.decode(first.value)).toBe("event: live\ndata: {}\n\n")
+    second.resolve()
+    let rest = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      rest += decoder.decode(value, { stream: true })
+    }
+    expect(rest).toBe("event: entry\ndata: {}\n\n")
+  } finally {
+    await hub.stop()
+  }
+})
