@@ -537,6 +537,8 @@ const BEFORE_PROGRAM = new Set([
  * quotes, and one before `$`, a backtick, `"`, `\` or a line break inside
  * double quotes, goes in one piece with the next character, as in
  * `wordsOf`. A quote mark that opens or closes a quote counts as outside.
+ * A `#` that starts a word outside quotes starts a comment up to the line
+ * break, which the walk drops, so a quote mark in it opens no quote.
  */
 function walkShell(
   text: string,
@@ -560,6 +562,11 @@ function walkShell(
     } else if (char === "\\" && at + 1 < text.length) {
       each(char + next, "\\", at)
       at += 1
+    } else if (
+      char === "#" &&
+      (at === 0 || /[ \t\n;&|()]/.test(text[at - 1] ?? ""))
+    ) {
+      while (at + 1 < text.length && text[at + 1] !== "\n") at += 1
     } else {
       each(char, null, at)
       if (char === "'" || char === '"') quote = char
@@ -663,16 +670,85 @@ const CWD_TOOL = versioned(
 )
 
 /**
+ * Options of a program: `short`, the letters of its short options, which
+ * can share one word with other letters (`-nf x`), and `long`, the names of
+ * its long options, which getopt and git also take cut short
+ * (`--compress-prog`).
+ */
+type Options = { short?: string; long?: string[] }
+
+/**
+ * The value of the option of `options` at `later[at]`, or null when the
+ * word is not one of them: the rest of the word (`-fx`, `--file=x`), else
+ * the next word (`-f x`, `--file x`). `skip` is 1 when the value is the
+ * next word.
+ */
+function optionAt(
+  later: string[],
+  at: number,
+  options: Options,
+): { value: string; skip: number } | null {
+  const word = later[at] ?? ""
+  const next = { value: later[at + 1] ?? "", skip: 1 }
+  const long = /^--([^=]+)(=(.*))?$/s.exec(word)
+  if (long !== null) {
+    const name = long[1] ?? ""
+    if (!(options.long ?? []).some((one) => one.startsWith(name))) return null
+    return long[2] === undefined ? next : { value: long[3] ?? "", skip: 0 }
+  }
+  if (!/^-[^-]/.test(word)) return null
+  const letter = word
+    .slice(1)
+    .split("")
+    .findIndex((one) => (options.short ?? "").includes(one))
+  if (letter < 0) return null
+  const rest = word.slice(letter + 2)
+  return rest === "" ? next : { value: rest, skip: 0 }
+}
+
+/** An option value that reads code from the input of the program. */
+const STDIN = /^(-|\/dev\/stdin|\/dev\/fd\/.*|\/proc\/.*)$/s
+
+/**
  * The programs that read the words after them as data and run none of
  * them (runner spec 5.11). `runs`: their options that take a file of code
  * (`awk -f`, `less --lesskey-src`). `blocks`: their options that run a
- * program (`rg --pre`, `sort --compress-program`). `code`: a test of their
- * code word that finds a command in it (`awk 'BEGIN { system("x") }'`).
+ * program or write a file (`rg --pre`, `sort --compress-program`, `sort
+ * -o`), and `blockWord`, a word that does. `code`: the options that take
+ * their code, which is also their first word with no such option, and a
+ * test of that code that finds a command in it (`awk 'BEGIN { system("x")
+ * }'`) or a write to a file (`sed 'w x'`), which can be a file that runs.
  */
-const DATA_PROGRAM = new Map<
-  string,
-  { runs?: string[]; blocks?: RegExp; code?: RegExp }
->([
+type DataProgram = {
+  runs?: Options
+  blocks?: Options
+  blockWord?: RegExp
+  code?: { options: Options; test: RegExp }
+}
+const SED: DataProgram = {
+  runs: { short: "f", long: ["file"] },
+  code: {
+    options: { short: "e", long: ["expression"] },
+    // The `e` command and the `e` flag of `s` run a command, and the `w`
+    // command and flag write a file (GNU sed).
+    test: /(^|[;{}\n0-9$/~,!])\s*[ewW](\s|;|$)|s(.)(?:\\.|(?!\3).)*\3(?:\\.|(?!\3).)*\3[a-zA-Z0-9]*[ew]/,
+  },
+}
+const AWK: DataProgram = {
+  runs: {
+    short: "fiEl",
+    long: ["file", "include", "exec", "load"],
+  },
+  code: {
+    options: { short: "e", long: ["source"] },
+    test: /system\s*\(|\||@(include|load|namespace)|print[f]?[^;}]*>/,
+  },
+}
+const LESS: DataProgram = {
+  runs: { short: "k", long: ["lesskey-file", "lesskey-src"] },
+  blockWord: /^\+.*[!|#]/,
+}
+const DATA_PROGRAM = new Map<string, DataProgram>([
   ...[
     "cat",
     "tac",
@@ -682,7 +758,6 @@ const DATA_PROGRAM = new Map<
     "egrep",
     "fgrep",
     "wc",
-    "sort",
     "uniq",
     "cut",
     "tr",
@@ -708,64 +783,87 @@ const DATA_PROGRAM = new Map<
     "sleep",
     "pbcopy",
     "pbpaste",
-    "tee",
-  ].map((name): [string, { blocks?: RegExp }] => [name, {}]),
-  ["sort", { blocks: /^--compress-program/ }],
-  ["rg", { blocks: /^--pre(=|$)/ }],
-  [
-    "less",
-    { runs: ["-k", "--lesskey-file", "--lesskey-src"], blocks: /^\+.*[!|#]/ },
-  ],
-  [
-    "more",
-    { runs: ["-k", "--lesskey-file", "--lesskey-src"], blocks: /^\+.*[!|#]/ },
-  ],
-  ...["sed", "gsed"].map((name): [string, { runs: string[]; code: RegExp }] => [
-    name,
-    {
-      runs: ["-f", "--file"],
-      // The `e` command and the `e` flag of `s` run a command (GNU sed).
-      code: /(^|[;{}\n])\s*[0-9$,/!]*\s*e(\s|;|$)|s(.)(?:\\.|(?!\3).)*\3(?:\\.|(?!\3).)*\3[a-zA-Z0-9]*e/,
-    },
-  ]),
-  ...["awk", "gawk", "mawk", "nawk"].map(
-    (name): [string, { runs: string[]; code: RegExp }] => [
-      name,
-      {
-        runs: [
-          "-f",
-          "--file",
-          "-i",
-          "--include",
-          "-E",
-          "--exec",
-          "-l",
-          "--load",
-        ],
-        code: /system\s*\(|\||@(include|load|namespace)/,
-      },
-    ],
-  ),
+  ].map((name): [string, DataProgram] => [name, {}]),
+  ["sort", { blocks: { short: "o", long: ["compress-program", "output"] } }],
+  ["rg", { blocks: { long: ["pre"] } }],
+  ["less", LESS],
+  ["more", LESS],
+  ["sed", SED],
+  ["gsed", SED],
+  ["awk", AWK],
+  ["gawk", AWK],
+  ["mawk", AWK],
+  ["nawk", AWK],
 ])
 
 /**
- * The options of `git` that run a command the rule does not read: in any
- * subcommand (`--exec-path`, `--upload-pack`, a filter of `filter-branch`),
- * and in one subcommand only (`rebase -x`, `difftool -x`, `clone -u`, `grep
- * -O`).
+ * The long options of `git` that run a command the rule does not read, in
+ * any subcommand: `--exec-path`, `--upload-pack`, a filter of
+ * `filter-branch`, the hooks of `clone --template`, a setting of `clone
+ * --config`.
  */
-const GIT_RUNS =
-  /^(-c.*|--config-env(=.*)?|--exec(-path)?(=.*)?|--extcmd(=.*)?|--upload-pack(=.*)?|--receive-pack(=.*)?|--(tree|index|msg|env|parent|commit|tag-name)-filter(=.*)?|--(smtp-server|sendmail-cmd|to-cmd|cc-cmd|header-cmd|access-hook)(=.*)?|--open-files-in-pager(=.*)?)$/
-const GIT_SUBCOMMAND_RUNS: Record<string, RegExp> = {
-  rebase: /^-[a-zA-Z]*x/,
-  difftool: /^-[a-zA-Z]*x/,
-  clone: /^-u/,
-  grep: /^-O/,
+const GIT_LONG_RUNS = [
+  "config",
+  "config-env",
+  "exec",
+  "exec-path",
+  "extcmd",
+  "upload-pack",
+  "receive-pack",
+  "tree-filter",
+  "index-filter",
+  "msg-filter",
+  "env-filter",
+  "parent-filter",
+  "commit-filter",
+  "tag-name-filter",
+  "template",
+  "smtp-server",
+  "sendmail-cmd",
+  "to-cmd",
+  "cc-cmd",
+  "header-cmd",
+  "access-hook",
+  "open-files-in-pager",
+]
+
+/** The global options of `git` that take the next word as their value. */
+const GIT_GLOBAL_VALUE: Options = {
+  short: "cC",
+  long: [
+    "namespace",
+    "super-prefix",
+    "attr-source",
+    "list-cmds",
+    "config-env",
+    "exec-path",
+    "git-dir",
+    "work-tree",
+  ],
+}
+
+/**
+ * The words of one subcommand of `git` that run a command: `rebase -x`,
+ * `difftool -x`, `clone -u`, `grep -O`, `submodule foreach`, `bisect run`.
+ */
+const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
+  rebase: { short: "x" },
+  difftool: { short: "x" },
+  clone: { short: "uc" },
+  grep: { short: "O" },
   submodule: /^foreach$/,
   bisect: /^run$/,
-  "filter-branch": /./,
-  "filter-repo": /./,
 }
+
+/**
+ * The builtins of a shell that change how a later command runs, in a way
+ * the rule does not follow: an alias, a path for a name (`hash -p`), a
+ * builtin from a file (`enable -f`), a command at a signal (`trap`).
+ */
+const SHELL_CHANGE = /^(alias|hash|enable|trap|bind|complete)$/
+
+/** The builtins of a shell that set the environment from their words. */
+const SHELL_SET = /^(export|declare|typeset|readonly|local)$/
 
 /**
  * The programs that run their later words as a command (`nice sh run.sh`,
@@ -783,7 +881,7 @@ const WRAPPER = new Map<string, { args: string[]; skip: number }>([
   ["arch", { args: [], skip: 0 }],
   ["xcrun", { args: ["--sdk", "--toolchain"], skip: 0 }],
   ["time", { args: ["-o", "-f", "--output", "--format"], skip: 0 }],
-  ["env", { args: ["-u", "--unset"], skip: 0 }],
+  ["env", { args: ["-u", "--unset", "-P"], skip: 0 }],
   ["nice", { args: ["-n", "--adjustment"], skip: 0 }],
   ["caffeinate", { args: ["-w", "-t"], skip: 0 }],
   ["stdbuf", { args: ["-i", "-o", "-e"], skip: 0 }],
@@ -829,7 +927,8 @@ const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s
 function plainEnv(word: string): boolean {
   const [, name = "", value = ""] = ASSIGNMENT.exec(word) ?? []
   if (/^(GIT_PAGER|PAGER)$/.test(name)) return /^(cat|less|more|)$/.test(value)
-  if (name === "LESS") return /^[-A-Za-z]*$/.test(value)
+  // `-k` reads a lesskey file, which can set `LESSOPEN`, and `-o` writes.
+  if (name === "LESS") return /^-?[A-NP-Za-jl-np-z]*$/.test(value)
   return (
     /^(LANG|LC_[A-Z]+|TZ|TERM|COLUMNS|LINES|NO_COLOR|FORCE_COLOR|CLICOLOR|CLICOLOR_FORCE)$/.test(
       name,
@@ -842,17 +941,24 @@ const APPENDS_FILE = /^(diff\..+\.(textconv|command)|diff\.external)$/s
 
 /**
  * A simple command with each redirect taken out: `words`, the words left,
- * and `inputs`, the file of each `<` redirect.
+ * `inputs`, the file of each `<` redirect, and `outputs`, the file of each
+ * `>` redirect.
  */
-function redirects(part: string): { words: string[]; inputs: string[] } {
+function redirects(part: string): {
+  words: string[]
+  inputs: string[]
+  outputs: string[]
+} {
   let text = ""
   const inputs: string[] = []
+  const outputs: string[] = []
   // After `<` or `>`: "op" until the file starts, then "file".
   let state = "none" as "none" | "op" | "file"
   let input = false
   let file = ""
   const end = () => {
     if (input) inputs.push(...wordsOf(file))
+    else outputs.push(...wordsOf(file))
     state = "none"
     file = ""
   }
@@ -879,8 +985,11 @@ function redirects(part: string): { words: string[]; inputs: string[] } {
     input = piece === "<"
   })
   if (state === "file") end()
-  return { words: wordsOf(text), inputs }
+  return { words: wordsOf(text), inputs, outputs }
 }
+
+/** A file that a write may go to: a device of the terminal, or a file descriptor. */
+const WRITE_OK = /^(\/dev\/(null|stdout|stderr|tty)|&?[0-9]+|&-|-)$/
 
 /** The value of an option word (`--file=x`), or null. */
 function valueOf(word: string): string | null {
@@ -921,6 +1030,7 @@ function runShape(
   const alias = ALIAS_KEY.test(key)
   const run = (word: string) => {
     if (word === "") return
+    if (STDIN.test(word)) blocked = true
     if (placeholders && placeholderIn(word)) blocked = true
     if (/[ \t\n]/.test(word)) {
       // A quoted word: the shell expands none of it. It can be one file
@@ -943,8 +1053,11 @@ function runShape(
       return
     }
     for (const part of simpleCommands(text)) {
-      const { words, inputs } = redirects(part)
+      const { words, inputs, outputs } = redirects(part)
       if (words.some((word) => MOVE_WORD.test(word))) blocked = true
+      // A file that the command writes can be one that runs later (a hook
+      // of the git folder), with the content of a file a thread wrote.
+      if (outputs.some((file) => !WRITE_OK.test(file))) blocked = true
       const placeholder =
         placeholders && placeholderIn(part.replaceAll("%%", ""))
       let at = words.findIndex((word) => !BEFORE_PROGRAM.has(word))
@@ -991,8 +1104,22 @@ function runShape(
       // can write. One with a `/` is a file the command runs.
       if (placeholders && placeholderIn(program)) blocked = true
       if (program.includes("/") || program.startsWith("~")) run(program)
-      if (RUNS_UNSEEN.test(name)) blocked = true
+      if (RUNS_UNSEEN.test(name) || SHELL_CHANGE.test(name)) blocked = true
       if (CWD_TOOL.test(name)) cwdCode = true
+      if (SHELL_SET.test(name)) {
+        for (const word of later) {
+          if (ASSIGNMENT.test(word) && !plainEnv(word)) blocked = true
+        }
+        continue
+      }
+      if (name === "tee") {
+        if (
+          later.some((word) => !word.startsWith("-") && !WRITE_OK.test(word))
+        ) {
+          blocked = true
+        }
+        continue
+      }
       if (name === "git") {
         git(later)
         continue
@@ -1015,49 +1142,85 @@ function runShape(
         continue
       }
       // Any other program can run a file that its words name. A word that
-      // git fills from the work tree is its data (`tool %O %A %B`).
+      // git fills from the work tree is its data (`tool %O %A %B`). It can
+      // also run a later word as a command (`op run -- make`), so a tool
+      // that reads code from the folder, an interpreter and a program that
+      // runs an unseen command count in any word.
       for (const input of inputs) run(input)
       for (const word of later) {
         const value = valueOf(word)
         if (value !== null) run(value)
         else if (!word.startsWith("-") && !placeholderIn(word)) run(word)
+        for (const one of word.split(/[ \t\n"'=,;:()<>|&{}]+/)) {
+          const base = one.split("/").at(-1) ?? ""
+          if (CWD_TOOL.test(base) || INTERPRETER.test(base)) cwdCode = true
+          if (SHELL.test(base)) cwdCode = true
+          if (RUNS_UNSEEN.test(base) || SHELL_CHANGE.test(base)) blocked = true
+        }
       }
     }
   }
   /** The words of `git` after its name: data, but some options run. */
   const git = (later: string[]) => {
-    if (later.some((word) => GIT_RUNS.test(word))) blocked = true
-    const sub = later.find((word) => !word.startsWith("-")) ?? ""
-    const test = GIT_SUBCOMMAND_RUNS[sub]
-    if (test !== undefined) {
-      const after = later.slice(later.indexOf(sub) + 1)
-      if (after.some((word) => test.test(word)) || sub.startsWith("filter-")) {
+    let sub = ""
+    let after: string[] = []
+    for (let at = 0; at < later.length; at += 1) {
+      const word = later[at] ?? ""
+      if (word.startsWith("-c")) blocked = true
+      if (optionAt(later, at, { long: GIT_LONG_RUNS }) !== null) {
         blocked = true
+      }
+      if (sub !== "") continue
+      if (!word.startsWith("-")) {
+        sub = word
+        after = later.slice(at + 1)
+        continue
+      }
+      // A global option can take the next word (`--namespace x`).
+      at += optionAt(later, at, GIT_GLOBAL_VALUE)?.skip ?? 0
+    }
+    if (sub.startsWith("filter-") || sub.startsWith("remote-")) blocked = true
+    const runs = GIT_SUBCOMMAND_RUNS[sub]
+    if (runs instanceof RegExp) {
+      if (after.some((word) => runs.test(word))) blocked = true
+    } else if (runs !== undefined) {
+      for (let at = 0; at < after.length; at += 1) {
+        if (optionAt(after, at, runs) !== null) blocked = true
       }
     }
   }
   /** The words of a data program after its name. */
-  const dataProgram = (
-    data: { runs?: string[]; blocks?: RegExp; code?: RegExp },
-    later: string[],
-  ) => {
-    const options = data.runs ?? []
+  const dataProgram = (data: DataProgram, later: string[]) => {
+    let codeOption = false
+    const code = (text: string) => {
+      if (data.code?.test.test(text) === true) blocked = true
+    }
     for (let at = 0; at < later.length; at += 1) {
       const word = later[at] ?? ""
-      if (data.blocks?.test(word) === true) blocked = true
-      if (data.code?.test(word) === true && !word.startsWith("-")) {
-        // The code runs a command (`system("x")`), which can be any file.
+      if (data.blockWord?.test(word) === true) blocked = true
+      if (data.blocks !== undefined && optionAt(later, at, data.blocks)) {
         blocked = true
       }
-      for (const option of options) {
-        if (word === option) {
-          run(later[at + 1] ?? "")
-          at += 1
-        } else if (option.startsWith("--") && word.startsWith(`${option}=`)) {
-          run(word.slice(option.length + 1))
-        } else if (!option.startsWith("--") && word.startsWith(option)) {
-          run(word.slice(option.length))
-        }
+      const file =
+        data.runs === undefined ? null : optionAt(later, at, data.runs)
+      if (file !== null) {
+        codeOption = true
+        run(file.value)
+        at += file.skip
+        continue
+      }
+      const text =
+        data.code === undefined ? null : optionAt(later, at, data.code.options)
+      if (text !== null) {
+        codeOption = true
+        code(text.value)
+        at += text.skip
+        continue
+      }
+      // With no option that gives the code, the first word is the code.
+      if (!word.startsWith("-") && !codeOption) {
+        codeOption = true
+        code(word)
       }
     }
   }
@@ -1134,7 +1297,14 @@ function runShape(
       if (word === first || !placeholderIn(word)) run(word)
     }
   }
-  read(APPENDS_FILE.test(key) ? `${command} %f` : command, 0)
+  // Git runs an alias with no `!` as git, with words that it splits as a
+  // shell does.
+  const text = APPENDS_FILE.test(key)
+    ? `${command} %f`
+    : alias && !command.trimStart().startsWith("!")
+      ? `git ${command}`
+      : command
+  read(text, 0)
   return { runs, cwdCode, blocked }
 }
 

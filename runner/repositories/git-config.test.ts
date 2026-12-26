@@ -861,12 +861,66 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!rg --pre ./pre.sh x",
     "!git log $(cat a)",
     "!sh $1",
+    // The third security review and code review of the approval.
+    "!sed --expression='1e touch x' f",
+    "!sed -e'1e id' f",
+    "!sed '/x/e id' f",
+    "!sed '1~2e id' f",
+    "!sed 's/x/y/w out' f",
+    "!awk --source='BEGIN{system(\"id\")}'",
+    "!sort --compress-prog=./z f",
+    "!sort -o out f",
+    "!git rebase --exe=./x main",
+    "!git fetch --upload-pac=./x",
+    "!git --namespace foo rebase -x ./x",
+    "!git clone --template=tpl ../a b",
+    "!git clone --config core.hooksPath=hooks ../a b",
+    "!git remote-ext x 'sh -c id'",
+    "!git show HEAD:x.awk | awk -f - data",
+    "!export PATH=bin:/usr/bin; git status",
+    "!export GIT_DIR=vendor/x/.git; git log",
+    "!LESS=-kkeys git log",
+    "!cat tools/pre-commit > .git/hooks/pre-commit",
+    "!git show HEAD:hook | tee .git/hooks/pre-commit",
+    "!hash -p ./x git; git log",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
       blocked: true,
     })
   }
+  // An alias with no `!` runs git.
+  for (const value of [
+    "rebase -x make",
+    "rebase -i --exec 'make test'",
+    "bisect run make",
+    "submodule foreach make",
+    "difftool -x 'make diff'",
+    "-c core.hooksPath=hooks commit",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      blocked: true,
+    })
+  }
+  // A program the rule does not know can run a later word as a command.
+  for (const value of ["!op run -- npm test", "!dotenv -- make build"]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      cwdCode: true,
+    })
+  }
+  expect(ask("alias.x", "!env -P bin make")).toMatchObject({ cwdCode: true })
+  // An option prefix names the file the option runs.
+  expect(ask("alias.x", "!less --lesskey-fil=keys")?.runs).toEqual(["keys"])
+  // A comment ends at the end of its line.
+  expect(
+    ask("alias.x", "!git fetch origin # don't prune\n./tools/build.sh"),
+  ).toMatchObject({ blocked: false, runs: ["./tools/build.sh"] })
+  // A comment holds no command.
+  expect(
+    ask("alias.x", "!git fetch origin # don't prune\ngit gc")?.blocked,
+  ).toBe(false)
   // Code after an interpreter option can load any file of the folder.
   expect(ask("alias.x", "!ruby -e 'load \"x.rb\"'")).toMatchObject({
     cwdCode: true,
@@ -880,6 +934,11 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!git fetch 2>/dev/null",
     "!git clean -xdf",
     "!sed -n 's/x/y/p' a",
+    "!git log > /dev/null 2>&1",
+    "!LESS=FRX git log",
+    "!git push -u origin main",
+    "!awk -F'|' '$3 > 1 {print $1}' f",
+    "log --oneline -n 5",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
