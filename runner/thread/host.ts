@@ -63,6 +63,7 @@ import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
 import { AskRefused, StartRefused, stoppedResult } from "../queue/types"
+import { failureText } from "../repositories/path"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -684,8 +685,7 @@ const optionRefusal: Refusal = {
 
 const untrustedRefusal: Refusal = {
   code: REFUSAL.folderUntrusted,
-  message:
-    "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+  message: "This folder is not trusted. Trust it on the Mac.",
 }
 
 const missingRefusal: Refusal = {
@@ -769,7 +769,15 @@ function fitting(settings: readonly Setting[]): Setting[] {
 /** The refusal of a folder that the trust rule does not trust. */
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
-  if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.kind === "untrusted") {
+    // A mark covers the folder, and the check names its cause: asking the
+    // owner to trust it again would ask for a mark that is there already.
+    if (trust.failed === undefined) return untrustedRefusal
+    return {
+      code: REFUSAL.folderUntrusted,
+      message: `This folder failed the trust check: ${failureText(trust.failed)}`,
+    }
+  }
   if (trust.kind === "commands") {
     // The text names each key and its file, never the command.
     const shown = fitting(trust.settings)

@@ -72,8 +72,7 @@ export function untrustedCreate(
     state: "refused",
     reason: {
       code: REFUSAL.folderUntrusted,
-      message:
-        "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+      message: "This folder is not trusted. Trust it on the Mac.",
     },
   }
 }

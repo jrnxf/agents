@@ -1,6 +1,6 @@
 # The trust refusal does not tell the owner the reason
 
-Status: open. Found in a review of build 3. Read, not measured.
+Status: done. Measured before the fix: a marked folder with mode 0777 got "This folder is not trusted, or it failed the trust check. Trust it again on the Mac." Now it gets "This folder failed the trust check: another user can write <folder>. ...", and the trust call names the same cause. The test "a marked folder that another user can write asks the owner to trust it" guards it. Each check keeps its first cause in the check state (`fail` in `runner/repositories/path.ts`), so the many boolean checks keep their shape. An ACL failure names the folder of the mark, because the ACL read lists the paths in batches and does not say which one failed.
 
 Spec: [the runner](../spec.md), section 5.11, the repository list and the trust mark.
 
