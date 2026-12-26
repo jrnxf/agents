@@ -1,6 +1,6 @@
 # A failed restart after a good start writes no new restart.failed entry
 
-Status: done in PR 954, as the two lines below say. No test, for the reason under Tests: no real path reaches step 3 today, and the existing test of a row of failed starts still passes.
+Status: done in PR 954. The row ends only at a stored mark that is not `failed` and is newer than the last `restart.failed` entry, so a lost mark write does not push "Failed" twice. The first acceptance item has no test, for the reason under Tests. A thread whose agent is unavailable keeps the mark `failed` through a good start, so for it the row goes on, as for a thread whose last turn failed. The line numbers below are from before PR 954: the code is `markCheckFailed` in `runner/thread/host.ts`.
 
 Spec: [the runner](../spec.md).
 
