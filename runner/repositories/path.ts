@@ -1143,6 +1143,9 @@ function realFile(file: string): string | null {
   }
 }
 
+/** The states of an ask, the worst first. */
+const STATES: Ask["state"][] = ["blocked", "changed", "new", "approved"]
+
 /**
  * The shell setting `one` with what the check finds (`Ask`), on each use
  * (runner spec 5.11). Each path of its words counts from each folder in
@@ -1187,7 +1190,10 @@ function askOf(
   // files that no pin covers: a script imports its neighbours (`json.py`
   // beside a Python script), and a folder runs what it holds. A program
   // that reads code from the folder where it runs (`make`) reads it from a
-  // folder that a thread can write.
+  // folder that a thread can write. A path that is not a file or a folder
+  // (a pipe, a device) has no content to pin: it blocks where a thread can
+  // write it or where the command runs it, and the owner's `/dev/null`
+  // passes.
   const watchedFolder = (folder: string) =>
     follow(folder).ways.some((way) => check.writerOf(way) !== null)
   const blocked =
@@ -1196,7 +1202,8 @@ function askOf(
     (one.cwdCode && [...from].some(watchedFolder)) ||
     files.some(
       (file) =>
-        file.kind === "other" ||
+        (file.kind === "other" &&
+          (file.watched || one.runs.includes(file.word))) ||
         (file.watched &&
           file.kind !== "absent" &&
           one.runs.includes(file.word)),
@@ -1263,15 +1270,31 @@ function ownConfig(
   if (legacy === null) return fail(check, "config", base)
   const named = configPaths(text, homedir(), legacy.addresses)
   if (named.unsafe) return fail(check, "config", base)
+  // A setting that two configs read (a superproject and a submodule) runs
+  // from the folders of each, so its ask holds the files of both, and the
+  // worst state.
   const ask = (one: ShellSetting): boolean => {
-    const has = check.asks.some(
+    const found = askOf(one, from, check)
+    if (found === null) return false
+    const at = check.asks.findIndex(
       (it) =>
         it.key === one.key && it.file === one.file && it.value === one.value,
     )
-    if (has) return true
-    const found = askOf(one, from, check)
-    if (found === null) return false
-    check.asks.push(found)
+    const had = check.asks[at]
+    if (had === undefined) {
+      check.asks.push(found)
+      return true
+    }
+    const files = [
+      ...had.files,
+      ...found.files.filter(
+        (file) => !had.files.some((it) => it.path === file.path),
+      ),
+    ]
+    const state = STATES.find(
+      (state) => had.state === state || found.state === state,
+    )
+    check.asks[at] = { ...had, files, state: state ?? had.state }
     return true
   }
   for (const one of named.asks) if (!ask(one)) return false

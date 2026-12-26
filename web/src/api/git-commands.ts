@@ -54,6 +54,12 @@ export function useRemoveGitCommandApproval() {
       if (macRequest === null) return
       await removeGitCommandApproval(macRequest, id)
     },
-    onSettled: () => client.invalidateQueries({ queryKey: approvalsKey }),
+    // The approval screen keeps its own reads of the commands and of the
+    // approvals (`git-command-approval.tsx`), under the `git-commands` key.
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: approvalsKey }),
+        client.invalidateQueries({ queryKey: ["git-commands"] }),
+      ]),
   })
 }

@@ -1705,6 +1705,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     row: StoredWorktree,
   ): Promise<Receipt> {
     const place = facts.place.folder ?? row.folder
+    // The steps below run git in the main checkout, and the checkout runs
+    // the filters of its config: a repository that the trust rule refuses
+    // gets no git run. The rule of a worktree with no folder is the one of
+    // its main checkout.
+    const trust = options.repositories.trusted(row.folder, row)
+    if (trust.kind !== "trusted") {
+      const receipt = refused(command, trustRefusal(trust))
+      keepReceipt(command, receipt)
+      return receipt
+    }
     // A folder that the owner removed is still listed until a prune.
     await pruneWorktrees(row.main).catch(() => undefined)
     // A crash after the removal and before the row write leaves only the

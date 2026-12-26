@@ -107,9 +107,9 @@ export type GitCommandFile = z.infer<typeof gitCommandFileSchema>
  * One shell setting of the repository of a folder: a command of its git
  * config that is not one of the known tool shapes. `state` is `new` with no
  * approval of this text, `changed` when a file that it names changed after
- * the approval, `approved`, or `blocked` when no approval can take it (git
- * puts a file of the work tree in the place of its program, or it names a
- * path that the runner cannot read). `before` gives each approved text of
+ * the approval, `approved`, or `blocked` when no approval can take it: the
+ * runner cannot tell which files it runs (runner spec 5.11). `before` gives
+ * each approved text of
  * the same file and key that the config no longer holds.
  */
 export const gitCommandSchema = z.looseObject({

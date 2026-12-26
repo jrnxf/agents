@@ -2398,6 +2398,24 @@ describe("a git folder that another thread can write", () => {
     expect(await stale.json()).toMatchObject({ code: "command_changed" })
   })
 
+  // Bug: a setting that two configs read was checked from the folders of
+  // the first config only, so a script beside a submodule went unseen.
+  test("a setting that a submodule reads too counts from the submodule", async () => {
+    const h = harness()
+    const source = repository(tempFolder("runner-trust-shared-source-"))
+    const folder = repository(tempFolder("runner-trust-shared-"))
+    git(folder, "submodule", "add", "-q", source, "sub")
+    const shared = join(tempFolder("runner-trust-shared-config-"), "x.cfg")
+    writeFileSync(shared, "[alias]\n\tx = !sh run.sh\n")
+    git(folder, "config", "include.path", shared)
+    git(join(folder, "sub"), "config", "include.path", shared)
+    writeFileSync(join(folder, "sub", "run.sh"), "true\n")
+    await trust(h, folder)
+    expect(await commandsOf(h, folder)).toMatchObject([
+      { key: "alias.x", state: "blocked" },
+    ])
+  })
+
   // A thread can rewrite a script that an approved command runs, so the
   // runner checks the file at each use (spec 5.11). The refusal names the
   // key, never the file or the command.
@@ -2406,10 +2424,10 @@ describe("a git folder that another thread can write", () => {
     const folder = repository(tempFolder("runner-trust-pinned-"))
     const config = join(folder, ".git", "config")
     mkdirSync(join(folder, "s"))
-    const keys = join(folder, "s", "keys")
+    const keys = join(folder, "s", "skip")
     const later = join(folder, "s", "later.sh")
-    writeFileSync(keys, "#command\nq quit\n")
-    git(folder, "config", "core.pager", `less --lesskey-src=${keys}`)
+    writeFileSync(keys, "^Merge\n")
+    git(folder, "config", "core.pager", `grep -v -f ${keys}`)
     git(folder, "config", "core.editor", `${later} --wait`)
     await trust(h, folder)
     expect((await approveAll(h, folder)).status).toBe(200)
@@ -2417,7 +2435,7 @@ describe("a git folder that another thread can write", () => {
       "accepted",
     )
 
-    writeFileSync(keys, "#command\nq shell\n")
+    writeFileSync(keys, "^Merge\n^fixup\n")
     const changed = create(h.core, folder)
     expect(await h.core.command(changed)).toEqual({
       command: changed.id,
@@ -2440,7 +2458,7 @@ describe("a git folder that another thread can write", () => {
     // The screen read one content, and a thread wrote another before the
     // click: the approval names the hash the owner saw, so it answers 409.
     const seen = await commandsOf(h, folder)
-    writeFileSync(keys, "#command\nq quit\nx shell\n")
+    writeFileSync(keys, "^Merge\n^squash\n")
     const late = await h.socket("/v1/repository-commands", {
       method: "POST",
       body: {

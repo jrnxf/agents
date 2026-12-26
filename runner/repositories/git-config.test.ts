@@ -172,6 +172,13 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/Rewrite.sh",
       // An alias with no `!` runs git, and the path it names counts too.
       "src/main.ts",
+      // Each word after a program that is not a data program may be a file
+      // it runs, and so may each word of a quoted script name.
+      "clean.sh",
+      "example.com",
+      "for",
+      "get",
+      "key",
     ].toSorted(),
     asks: expect.any(Array),
     tools: new Map(),
@@ -808,6 +815,74 @@ test("a wrapper, an option or a pipe does not hide what a shell setting runs", (
     "!sh -c 'git log | less'",
   ]) {
     expect(ask("alias.x", value)).toMatchObject({
+      blocked: false,
+      cwdCode: false,
+    })
+  }
+})
+
+// The rule is an allow list: only a data program reads its words as data
+// (the second security review of the approval).
+test("each word of a program that is not a data program may be a file it runs", () => {
+  const ask = (key: string, value: string) => readOne(key, value).asks[0]
+  const runs = (value: string) => ask("alias.x", value)?.runs ?? []
+  // A program the rule does not know can run a file that any word names.
+  expect(runs("!vim -S session.vim")).toContain("session.vim")
+  expect(runs("!ssh -F ssh.cfg host")).toContain("ssh.cfg")
+  expect(runs('!sqlite3 db ".read x.sql"')).toContain("x.sql")
+  expect(runs("!tool --config=tool.cfg")).toContain("tool.cfg")
+  expect(runs('!sh < "a b.sh"')).toContain("a b.sh")
+  expect(runs('!sh -c -- "sh run.sh"')).toContain("run.sh")
+  expect(runs('!echo "x\\"" ; sh run.sh')).toContain("run.sh")
+  expect(runs("!awk -f prog.awk")).toContain("prog.awk")
+  expect(runs("!less --lesskey-src=keys")).toContain("keys")
+  // A home path runs as the home path git and the shell read.
+  expect(runs("!sh ~/run.sh")).toContain("/h/run.sh")
+  // A data program reads its words as data.
+  expect(runs("!git log -- src/main.ts | grep -v -f skip")).toEqual([])
+  // Each of these runs a command or a file the rule cannot see.
+  for (const value of [
+    "!BASH_ENV=env.sh bash -c true",
+    "!PYTHONPATH=lib python3 x.py",
+    "!env NODE_OPTIONS=--require=./x node y.js",
+    "!PAGER=./pager.sh git log",
+    "!git -c core.pager='sh run.sh' log",
+    "!git --exec-path=. status",
+    "!git rebase -x 'sh run.sh' main",
+    "!git submodule foreach sh run.sh",
+    "!diff <(cat a) b",
+    "!cat <<x",
+    "!sh run*.sh",
+    "!sh x{,}.sh",
+    "!sh ~root/run.sh",
+    "!bash --rcfile rc.sh",
+    "!awk 'BEGIN { system(\"sh run.sh\") }'",
+    "!sed 's/x/sh run.sh/e' a",
+    "!rg --pre ./pre.sh x",
+    "!git log $(cat a)",
+    "!sh $1",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      blocked: true,
+    })
+  }
+  // Code after an interpreter option can load any file of the folder.
+  expect(ask("alias.x", "!ruby -e 'load \"x.rb\"'")).toMatchObject({
+    cwdCode: true,
+  })
+  // Plain aliases stay open to an approval.
+  for (const value of [
+    "!git log -n $1 --oneline",
+    "!git log -n ${1}",
+    "!LANG=C git log",
+    "!PAGER=cat git log",
+    "!git fetch 2>/dev/null",
+    "!git clean -xdf",
+    "!sed -n 's/x/y/p' a",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
       blocked: false,
       cwdCode: false,
     })

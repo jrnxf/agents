@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { FileIcon, FolderIcon, ShieldAlertIcon } from "lucide-react"
 import * as React from "react"
 
+import { gitCommandApprovalsQuery } from "@/api/git-commands"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -179,6 +180,10 @@ function ApprovalBody({
       const next = await client.approveGitCommands(data.folder, picked)
       queries.setQueryData(listKey(folder), next)
       void queries.invalidateQueries({ queryKey: approvalsKey })
+      // Settings lists the approvals too, under its own key.
+      void queries.invalidateQueries({
+        queryKey: gitCommandApprovalsQuery.queryKey,
+      })
       // The thread starts when no command waits, and none is blocked.
       if (shownCommands(next).length === 0) onApproved()
     } catch (failure) {
@@ -457,9 +462,9 @@ function CommandBlock({
       </div>
       {command.state === "blocked" ? (
         <p data-slot="git-command-blocked" className="text-ui text-destructive">
-          {command.unread
-            ? "tiller cannot read the paths that this command names, so no approval can take it."
-            : "Git puts a file of the work tree in the place of its program, so no approval can take it."}
+          tiller cannot tell which files this command runs, so no approval can
+          take it. It may run a file that a thread can write, read code from the
+          folder where it runs, or hide a command in a word.
         </p>
       ) : (
         <Checks command={command} />
