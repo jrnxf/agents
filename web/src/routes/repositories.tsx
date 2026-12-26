@@ -6,6 +6,7 @@ import {
   placeDefault,
   repositoryMode,
   shortAge,
+  TRUST_RUNNER_DOWN,
   trustFolder,
   type AppSettings,
   type RunsOn,
@@ -252,6 +253,13 @@ function useProfileWaits() {
   return React.useMemo(() => new Set(data), [data])
 }
 
+/** The line when the runner does not answer "Trust and add". */
+const ADD_RUNNER_DOWN =
+  "The runner did not answer. Add it again when it answers."
+
+/** The start of the line when the list does not load after an add. */
+const LIST_FAILED = "The list did not load again:"
+
 /**
  * "Add a repository" (thread screens issue 12, item 4): the folder dialog,
  * then "Trust this folder?", then the runner's mark. The new row comes from
@@ -286,13 +294,27 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
         ? ({ kind: "start" } as const)
         : await trustFolder(path, (one) => client.addRepository(one, true))
     setPending(false)
-    void queries.invalidateQueries(protocolRepositoriesQuery)
     if (outcome.kind === "stay") {
       setError(outcome.message)
       return
     }
     setFolder(null)
-    if (outcome.kind === "close") setLine(outcome.message)
+    if (outcome.kind === "close") {
+      setLine(
+        outcome.message === TRUST_RUNNER_DOWN
+          ? ADD_RUNNER_DOWN
+          : outcome.message,
+      )
+    }
+    // The new row comes from the list read again. A read that fails keeps
+    // the last rows and the button, and says so here.
+    await queries.invalidateQueries(protocolRepositoriesQuery)
+    const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
+    if (read?.status === "error") {
+      setLine(
+        `${LIST_FAILED} ${read.error instanceof Error ? read.error.message : String(read.error)}`,
+      )
+    }
   }
 
   return (

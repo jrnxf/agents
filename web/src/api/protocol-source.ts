@@ -89,8 +89,10 @@ export const protocolRepositoriesQuery = queryOptions({
 /**
  * The folders of the runner's list that are on the Mac. Null: the source
  * has no list (a browser app, or a runner older than runner issue 12), or
- * the read failed. The list only adds rows, so a failed read shows the
- * screen without them at once, with no retry, instead of a skeleton.
+ * the first read failed. The list only adds rows, so a failed first read
+ * shows the screen without them at once, with no retry, instead of a
+ * skeleton. A failed read again (after "Trust and add") keeps the last
+ * rows: the caller shows the failure.
  */
 export function useRunnerFolders(): RunnerFolder[] | null | undefined {
   const { data, isError } = useQuery({
@@ -104,7 +106,8 @@ export function useRunnerFolders(): RunnerFolder[] | null | undefined {
             .filter((row) => row.exists)
             .map((row) => ({ folder: row.folder, repository: row.repository })),
   })
-  return hasProtocolSource() && !isError ? data : null
+  if (!hasProtocolSource()) return null
+  return isError && data === undefined ? null : data
 }
 
 /** The archived threads of the protocol source (`archived=only`). */
