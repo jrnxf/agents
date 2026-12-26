@@ -127,6 +127,12 @@ export const threadOwnerSchema = z.looseObject({
   open: z.boolean(),
   /** When the hub last heard from the runner, in ms, or null for never. */
   heardAt: z.number().nullable(),
+  /**
+   * The owner removed the runner from the hub (hub copy spec 5.9): the copy
+   * stays readable, and the hub refuses each new command. A hub of today
+   * leaves it out.
+   */
+  removed: z.boolean().optional(),
 })
 export type ThreadOwner = z.infer<typeof threadOwnerSchema>
 

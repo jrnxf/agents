@@ -40,6 +40,7 @@ import { eventRoutes } from "./routes/events"
 import { findingRoutes } from "./routes/findings"
 import { hookRoutes } from "./routes/hooks"
 import { hubFileRoutes } from "./routes/hub-files"
+import { hubRunnerRoutes } from "./routes/hub-runners"
 import { infoRoutes } from "./routes/info"
 import { machineRoutes } from "./routes/machine"
 import { mailboxRoutes } from "./routes/mailbox"
@@ -285,7 +286,10 @@ export function defaultRoutes(
     ...(deps.line?.routes ?? []),
     ...(deps.line === undefined
       ? []
-      : mailboxRoutes({ db: deps.db, line: deps.line })),
+      : [
+          ...mailboxRoutes({ db: deps.db, line: deps.line }),
+          ...hubRunnerRoutes({ db: deps.db, line: deps.line }),
+        ]),
     ...(deps.hubFiles === undefined
       ? []
       : [

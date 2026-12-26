@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: planned. No task is built.
+Status: in progress. The automation store is built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -34,9 +34,9 @@ Read on 2026-12-25, on `main` at `d2afbb5ec`.
 
 1. The service has a job queue on graphile-worker (`platform/triggers/queue.ts`). The cron lines of the queue come from the agents in code, once, when the queue starts (`crontabFor(registry)`). A row that the owner makes later cannot get a line there.
 2. A reminder of today adds one job for one time, in the same transaction as its row (`add_job` in `platform/db/reminders.ts`, with the job key `reminder:<id>`). A call with the same job key replaces the job.
-3. `platform/triggers/slots.ts` gives the slots of a cron rule in an IANA time zone, across both daylight saving changes (`matchSlot`, `slotsInRange`). Its tests and the schedule tests are 1,425 lines.
+3. `platform/triggers/slots.ts` gives the slots of a cron rule in an IANA time zone, across both daylight saving changes (`matchSlot`, `slotsInRange`). Its tests and the schedule tests are 1,425 lines. An autumn change gives the second pass of a repeated local time as a slot too, with the key of the first. `nextSlots` leaves it out.
 4. The scheduler of today starts one run for each missed slot inside its catch-up window (`handleSlot` in `platform/triggers/schedule.ts`). It does not fold.
-5. `cronstrue` is a dependency (`package.json`) and writes a cron rule in words.
+5. `cronstrue` is a dependency (`package.json`) and writes a cron rule in words. The words hold the time window of the rule.
 6. A thread starts with the `thread.create` command, which names its runner by id, a place, a provider, a model, an optional permission mode and a first message (`chat/protocol/commands.ts`). Only an app sends it today, through `POST /v1/threads/:thread/commands` (`platform/http/routes/mailbox.ts`). The `start` tool of a thread sends it inside the runner (`runner/tools/thread.ts`).
 7. The mailbox of the hub holds a command for a runner whose line is closed, up to 1,000 for each runner, with no expiry (`platform/hub/mailbox.ts`). It can take back a command that waits (`takeBack`). A store takes an optional device id (`platform/db/mailbox.ts`).
 8. A first message names its sender with `from`, which has four kinds: a thread, the watch, a device, and other (`messageFromSchema` in `chat/protocol/schema.ts`). No kind names the service.
@@ -80,7 +80,7 @@ Made on 2026-12-25 and 2026-12-26, in three review pages. Do not reopen them.
 9. Missed runs fold into one catch-up run. A run does not start while the last run of the same automation still works.
 10. The limits: at least 1h between runs, at most 24 runs a day for each automation, at most 20 active automations. The owner can change these defaults in Settings.
 11. Time triggers first. The trigger field takes an event trigger later with no change to the concept. Event text reaches the agent wrapped as untrusted data.
-12. Ten suggestions ship first. A suggestion is data, not code.
+12. Eleven suggestions ship first. A suggestion is data, not code.
 13. The screens, each from an approved mock:
     - The Automations page: a sentence field, then a grid of suggestions, then one list.
     - The form: "Say it, then check it". A sentence leads, then the summary with the next three runs, then each field.
@@ -111,7 +111,7 @@ One table in the service, `automations`.
 | `place` | json, optional | A run: the repository or the folder (`threadPlaceSchema`) |
 | `result` | text: `new_thread`, `continue`, `fresh_session` | A run only. The default is `fresh_session` |
 | `thread` | uuid, optional | The one thread of `continue` and `fresh_session`, once it exists. For a reminder: the thread that gets the line |
-| `provider`, `model`, `effort` | text | A run only |
+| `provider`, `model`, `effort` | text | A run only. `effort` is optional, as in `thread.create` |
 | `permission_mode` | text | A run only (section 5.9) |
 | `quiet` | boolean | A run only. The default is true (section 5.7) |
 | `daily_cap` | integer | A run only. At most the owner's limit (section 5.10) |
@@ -133,16 +133,17 @@ type Trigger =
 ```
 
 - `cron` has five fields. A time window is part of the rule: "every 2 hours on weekdays, 8:00 AM to 6:00 PM" is `0 8-18/2 * * 1-5`.
-- `timeZone` is an IANA name, checked with the same check as `schedule()` of today.
-- `at` is a local date and time with no offset, such as `2027-03-01T09:00`. The zone gives its instant.
-- The words of a rule come from `cronstrue`, then the time window and the zone name ("New York time").
-- The next three times come from `slotsInRange`.
+- `timeZone` is an IANA name, checked with the same check as `schedule()` of today. The check is in `chat/protocol/automation.ts`, and `schedule()` uses it from there. It takes a link name such as `Asia/Kolkata` in a browser too, where the runtime gives back another name for it.
+- A step needs a range or `*` before it (`5-59/10`, not `5/10`), and a step over its field (`*/90` minutes) is refused. The slot engine throws on both.
+- `at` is a local date and time with no offset, such as `2027-03-01T09:00`. The zone gives its instant. A time in 2037 or later is refused, because `slots.ts` knows the clock changes only to the end of 2036.
+- The words of a rule come from `cronstrue`, with its time window, and then the zone name ("New York time").
+- The next three times come from `nextSlots` of `slots.ts`, which reads `slotsInRange`. A rule with no due time at all (30 February) is refused.
 
 ### 5.3 The scheduler
 
 Each active automation has one job in the queue, for its next due time. The job key is `automation:<id>`.
 
-**Arm.** In one transaction: compute the next due time after now with the slot math of `slots.ts`, write `next_at`, and call `add_job` with the job key. A save, a pause, a resume and a delete each arm or remove the job in the same transaction as the row.
+**Arm.** In one transaction: compute the next due time after now with the slot math of `slots.ts`, write `next_at`, and call `add_job` with the job key. A save, a pause, a resume and a delete each arm or remove the job in the same transaction as the row. A restore arms it again. A restore of a "once" automation whose time has passed brings it back paused.
 
 **Fire.** The queue gets one new task, `automation`. Its payload holds only the id. The task:
 
@@ -255,7 +256,7 @@ When the owner answers, the run goes on, and its history line says how long it w
 | Active automations | 20 | Settings, Automations |
 | A reminder | A floor of 1m. No cap, and it does not count as active | |
 
-The service checks a rule at each save: it takes the due times of the next 7 days from the slot math and compares the smallest gap and the largest count for one day. A rule that breaks a limit is refused with a message that gives the number, the reason and the way out: "Every 15 minutes is 96 runs a day. Your limit is one run an hour for each automation, so that runs do not use up your subscription."
+The service checks a rule at each save: it takes the due times of the 7 days before and after the next due time from the slot math and compares the smallest gap and the largest count for one day. So a rule of one day a month shows that whole day, at each time of the save. The gap is between the local times, so an hourly rule passes in the week of a daylight saving change, when two of its due times can be 30m apart. A rule that breaks a limit is refused with a message that gives the number, the reason and the way out: "Every 15 minutes is 96 runs a day. Your limit is one run an hour for each automation, so that runs do not use up your subscription."
 
 Four of eight comparable products use a floor of one hour. No data on the owner's own use exists, so each value is one setting.
 
@@ -266,9 +267,9 @@ Four of eight comparable products use a floor of one hour. No data on the owner'
 | Column | Rule |
 |---|---|
 | `id`, `automation_id` | |
-| `slot_key`, `due_at`, `due_to` | The local slot key, the due time, and the last due time of a folded row |
+| `slot_key`, `due_at`, `due_to` | The local slot key, the due time, and the last due time of a folded row. A "Run now" takes no due time from the schedule, so it has no slot key |
 | `count` | The number of due times in the row. 1 for a run |
-| `outcome` | `ran`, `quiet`, `failed`, `skipped`, `missed`, `waits` |
+| `outcome` | `ran`, `quiet`, `failed`, `skipped`, `missed`, `waits`. Empty until the run ends or asks |
 | `reason` | For `skipped` and `missed`: a code. For `failed`: the cause of the turn |
 | `detail` | One line of at most 200 characters: the reason of a quiet run, or the start of the final answer |
 | `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
@@ -338,7 +339,7 @@ Each screen follows its approved mock. The mocks are not in the repository. Each
 
 | Screen | The decided form |
 |---|---|
-| The Automations page | A sentence field on top ("Describe an automation or a reminder"). Under it the suggestions as a two by two grid with "See all 10". Then one list: a row has an icon, the name, the schedule in words, and the state on the right (the next time as `in 2d`, or Paused, or "Waits on you 2h"). A row that waits on the owner sorts first. A reminder row is lighter than an automation row. The count line reads "5 of 20 active" |
+| The Automations page | A sentence field on top ("Describe an automation or a reminder"). Under it the suggestions as a two by two grid with "See all 11". Then one list: a row has an icon, the name, the schedule in words, and the state on the right (the next time as `in 2d`, or Paused, or "Waits on you 2h"). A row that waits on the owner sorts first. A reminder row is lighter than an automation row. The count line reads "5 of 20 active" |
 | The empty state | The field and the suggestions carry the page. One line teaches the sentence in a thread |
 | The preview and the receipt on the page | Section 5.13. After Enter, the preview becomes the receipt of the new automation, and the list gets its row |
 | The form | "Say it, then check it": the sentence, then the summary with the next three times, then each field in the groups of a settings page. A field that the sentence set and a field that took a default carry different quiet marks |
@@ -363,7 +364,7 @@ The motion, from the design pass: a card or a preview appears with opacity and a
 
 A suggestion is one row of data in a JSON file with a schema: a name, a kind, a prompt, a trigger, a result place and the tools it needs. The file ships with the app. A suggestion fills the sentence field or the form. It makes nothing by itself.
 
-The first ten:
+The first eleven:
 
 | Name | Schedule | Kind |
 |---|---|---|
@@ -377,8 +378,21 @@ The first ten:
 | Remind me to review open pull requests | Every weekday at 4:00 PM | Reminder |
 | Find docs that the code left behind | Mondays at 10:00 AM | Automation |
 | Write the weekly changelog | Fridays at 3:00 PM | Automation |
+| Remove the worktrees of merged branches | Fridays at 5:00 PM | Automation, quiet |
 
 Each one uses only tools that a thread has today: the pull request tools, the thread tools, git and the shell of the folder.
+
+**The worktree suggestion removes things, so its prompt holds these rules.** It works on the repository of its folder only.
+
+1. It removes a worktree only when all of these are true: its branch is merged into the default branch, or its pull request is merged. It has no changed file and no untracked file. It has no commit that the remote does not have. Its last `HEAD` reflog entry is more than 24h old.
+2. It removes with `git worktree remove` and no `--force`, so git refuses a worktree with changes. Then it runs `git worktree prune`. The branch stays.
+3. It never removes the worktree of a tiller thread. An archive of the thread does that, with a snapshot first (runner spec, section 5.12). A removal by hand takes no snapshot and leaves the thread with the refusal `worktree_gone`. It lists such a thread by name instead.
+4. It never removes the main checkout or the worktree that it runs in.
+5. Its result lists each worktree that it removed, and each one that it kept with the reason. With nothing to remove and nothing new to report, the run is quiet.
+
+The age comes from the reflog, not from the time of the index file: `git status` writes the index of each worktree, so each one looks new.
+
+Comparable tools remove a worktree by themselves only when it is clean or archived. Claude Code removes a clean worktree on exit. The Codex app deletes a managed worktree at the archive of its chat, after a snapshot. T3 Code has its cleanup off by default and never removes the worktree of an active session (runner spec, section 2).
 
 ### 5.17 Event triggers, later
 

@@ -355,8 +355,15 @@ export function reduceThreadLog(
       return next
     }
     case "session": {
-      const { type: _, ...state } = frame
-      return { ...log, state }
+      const { type: _, commandsKept, ...state } = frame
+      // A runner that sends the slash command list only when it changes
+      // marks a frame with no list, which keeps the last one.
+      const commands =
+        state.commands ?? (commandsKept ? log.state?.commands : undefined)
+      return {
+        ...log,
+        state: commands === undefined ? state : { ...state, commands },
+      }
     }
     case "live":
       return log.live ? log : { ...log, live: true }

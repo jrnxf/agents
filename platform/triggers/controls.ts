@@ -18,9 +18,9 @@ import {
   parseScheduleId,
   scheduleId,
   scheduleItems,
-  slotsBetween,
   type ScheduleItem,
 } from "./schedule"
+import { nextSlots } from "./slots"
 
 import type { Db } from "../db/pool"
 import type { RunRecord } from "../db/runs"
@@ -120,27 +120,13 @@ export function cronInWords(trigger: {
   return `${words} (${trigger.timeZone})`
 }
 
-/**
- * The next `count` slots after `from`, in order, one for each local key.
- * It looks 2 days ahead, then 30 days, then 366 days, so a daily schedule
- * costs one short scan and a yearly one still has an answer.
- */
+/** The next `count` slots after `from`, in order, one for each local key. */
 export function upcomingSlots(
   trigger: ScheduleTrigger,
   from: number,
   count: number,
 ): LocalSlot[] {
-  let found: LocalSlot[] = []
-  for (const days of [2, 30, 366]) {
-    const seen = new Set<string>()
-    found = slotsBetween(trigger, from, from + days * DAY).filter((slot) => {
-      if (seen.has(slot.key)) return false
-      seen.add(slot.key)
-      return true
-    })
-    if (found.length >= count) break
-  }
-  return found.slice(0, count)
+  return nextSlots(trigger.cron, trigger.timeZone, from, count)
 }
 
 export type ScheduleControls = {

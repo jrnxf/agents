@@ -14,7 +14,14 @@ import { dirname, join } from "node:path"
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
 import { readSetup, type SetupFile } from "../worktrees/setup"
-import { canHoldMark, covers, ownPath, realFolder } from "./path"
+import {
+  canHoldMark,
+  covers,
+  type Failure,
+  failureText,
+  ownPath,
+  realFolder,
+} from "./path"
 import { threadFolders, writerOf } from "./thread-folders"
 
 import type { Repository } from "@jrnxf/tiller/chat/protocol"
@@ -42,12 +49,11 @@ function exists(folder: string): boolean {
  * A mark on the folder would trust more than the owner meant: `/`, the home
  * folder or a folder above it, a folder that holds the temp folder, or a
  * folder that another user owns or each user can write (`canHoldMark`).
+ * The text names the cause and the path that failed.
  */
 export class FolderTooWide extends Error {
-  constructor(folder: string) {
-    super(
-      `${folder} cannot be trusted. It failed the trust check, for example because it is too wide, another user can change a part of it, or it holds a path that is not valid UTF-8.`,
-    )
+  constructor(folder: string, failure: Failure) {
+    super(`${folder} cannot be trusted: ${failureText(failure)}`)
     this.name = "FolderTooWide"
   }
 }
@@ -63,7 +69,7 @@ export class FolderTooWide extends Error {
  */
 export type Trust =
   | { kind: "trusted"; folder: string }
-  | { kind: "untrusted" }
+  | { kind: "untrusted"; failed?: Failure }
   | {
       kind: "exposed"
       folder: string
@@ -214,9 +220,8 @@ export function makeRepositories(
     async add(folder, trust) {
       const real = realFolder(folder)
       if (real === null) throw new FolderMissing(folder)
-      if (!canHoldMark(real, { underHome: false })) {
-        throw new FolderTooWide(folder)
-      }
+      const failure = canHoldMark(real, { underHome: false })
+      if (failure !== null) throw new FolderTooWide(folder, failure)
       const repository = await repositoryOf(real)
       return view(store.putRepository({ folder: real, repository, trust }))
     },
@@ -231,9 +236,8 @@ export function makeRepositories(
           // folder that the owner added.
           const real = realFolder(folder)
           if (real !== folder) throw new FolderMissing(folder)
-          if (!canHoldMark(real, { underHome: false })) {
-            throw new FolderTooWide(folder)
-          }
+          const failure = canHoldMark(real, { underHome: false })
+          if (failure !== null) throw new FolderTooWide(folder, failure)
         }
       }
       const row = store.trustRepository(id, trust)
@@ -328,6 +332,9 @@ export function makeRepositories(
     // A mark that trusts the folder wins, then a thread that can write
     // its git folder, then a shell setting of its repository.
     let asks: (Setting & { value: string })[] | null = null
+    // The cause of the deepest mark that covers the folder and refuses it:
+    // its check is the one nearest the folder.
+    let failed: { cause: Failure; depth: number } | null = null
     for (const row of store.repositories()) {
       if (row.trustedAt === null) continue
       const owned = ownPath(real, row.folder, writer)
@@ -340,11 +347,18 @@ export function makeRepositories(
         }
       }
       if (asks === null && owned.asks !== undefined) asks = owned.asks
+      if (
+        owned.failed !== undefined &&
+        (failed === null || row.folder.length > failed.depth)
+      ) {
+        failed = { cause: owned.failed, depth: row.folder.length }
+      }
     }
     if (exposed !== null) return { kind: "exposed", folder: real, ...exposed }
-    return asks === null
+    if (asks !== null) return { kind: "commands", folder: real, settings: asks }
+    return failed === null
       ? { kind: "untrusted" }
-      : { kind: "commands", folder: real, settings: asks }
+      : { kind: "untrusted", failed: failed.cause }
   }
 
   /**
@@ -373,8 +387,10 @@ export function makeRepositories(
         ...(owned.file === undefined ? {} : { file: owned.file }),
       }
     }
-    return owned.asks === undefined
+    if (owned.asks !== undefined)
+      return { kind: "commands", folder: real, settings: owned.asks }
+    return owned.failed === undefined
       ? { kind: "untrusted" }
-      : { kind: "commands", folder: real, settings: owned.asks }
+      : { kind: "untrusted", failed: owned.failed }
   }
 }

@@ -24,10 +24,11 @@
 import {
   type Command,
   type Receipt,
+  type Refusal,
   waitingFor,
 } from "@jrnxf/tiller/chat/protocol"
 
-import { lockRunner } from "../db/hub-line"
+import { lockLineCredential, lockRunner } from "../db/hub-line"
 import {
   moveMailboxRows,
   readMailbox,
@@ -94,8 +95,21 @@ export type HubMailbox = {
   opened(runner: string): Promise<void>
   /** The line of the runner closed, and no newer line replaced it. */
   closed(runner: string): void
-  /** A receipt came on the line of `runner`. */
-  receipt(runner: string, thread: string, receipt: Receipt): Promise<void>
+  /**
+   * A receipt came on the line of `runner`, proved by `credential`. A
+   * receipt whose credential a removal deleted first moves nothing.
+   */
+  receipt(
+    runner: string,
+    thread: string,
+    receipt: Receipt,
+    credential?: string,
+  ): Promise<void>
+  /**
+   * Answers each wait of these commands, which the removal of their runner
+   * refused (spec 5.9), so no POST waits for a receipt that never comes.
+   */
+  settleRefused(commands: readonly string[], reason: Refusal): void
   /**
    * Calls `listener` when the runner refuses a command whose POST answered
    * `waiting` already: no wait holds it, so the device learns of the refusal
@@ -237,6 +251,11 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
         listeners.add(done)
       })
     },
+    settleRefused(commands, reason) {
+      for (const command of commands) {
+        settle(command, { command, state: "refused", reason })
+      }
+    },
     async takeBack(thread, command) {
       await started
       const result = await moveMailboxRows(
@@ -259,12 +278,17 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
       if (closing) return
       void enqueue(runner, () => drop(runner))
     },
-    async receipt(runner, thread, receipt) {
+    async receipt(runner, thread, receipt, credential) {
       await started
       const result = await moveMailboxRows(
         db,
         { type: "receipt", receipt },
-        { guard: { runner, thread } },
+        {
+          guard: { runner, thread },
+          ...(credential === undefined
+            ? {}
+            : { lock: (tx) => lockLineCredential(tx, credential) }),
+        },
       )
       publish(result)
       // A receipt of a command of another runner, or one that came again,
