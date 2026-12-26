@@ -349,7 +349,7 @@ export const prRerun = defineTool({
 - **Each failed check.** For each workflow run that holds a failed check: `gh run rerun <run id> --failed`.
 - **The limit of 3.** The runner reads the attempt of the workflow run from GitHub (`gh run view <id> --json attempt,status`). At attempt 3 it refuses with "This check ran 3 times on this commit. Tell the owner." GitHub holds the count, so a restart of the runner does not reset it. No data gives the number 3: it is the count of `FIX_TRIES`.
 - **A run that still runs.** GitHub runs a job again only after its whole workflow run ended. The tool says so, as `pr.check_log` does for its log.
-- **A macOS job.** Before the rerun, the runner reads the labels of each job that it runs again (`gh api repos/{owner}/{name}/actions/jobs/{id}`). When a label holds `macos`, the handler asks the owner with an approval card: "Run 2 failed checks of owner/name#421 again?", with the effect "The check desktop runs on a macOS runner. A macOS minute costs about 10 times a Linux minute." With no yes, it runs none again. A rerun of Linux and Windows jobs has no card (section 7.4).
+- **A macOS job.** Before the rerun, the runner lists the jobs of each workflow run with their labels (`gh api repos/{owner}/{name}/actions/runs/{id}/jobs`). A rerun of a job also runs the jobs that need it, which were skipped, so each job that it names or that did not pass counts. When a label holds `macos`, the handler asks the owner with an approval card: "Run 2 failed checks of owner/name#421 again?", with the effect "The check desktop runs on a macOS runner. A macOS minute costs about 10 times a Linux minute." With no yes, it runs none again. A rerun of Linux and Windows jobs has no card (section 7.4).
 - **Auto-fix.** A rerun does not move the head commit. The watch sends one fix notice for each head (`fix_head`), so a rerun that fails again starts no second fix turn.
 - The result: the checks that run again, and the link of each workflow run. The handler asks the watch for a read at once (`poke`).
 
@@ -406,7 +406,7 @@ comments gives what reviewers wrote: the review threads, the reviews and the con
 | `resolveThread(thread, resolved)` | `gh api graphql`, `resolveReviewThread` or `unresolveReviewThread` |
 | `comment(repository, number, body)` | `gh pr comment <n> --body-file=-` |
 | `runOf(repository, run)` | `gh run view <id> --json attempt,status`. The build checks the two field names with `gh run view --json` first |
-| `jobLabels(repository, job)` | `gh api repos/{owner}/{name}/actions/jobs/{id}` |
+| `runJobs(repository, run)` | `gh api repos/{owner}/{name}/actions/runs/{id}/jobs`: the jobs of a run, each with its conclusion and its labels |
 | `rerun(repository, { run } or { job })` | `gh run rerun` |
 
 Each one names `github.com` in `--repo`, has a time limit, and maps a failure to a sentence of the runner, as each method does today. `runner/github/fake-gh.ts` gets the answers for the tests.
