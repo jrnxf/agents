@@ -226,7 +226,10 @@ export type ThreadOwner = {
   path: string
   line: number | null
   resolved: boolean
+  /** GitHub sets it false on a thread that is resolved already. */
   canResolve: boolean
+  /** The sign-in can open the thread again. */
+  canUnresolve: boolean
 }
 
 /** One check run of the head commit, with its job and its workflow run. */
@@ -488,7 +491,7 @@ export const THREADS_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     __typename
     ... on PullRequestReviewThread {
-      id isResolved path line viewerCanResolve
+      id isResolved path line viewerCanResolve viewerCanUnresolve
       pullRequest { number repository { nameWithOwner } }
     }
   }
@@ -804,6 +807,7 @@ export function threadOwnersOf(
       line: lineOf(node.line),
       resolved: node.isResolved === true,
       canResolve: node.viewerCanResolve === true,
+      canUnresolve: node.viewerCanUnresolve === true,
     }
   })
 }

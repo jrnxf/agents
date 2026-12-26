@@ -957,7 +957,7 @@ function reviewState(more: Partial<FakeGhState> = {}): FakeGhState {
       PRRT_a: of,
       PRRT_b: of,
       PRRT_c: of,
-      PRRT_d: of,
+      PRRT_d: { ...of, resolved: true },
       PRRT_other: { repository: "evil/elsewhere", number: 42 },
       PRRT_seven: { repository: REPOSITORY, number: 7 },
     },
@@ -1317,4 +1317,30 @@ test("a long conversation hides the unresolved threads behind a cursor", async (
   expect(value.cursor).toBeUndefined()
   expect(value.conversationLeftOut).toBeGreaterThan(0)
   expect(JSON.stringify(value).length).toBeLessThanOrEqual(30_000)
+})
+
+test("pr.resolve cannot open a resolved thread again, and refuses one that is resolved already", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+
+  const again = await call(s, id, "resolve", {
+    number: 42,
+    threads: ["PRRT_d"],
+  })
+  expect(again.value).toEqual({
+    threads: [{ id: "PRRT_d", resolved: true, already: true }],
+  })
+  expect(resolves(s)).toHaveLength(0)
+
+  const reopened = await call(s, id, "resolve", {
+    number: 42,
+    threads: ["PRRT_d"],
+    resolved: false,
+  })
+  expect(reopened.value).toEqual({
+    threads: [{ id: "PRRT_d", resolved: false }],
+  })
+  expect(resolves(s).map(({ input }) => input)).toEqual([
+    expect.stringContaining("unresolveReviewThread"),
+  ])
 })

@@ -37,7 +37,9 @@ export type FakeGhState = {
       number: number
       path?: string
       line?: number | null
+      resolved?: boolean
       viewerCanResolve?: boolean
+      viewerCanUnresolve?: boolean
     }
   >
   /** The workflow runs by id. */
@@ -133,10 +135,12 @@ function graphqlOfInput(
       return {
         __typename: "PullRequestReviewThread",
         id,
-        isResolved: false,
+        isResolved: one.resolved ?? false,
         path: one.path ?? "src/a.ts",
         line: one.line ?? 1,
-        viewerCanResolve: one.viewerCanResolve ?? true,
+        // As GitHub does: a resolved thread cannot be resolved again.
+        viewerCanResolve: (one.viewerCanResolve ?? true) && !one.resolved,
+        viewerCanUnresolve: one.viewerCanUnresolve ?? true,
         pullRequest: {
           number: one.number,
           repository: { nameWithOwner: one.repository },

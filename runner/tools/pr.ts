@@ -677,14 +677,16 @@ const KEPT_REPLIES = 500
 /**
  * The owner of each id, checked against the pull request of the call (pr
  * review tools spec, rule 3). It throws a refusal for an id of anything
- * else, and for a thread that the sign-in cannot resolve when `resolve`.
+ * else. `target` gives the state that the call sets on a thread, or
+ * undefined: a thread that must change to it and that the sign-in cannot
+ * change is refused. A thread in that state already needs no change.
  */
 async function ownedThreads(
   pulls: PullRequestAccess,
   repository: Repository,
   number: number,
   ids: readonly string[],
-  mustResolve: (id: string) => boolean,
+  target: (id: string) => boolean | undefined,
   signal: AbortSignal,
 ): Promise<Map<string, ThreadOwner>> {
   const owners =
@@ -701,9 +703,15 @@ async function ownedThreads(
         `${quotedName(id)} is no review thread of ${formatRepository(repository)}#${number}. Take the ids from comments.`,
       )
     }
-    if (mustResolve(id) && !owner.canResolve) {
+    const wanted = target(id)
+    if (wanted === true && !owner.resolved && !owner.canResolve) {
       throw new PrRefusal(
         `The sign-in of this Mac cannot resolve the thread ${id}. Leave it to the owner.`,
+      )
+    }
+    if (wanted === false && owner.resolved && !owner.canUnresolve) {
+      throw new PrRefusal(
+        `The sign-in of this Mac cannot open the thread ${id} again. Leave it to the owner.`,
       )
     }
     checked.set(id, owner)
@@ -825,7 +833,10 @@ function postReplies(
       repository,
       number,
       [...seen],
-      (id) => input.replies.some((r) => r.thread === id && r.resolve),
+      (id) =>
+        input.replies.some((r) => r.thread === id && r.resolve)
+          ? true
+          : undefined,
       signal,
     )
     const read = await pulls.github.read(repository, number, signal)
@@ -894,7 +905,10 @@ function postReplies(
       }
       const entry = { thread: one.thread ?? null, url, resolved: false }
       posted.push(entry)
-      if (one.thread !== undefined && one.resolve) {
+      // A thread that is resolved already stays as it is.
+      if (one.thread !== undefined && owners.get(one.thread)?.resolved) {
+        entry.resolved = true
+      } else if (one.thread !== undefined && one.resolve) {
         try {
           await pulls.github.resolveThread(one.thread, true, signal)
           entry.resolved = true
@@ -931,9 +945,21 @@ export const prResolve = defineTool({
       const repository = await repositoryOf(placeOf(context))
       const number = numberOf(pulls, caller.thread, repository, input.number)
       const ids = [...new Set(input.threads)]
-      await ownedThreads(pulls, repository, number, ids, () => true, signal)
-      const threads: { id: string; resolved: boolean }[] = []
+      const owners = await ownedThreads(
+        pulls,
+        repository,
+        number,
+        ids,
+        () => input.resolved,
+        signal,
+      )
+      const threads: { id: string; resolved: boolean; already?: true }[] = []
       for (const id of ids) {
+        // A thread in the state asked for needs no write.
+        if (owners.get(id)?.resolved === input.resolved) {
+          threads.push({ id, resolved: input.resolved, already: true })
+          continue
+        }
         try {
           await pulls.github.resolveThread(id, input.resolved, signal)
         } catch (error) {
