@@ -1,6 +1,6 @@
 # The automation store
 
-Status: built in PR NUMBER. Changed from the plan: the queue call carries no disable comment, because `tiller/no-raw-sql` looks only at `.query()` and an unused comment fails lint. `cronstrue` writes the time window by itself. The limit check reads the due times of the 7 days before and after the next one, and it covers the count of active automations too.
+Status: built in PR 1023. Changed from the plan: the queue call carries no disable comment, because `tiller/no-raw-sql` looks only at `.query()` and an unused comment fails lint. `cronstrue` writes the time window by itself. The limit check reads the due times of the 7 days before and after the next one, and it covers the count of active automations too.
 
 Wave 1. Spec: [automations](../spec.md), sections 5.1, 5.2, 5.3 and 5.10.
 
