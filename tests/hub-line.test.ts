@@ -260,6 +260,7 @@ async function pairingFor(
     },
     // `GET /v1/info` names the hub of the pairing, so the line connects.
     hubIdAt: async () => paired.hub.id,
+    hubId: async () => paired.hub.id,
   }
 }
 

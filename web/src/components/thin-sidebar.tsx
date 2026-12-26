@@ -56,15 +56,18 @@ import {
 } from "@/components/full-list"
 import { type WorkspacePath } from "@/components/nav"
 import { PlaceChip } from "@/components/place-chip"
+import { profileMark, ProfileWaitRows } from "@/components/profile-wait-rows"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
+import { TaskMark } from "@/components/task-mark"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
 import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
 import { reducedMotion } from "@/hooks/use-media-query"
 import { useClockValue } from "@/lib/clock"
 import { keyAria, keyLabel, keyRow } from "@/lib/keys"
+import { repositoryParams } from "@/lib/repository-params"
 import { cn } from "@/lib/utils"
 
 export type SidebarSlots = {
@@ -183,23 +186,34 @@ export function RowStatus({
     statusKey(thinStatusOf(thread.summary, openCard, now)),
   )
   const status = statusOfKey(key)
-  if (status === null) return null
+  // Hub only: the commands of the thread that wait at the hub (hub copy
+  // spec 5.8), next to the state. It sits outside `row-status`, so it stays
+  // in the full sidebar, where `row-status` fades out: part 1 holds the
+  // state, but no part holds the count.
+  const waiting = thread.summary.mailboxWaiting ?? 0
+  if (status === null && waiting === 0) return null
   return (
-    <span
-      data-slot="row-status"
-      data-state={status.state}
-      className={cn(
-        "ml-auto flex shrink-0 items-center gap-1 meta-size num",
-        statusTone[status.state],
+    <span className="ml-auto flex shrink-0 items-center gap-1.5 meta-size num">
+      {waiting > 0 && (
+        <span data-slot="row-waiting" className="text-muted-foreground">
+          {waiting} waiting
+        </span>
       )}
-    >
-      {status.ring && (
+      {status !== null && (
         <span
-          aria-hidden
-          className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
-        />
+          data-slot="row-status"
+          data-state={status.state}
+          className={cn("flex items-center gap-1", statusTone[status.state])}
+        >
+          {status.ring && (
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
+            />
+          )}
+          {status.text}
+        </span>
       )}
-      {status.text}
     </span>
   )
 }
@@ -376,7 +390,10 @@ const ThinRow = React.memo(function ThinRow({
               {engineText(thread)}
             </span>
           </span>
-          <RowStatus thread={thread} openCard={openCard} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <TaskMark tasks={summary.tasks} />
+            <RowStatus thread={thread} openCard={openCard} />
+          </span>
         </span>
         <span className="flex h-5 min-w-0 items-center gap-1.5">
           {kids > 0 && (
@@ -668,7 +685,9 @@ export function ThinSidebar({
         : snapshot.groups,
     [needsOnly, snapshot.groups, snapshot.needsYou],
   )
-  const needsCount = snapshot.needsYou.size
+  // The one count of spec 5.10: threads and waiting run profiles.
+  const needsCount = snapshot.counts.needYou
+  const profileWaits = needsOnly ? snapshot.profileWaits : []
   const navigate = useNavigate()
   const banded = fullList?.mounted ?? false
   const full = fullList?.full ?? false
@@ -780,8 +799,13 @@ export function ThinSidebar({
   }, [groups, folds, trees, childFolds.folds])
   // A fold that hides the marked row moves the mark to the folded parent, so
   // the keys never act on a row that is not in view.
+  // The keys mark the waiting profiles first, as they show above the list.
+  const markRows = React.useMemo(
+    () => [...profileWaits.map(profileMark), ...rowIds],
+    [profileWaits, rowIds],
+  )
   const markHidden = React.useMemo(() => {
-    if (mark === null || rowIds.includes(mark)) return null
+    if (mark === null || markRows.includes(mark)) return null
     for (const group of groups) {
       if (folds.has(group.key)) continue
       const parent = foldedAncestor(
@@ -792,7 +816,7 @@ export function ThinSidebar({
       if (parent !== null) return parent
     }
     return null
-  }, [mark, rowIds, groups, folds, trees, childFolds.folds])
+  }, [mark, markRows, groups, folds, trees, childFolds.folds])
   if (markHidden !== null) setMark(markHidden)
   // The folded parent that holds the open thread gets a quiet mark.
   const holdsSelected = React.useMemo(() => {
@@ -818,8 +842,14 @@ export function ThinSidebar({
   const openRow = React.useCallback(
     (id: string) => {
       onNavigate?.()
+      const wait = profileWaits.find((one) => profileMark(one) === id)
       const go = () =>
-        void navigate({ to: "/threads/$threadId", params: { threadId: id } })
+        void (wait === undefined
+          ? navigate({ to: "/threads/$threadId", params: { threadId: id } })
+          : navigate({
+              to: "/repositories/$owner/$name",
+              params: repositoryParams(wait.repository),
+            }))
       if (full && shrink !== undefined && !reducedMotion()) {
         shrink(go)
         return
@@ -827,7 +857,7 @@ export function ThinSidebar({
       shrink?.()
       go()
     },
-    [full, navigate, onNavigate, shrink],
+    [full, navigate, onNavigate, shrink, profileWaits],
   )
   const close = React.useCallback(() => shrink?.(), [shrink])
   const rowActions = useRowActions()
@@ -841,7 +871,7 @@ export function ThinSidebar({
   useFullListKeys({
     snooze: snoozeRow,
     active: full,
-    rows: rowIds,
+    rows: markRows,
     mark,
     setMark,
     open: openRow,
@@ -873,10 +903,18 @@ export function ThinSidebar({
     [indexOfKey],
   )
   // The top of the list in the nav, under the "Needs you" row.
+  // The waiting profile rows above it come and go with the filter, with no
+  // new list, so the top is read again when they change.
   const [listTop, setListTop] = React.useState(0)
+  const listNode = React.useRef<HTMLDivElement | null>(null)
   const listRef = React.useCallback((node: HTMLDivElement | null) => {
+    listNode.current = node
     if (node !== null) setListTop(node.offsetTop)
   }, [])
+  React.useLayoutEffect(() => {
+    const node = listNode.current
+    if (node !== null) setListTop(node.offsetTop)
+  }, [profileWaits])
   const estimateSize = React.useCallback(
     (index: number) => estimateOf(items[index]),
     [items],
@@ -898,6 +936,13 @@ export function ThinSidebar({
   const virtualItems = virtualizer.getVirtualItems()
   React.useLayoutEffect(() => {
     scrollToRow.current = (id) => {
+      const profile = navRef.current?.querySelector(
+        `[data-slot="profile-wait-row"][data-mark="${CSS.escape(id)}"]`,
+      )
+      if (profile !== null && profile !== undefined) {
+        profile.scrollIntoView({ block: "nearest" })
+        return
+      }
       const find = () =>
         navRef.current?.querySelector(
           `[data-slot="thin-row"][data-thread="${CSS.escape(id)}"]`,
@@ -1040,10 +1085,19 @@ export function ThinSidebar({
             </span>
           )}
         </button>
+        {snapshot.loaded && (
+          <ProfileWaitRows
+            waits={profileWaits}
+            mark={full ? mark : null}
+            onOpen={full ? openRow : undefined}
+            onNavigate={onRowNavigate}
+          />
+        )}
         {!snapshot.loaded ? (
           <SkeletonRows />
         ) : groups.length === 0 ? (
-          slots.quiet !== true && (
+          slots.quiet !== true &&
+          profileWaits.length === 0 && (
             <p
               data-slot="sidebar-empty"
               className="px-2 py-1 text-xs text-muted-foreground"

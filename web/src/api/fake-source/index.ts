@@ -22,6 +22,7 @@ import { entryLimit } from "./fixtures/entry-limit"
 import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { ownerCases } from "./fixtures/owner-cases"
+import { ownerGit, ownerGitAsleep } from "./fixtures/owner-git"
 import { plans } from "./fixtures/plan"
 import {
   panelChild,
@@ -31,6 +32,7 @@ import {
 import { questions } from "./fixtures/questions"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
+import { taskThreads } from "./fixtures/tasks"
 import { untitled } from "./fixtures/untitled"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
@@ -39,7 +41,7 @@ import { listModule } from "./list"
 import { mailboxModule } from "./mailbox"
 import { FAKE_SOURCE_MARK } from "./mark"
 import { providersModule } from "./providers"
-import { repositoriesModule, trustAll } from "./repositories"
+import { repositoriesModule, setRepository, trustAll } from "./repositories"
 import { searchModule } from "./search"
 import { settingsModule } from "./settings"
 import { makeFakeStore, runnerState, type FakeStore } from "./store"
@@ -100,6 +102,11 @@ export const fixtures: FakeFixture[] = [
   testsChild,
   // The size limit of an entry (thread protocol issue 15).
   entryLimit,
+  // The owner's git buttons (owner git issue 05).
+  ownerGit,
+  ownerGitAsleep,
+  // The background tasks of the agent (thread screens issue 13).
+  ...taskThreads,
 ]
 
 /** The id of the fake runner. */
@@ -112,6 +119,11 @@ export type FakeSource = {
   store: FakeStore
   /** Marks each folder, so a check starts a thread with no trust step. */
   trustAll(): void
+  /** Gives a folder a mark and a setup script, for a dev check. */
+  setRepository(
+    folder: string,
+    options: Parameters<typeof setRepository>[2],
+  ): void
   mark: typeof FAKE_SOURCE_MARK
 }
 
@@ -128,6 +140,12 @@ export function loadFixture(
     can: { ...state.can, ...fixture.can },
     ...(fixture.reason === undefined ? {} : { reason: fixture.reason }),
     ...(fixture.changes === undefined ? {} : { changes: fixture.changes }),
+    ...(fixture.mailbox === undefined ? {} : { mailbox: fixture.mailbox(now) }),
+    ...(fixture.lineOpen === undefined
+      ? {}
+      : {
+          owner: { runner: store.runner, open: fixture.lineOpen, heardAt: now },
+        }),
   })
   const first = fixture.lines[0]?.ago ?? 0
   store.append(
@@ -159,6 +177,7 @@ export function createFakeSource(
     mark: FAKE_SOURCE_MARK,
     store,
     trustAll: () => trustAll(store),
+    setRepository: (folder, options) => setRepository(store, folder, options),
     async fetch(request) {
       const url = new URL(request.url)
       if (url.pathname !== "/v1/info") {

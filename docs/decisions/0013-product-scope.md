@@ -57,3 +57,5 @@ Each line is a detail that broke in a phone app of another tool:
 ## What can reverse a line
 
 A part of decision 2 comes back when the owner's own use asks for it. Decision 6 changes only with a goal for many users.
+
+Decision [0021](0021-automations.md) brought one part of decision 2 back on 2026-12-26: automations, on the one job queue of the service.

@@ -25,6 +25,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import * as React from "react"
+import { flushSync } from "react-dom"
 
 import { LINK_SCHEME } from "../../../desktop/contract"
 import { useThreadList, useThreadListValue } from "@/app/thread-list"
@@ -184,8 +185,12 @@ export function RowMenu({ thread }: { thread: ListThread }) {
     if (!(row instanceof HTMLElement)) return
     // A touch has no hover: its tap on the plain button mounts the menu
     // open, so the button does not change under the finger.
+    // A pointer enter is a continuous event, so React draws the swap in a
+    // later task. A press that lands before that task goes to the plain
+    // button, and its release goes to the new one: the click is lost.
+    // flushSync draws the swap before the press can come.
     const onEnter = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") setArmed(true)
+      if (event.pointerType !== "touch") flushSync(() => setArmed(true))
     }
     const onFocus = (event: FocusEvent) => {
       const button = trigger.current
