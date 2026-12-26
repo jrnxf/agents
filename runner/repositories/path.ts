@@ -1183,16 +1183,22 @@ function askOf(
     }
   }
   const real = realFile(one.file)
-  // A folder that a thread can write and that the command runs (`python3
-  // ./app` runs `app/__main__.py`) holds files that no pin covers.
+  // A file that a thread can write and that the command runs loads more
+  // files that no pin covers: a script imports its neighbours (`json.py`
+  // beside a Python script), and a folder runs what it holds. A program
+  // that reads code from the folder where it runs (`make`) reads it from a
+  // folder that a thread can write.
+  const watchedFolder = (folder: string) =>
+    follow(folder).ways.some((way) => check.writerOf(way) !== null)
   const blocked =
     one.blocked ||
     real === null ||
+    (one.cwdCode && [...from].some(watchedFolder)) ||
     files.some(
       (file) =>
         file.kind === "other" ||
         (file.watched &&
-          file.kind === "folder" &&
+          file.kind !== "absent" &&
           one.runs.includes(file.word)),
     )
   const pins = real === null ? null : check.approved(real, one.key, one.value)
@@ -1281,6 +1287,7 @@ function ownConfig(
           ...one,
           paths: [program],
           runs: [program],
+          cwdCode: false,
           unread: false,
           placeholders: [],
           blocked: false,

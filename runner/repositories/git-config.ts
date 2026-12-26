@@ -87,6 +87,11 @@ export type ShellSetting = CommandSetting & {
    * path, and a script that an interpreter runs (`runShape`).
    */
   runs: string[]
+  /**
+   * True when a program of the command reads code from the folder where it
+   * runs, with no word that names the file (`make`, `npm`, `python3 -c`).
+   */
+  cwdCode: boolean
   unread: boolean
   placeholders: string[]
   blocked: boolean
@@ -516,11 +521,6 @@ function placeholdersOf(key: string, command: string): string[] {
 /** The words that a shell skips before the program of a command. */
 const BEFORE_PROGRAM = new Set([
   "!",
-  "exec",
-  "command",
-  "env",
-  "nohup",
-  "time",
   "if",
   "then",
   "else",
@@ -560,94 +560,300 @@ function simpleCommands(command: string): string[] {
   return parts.map((one) => one.trimStart().replace(/^!/, ""))
 }
 
-/**
- * The programs that run the file or the code they get as their first
- * word that is not an option, from the folder where they run when it has
- * no `/` (`sh run.sh`, `python3 app`, `. ./env.sh`).
- */
-const INTERPRETER =
-  /^(sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|busybox|python[0-9.]*|pypy[0-9]*|node|nodejs|bun|deno|perl[0-9.]*|ruby|php[0-9.]*|lua[0-9.]*|luajit|tclsh|wish|osascript|Rscript|[gmn]?awk|source|\.|eval|xargs)$/
+/** A name with an optional version (`python3.12`, `bash5`). */
+const versioned = (names: string) =>
+  new RegExp(String.raw`^(${names})([0-9][0-9.]*)?$`)
 
-/** The options of an interpreter whose next word is code or a file it runs. */
-const CODE_OPTION = /^(-[a-zA-Z]*[cefrm]|--eval|--command|--file|--module)$/
+/** The shells: their `-c` code is a command the rule reads again. */
+const SHELL = versioned("sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh")
+
+/**
+ * The programs that run a file or code they get as words, from the folder
+ * where they run when the file has no `/` (`sh run.sh`, `python3 app`,
+ * `. ./env.sh`).
+ */
+const INTERPRETER = versioned(
+  "sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh|python|pypy|node|nodejs|perl|ruby|php|lua|luajit|tclsh|wish|osascript|Rscript|awk|gawk|mawk|nawk|java|source|\\.|eval",
+)
+
+/**
+ * The interpreters that load code from the folder where they run when they
+ * get code or a module with no file: `python3 -c` and `-m` put that folder
+ * first on the import path, as `node -e`, `lua -e` and `php -r` do.
+ */
+const CWD_IMPORT = versioned("python|pypy|node|nodejs|lua|luajit|php")
+
+/**
+ * The programs that read code or a task list from the folder where they
+ * run, with no word that names the file: `make` reads the `Makefile`,
+ * `npm` and `bun` the `package.json`, `cargo` a `build.rs`.
+ */
+const CWD_TOOL = versioned(
+  "make|gmake|bmake|just|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|cargo|go|rake|bundle|gradle|gradlew|mvn|ant|uv|uvx|poetry|pipenv|pip|tox|nox|mise|direnv|task|invoke|composer|mix|dotnet|swift|sbt|lein|stack|cabal",
+)
+
+/**
+ * The programs that run their later words as a command (`nice sh run.sh`,
+ * `env -i ./x`, `busybox sh x`): `args`, the options that take the next
+ * word, and `skip`, the count of words before the command.
+ */
+const WRAPPER = new Map<string, { args: string[]; skip: number }>([
+  ["exec", { args: ["-a"], skip: 0 }],
+  ["command", { args: [], skip: 0 }],
+  ["builtin", { args: [], skip: 0 }],
+  ["nohup", { args: [], skip: 0 }],
+  ["setsid", { args: [], skip: 0 }],
+  ["unbuffer", { args: [], skip: 0 }],
+  ["busybox", { args: [], skip: 0 }],
+  ["arch", { args: [], skip: 0 }],
+  ["time", { args: ["-o", "-f", "--output", "--format"], skip: 0 }],
+  ["env", { args: ["-u", "--unset"], skip: 0 }],
+  ["nice", { args: ["-n", "--adjustment"], skip: 0 }],
+  ["caffeinate", { args: ["-w", "-t"], skip: 0 }],
+  ["stdbuf", { args: ["-i", "-o", "-e"], skip: 0 }],
+  ["ionice", { args: ["-c", "-n", "-p"], skip: 0 }],
+  ["timeout", { args: ["-s", "--signal", "-k", "--kill-after"], skip: 1 }],
+  ["gtimeout", { args: ["-s", "--signal", "-k", "--kill-after"], skip: 1 }],
+  ["chrt", { args: [], skip: 1 }],
+  ["taskset", { args: [], skip: 1 }],
+])
+
+/**
+ * The programs that run a command the text does not hold: from their input
+ * (`xargs`, `parallel`), as another user (`sudo`, `doas`, `su`), or from a
+ * string (`env -S`, `watch`, `flock -c`).
+ */
+const RUNS_UNSEEN =
+  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch)$/
+
+/** The options of an interpreter that load more code from a folder. */
+const LOAD_OPTION =
+  /^(-[IMr].*|--require(=.*)?|--import(=.*)?|--loader(=.*)?|--experimental-loader(=.*)?|--preload(=.*)?|-cp|-classpath|--class-path(=.*)?)$/
 
 /**
  * The options that make a command run in another folder, so a relative path
  * of the text would count from a folder that the check does not know.
  */
 const MOVE_WORD =
-  /^(cd|pushd|popd|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--directory(=.*)?|--chdir(=.*)?)$/
+  /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--directory(=.*)?|--chdir(=.*)?|-exec|-execdir|-ok|-okdir)$/
 
 /** The keys whose program git gives the file of the work tree as its last word. */
 const APPENDS_FILE = /^(diff\..+\.(textconv|command)|diff\.external)$/s
 
 /**
+ * A simple command with each redirect taken out: `words`, the words left,
+ * and `inputs`, the file of each `<` redirect, which an interpreter with no
+ * script reads as its code (`sh < run.sh`, `sh 0<run.sh`).
+ */
+function redirects(part: string): { words: string[]; inputs: string[] } {
+  let text = ""
+  const inputs: string[] = []
+  let quote: string | null = null
+  for (let at = 0; at < part.length; at += 1) {
+    const char = part[at] ?? ""
+    if (quote !== null) {
+      if (char === quote) quote = null
+      text += char
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      text += char
+      continue
+    }
+    if (char === "\\") {
+      text += char + (part[at + 1] ?? "")
+      at += 1
+      continue
+    }
+    if (char !== "<" && char !== ">") {
+      text += char
+      continue
+    }
+    // The digits of a file descriptor before the redirect go with it.
+    text = text.replace(/[0-9]+$/, "")
+    let next = at
+    while (/[<>&]/.test(part[next + 1] ?? "")) next += 1
+    while (/[ \t]/.test(part[next + 1] ?? "")) next += 1
+    let target = ""
+    while (next + 1 < part.length && !/[\s<>]/.test(part[next + 1] ?? "")) {
+      next += 1
+      target += part[next] ?? ""
+    }
+    if (char === "<" && part[at + 1] !== "<") {
+      inputs.push(...wordsOf(target))
+    }
+    text += " "
+    at = next
+  }
+  return { words: wordsOf(text), inputs }
+}
+
+/**
  * How the command `command` of the key `key` runs files (runner spec
- * 5.11). `runs`: each word in the place of a program (`BEFORE_PROGRAM`
- * and `NAME=value` words skipped), and each word that an interpreter runs:
- * its first word that is not an option, or the word after an option that
- * takes code or a file (`sh -c`, `awk -f`). `scripts`: the words that an
- * interpreter runs, which name a file from the folder where the command
- * runs even with no `/`, and the files of a Python module. `blocked`: no
- * approval can take the command, as it runs a file that the check cannot
- * pin. That is a placeholder that git fills with a file of the work tree
- * in a place that runs (`%f`, `sh %f`, `sh < %f`, and an interpreter as the
- * program of a key whose program gets that file as its last word), or a
+ * 5.11). `runs`: each word in a place that runs: the program, each word
+ * after a wrapper (`nice`, `env`), and each word that an interpreter runs.
+ * That is its first word when no option comes before it, else each word
+ * that is not an option, as an option can take the next word, and the file
+ * of a `<` redirect. `scripts`: the words of `runs` that name a file from
+ * the folder where the command runs even with no `/`, and the files of a
+ * Python module. `cwdCode`: a program reads code from the folder where it
+ * runs with no word that names it (`make`, `python3 -c`). `blocked`: no
+ * approval can take the command, as the rule cannot know what it runs: a
+ * placeholder that git fills with a file of the work tree in a place that
+ * runs or after code (`%f`, `sh %f`, `sh -c '...' %f`), an interpreter that
+ * reads its code from a pipe, a word with a `$` or a backtick in a place
+ * that runs, an option that loads more code (`perl -Ilib`), a program that
+ * runs a command from its input or as another user (`xargs`, `sudo`), or a
  * move to another folder (`cd`, `git -C`), from which each relative path of
  * the text counts.
  */
 function runShape(
   key: string,
   command: string,
-): { runs: Set<string>; scripts: string[]; blocked: boolean } {
+): {
+  runs: Set<string>
+  scripts: string[]
+  cwdCode: boolean
+  blocked: boolean
+} {
   const runs = new Set<string>()
   const scripts: string[] = []
+  let cwdCode = false
   let blocked = false
   const placeholders = PLACEHOLDER_KEY.test(key) || APPENDS_FILE.test(key)
-  const text = APPENDS_FILE.test(key) ? `${command} %f` : command
-  for (const part of simpleCommands(text)) {
-    const words = wordsOf(part)
-    if (words.some((word) => MOVE_WORD.test(word))) blocked = true
-    const at = words.findIndex(
-      (word) =>
-        !BEFORE_PROGRAM.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/s.test(word),
-    )
-    const program = words[at]
-    if (program === undefined) continue
-    runs.add(program)
-    const ran = [program]
-    if (INTERPRETER.test(program.split("/").at(-1) ?? "")) {
-      // A redirect gives the interpreter its code on its input.
-      if (placeholders && /<[^<]*%[A-Za-z]/.test(part.replaceAll("%%", ""))) {
-        blocked = true
-      }
-      for (let next = at + 1; next < words.length; next += 1) {
-        const word = words[next] ?? ""
-        if (CODE_OPTION.test(word)) {
-          const code = words[next + 1]
-          if (code !== undefined) ran.push(code)
-          if (word.endsWith("m") || word === "--module") {
-            const module = (code ?? "").replaceAll(".", "/")
-            scripts.push(`${module}.py`, module)
-            runs.add(`${module}.py`).add(module)
-          } else if (code !== undefined) {
-            scripts.push(code)
-            runs.add(code)
-          }
-          break
-        }
-        if (word.startsWith("-")) continue
-        ran.push(word)
-        scripts.push(word)
-        runs.add(word)
-        break
-      }
-    }
-    if (placeholders && ran.some((word) => placeholderIn(word))) blocked = true
+  const run = (word: string, script: boolean) => {
+    runs.add(word)
+    if (script) scripts.push(word)
+    // Code with a space can hold a `$` (`awk '{print $1}'`).
+    if (/[$`]/.test(word) && !/\s/.test(word)) blocked = true
+    if (placeholders && placeholderIn(word)) blocked = true
   }
+  const read = (text: string, depth: number) => {
+    // A shell in a shell in a shell: the rule stops reading.
+    if (depth > 4) {
+      blocked = true
+      return
+    }
+    for (const part of simpleCommands(text)) {
+      const { words, inputs } = redirects(part)
+      if (words.some((word) => MOVE_WORD.test(word))) blocked = true
+      const placeholder =
+        placeholders && placeholderIn(part.replaceAll("%%", ""))
+      let at = words.findIndex(
+        (word) =>
+          !BEFORE_PROGRAM.has(word) && !/^[A-Za-z_][A-Za-z0-9_]*=/s.test(word),
+      )
+      if (at < 0) continue
+      // A wrapper runs the command in its later words (`nice -n 5 sh x`).
+      let name = (words[at] ?? "").split("/").at(-1) ?? ""
+      for (let wrapper = WRAPPER.get(name); wrapper !== undefined;) {
+        run(words[at] ?? "", false)
+        if (
+          name === "env" &&
+          words.some((word) => /^(-S|--split)/.test(word))
+        ) {
+          blocked = true
+        }
+        let next = at + 1
+        let skip = wrapper.skip
+        for (; next < words.length; next += 1) {
+          const word = words[next] ?? ""
+          if (wrapper.args.includes(word)) next += 1
+          else if (word.startsWith("-")) continue
+          else if (/^[A-Za-z_][A-Za-z0-9_]*=/s.test(word)) continue
+          else if (skip > 0) skip -= 1
+          else break
+        }
+        at = next
+        name = (words[at] ?? "").split("/").at(-1) ?? ""
+        wrapper = WRAPPER.get(name)
+      }
+      if (at >= words.length) continue
+      run(words[at] ?? "", false)
+      if (RUNS_UNSEEN.test(name)) blocked = true
+      if (CWD_TOOL.test(name)) cwdCode = true
+      if (!INTERPRETER.test(name)) continue
+      if (name === "eval") {
+        read(words.slice(at + 1).join(" "), depth + 1)
+        if (placeholder) blocked = true
+        continue
+      }
+      interpreter(name, words.slice(at + 1), inputs, placeholder, depth)
+    }
+  }
+  const interpreter = (
+    name: string,
+    later: string[],
+    inputs: string[],
+    placeholder: boolean,
+    depth: number,
+  ) => {
+    const shell = SHELL.test(name)
+    const awk = /^[gmn]?awk/.test(name)
+    const isCode = (word: string) =>
+      shell
+        ? /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word)
+        : /^(-[a-zA-Z]*[cefmp]|--eval|--command|--file|--module|--print)$/.test(
+            word,
+          )
+    // `sh -s` and `-` read the code from the input.
+    if (later.includes("-")) blocked = true
+    if (shell && later.some((word) => /^-[a-zA-Z]*s/.test(word))) {
+      blocked = true
+    }
+    if (!shell && later.some((word) => LOAD_OPTION.test(word))) blocked = true
+    if (later.some((word) => /@(include|load)\b/.test(word))) cwdCode = true
+    const code = later.findIndex(isCode)
+    if (code >= 0) {
+      // The code is in the text. A shell gets it read again, and each later
+      // word can be a file that the code runs (`sh -c '. "$0"' x`).
+      if (placeholder) blocked = true
+      const option = later[code] ?? ""
+      const body = later[code + 1] ?? ""
+      if (shell) read(body, depth + 1)
+      else if (option.endsWith("m") || option === "--module") {
+        const module = body.replaceAll(".", "/")
+        run(`${module}.py`, true)
+        run(module, true)
+        if (CWD_IMPORT.test(name)) cwdCode = true
+      } else if (option.endsWith("f") || option === "--file") run(body, true)
+      else {
+        if (CWD_IMPORT.test(name)) cwdCode = true
+        // Code with no space or `$` may be a file the option takes.
+        if (!/[\s$`]/.test(body)) run(body, true)
+      }
+      for (const word of later.slice(code + 2)) {
+        if (!word.startsWith("-")) run(word, true)
+      }
+      return
+    }
+    const plain = later.filter((word) => !word.startsWith("-"))
+    if (plain.length === 0 && inputs.length === 0) {
+      // No script and no redirect: the code comes from a pipe.
+      blocked = true
+      return
+    }
+    for (const input of inputs) run(input, true)
+    const first = later[0]
+    if (first !== undefined && !first.startsWith("-")) {
+      // No option before the script: the later words are its data. Awk
+      // takes its code there.
+      if (!/\s/.test(first)) run(first, true)
+      else if (!awk) blocked = true
+      return
+    }
+    // An option can take the next word, so each word may be the script.
+    if (placeholder) blocked = true
+    for (const word of plain) {
+      if (!/\s/.test(word)) run(word, true)
+      else if (shell) blocked = true
+    }
+  }
+  read(APPENDS_FILE.test(key) ? `${command} %f` : command, 0)
   return {
     runs,
-    // A placeholder, an option and a word with a `$` name no file to pin.
+    // A placeholder, an option and a word with a space name no file to pin.
     scripts: scripts.filter(
       (word) =>
         word !== "" &&
@@ -656,6 +862,7 @@ function runShape(
         !/[$`]/.test(word) &&
         !placeholderIn(word),
     ),
+    cwdCode,
     blocked,
   }
 }
@@ -899,6 +1106,7 @@ export function configPaths(
           value,
           paths: [...mine],
           runs: [...mine].filter((word) => shape.runs.has(word)),
+          cwdCode: shape.cwdCode,
           unread,
           placeholders: placeholdersOf(key, value),
           blocked: shape.blocked,

@@ -759,3 +759,57 @@ test("a shell setting that moves or feeds a placeholder to a shell is blocked", 
   expect(ask("diff.x.textconv", "sh")).toMatchObject({ blocked: true })
   expect(ask("diff.x.textconv", "cat")).toMatchObject({ blocked: false })
 })
+
+// The second security review: ways past the first reader.
+test("a wrapper, an option or a pipe does not hide what a shell setting runs", () => {
+  const ask = (key: string, value: string) => readOne(key, value).asks[0]
+  // A wrapper runs the command in its later words.
+  for (const value of [
+    "!env -i sh run.sh",
+    "!nice -n 5 sh run.sh",
+    "!timeout 5 sh run.sh",
+    "!exec -a x sh run.sh",
+    "!busybox sh run.sh",
+  ]) {
+    expect(ask("alias.x", value)).toMatchObject({ blocked: false })
+    expect(ask("alias.x", value)?.runs).toContain("run.sh")
+  }
+  expect(ask("filter.x.clean", "nice %f")).toMatchObject({ blocked: true })
+  expect(ask("merge.x.driver", "timeout 9 %A")).toMatchObject({
+    blocked: true,
+  })
+  // An option can take the next word, so each later word may be the script.
+  expect(ask("alias.x", "!bash -o pipefail run.sh")?.runs).toContain("run.sh")
+  expect(ask("alias.x", "!sh 0<run.sh")?.runs).toContain("run.sh")
+  // Code from a pipe, from a variable or from a command's input.
+  for (const value of [
+    "!cat run.sh | sh",
+    "!echo run.sh | xargs sh",
+    '!f=run.sh; sh "$f"',
+    "!sudo -u me sh run.sh",
+    "!perl -Ilib x.pl",
+    '!sh -c "cd sub; ./run"',
+  ]) {
+    expect(ask("alias.x", value)).toMatchObject({ blocked: true })
+  }
+  expect(ask("filter.x.clean", "sh -c 'sh \"$1\"' _ %f")).toMatchObject({
+    blocked: true,
+  })
+  // A tool that reads code from the folder where it runs.
+  expect(ask("alias.x", "!make lint")).toMatchObject({ cwdCode: true })
+  expect(ask("alias.x", "!python3 -c 'import json'")).toMatchObject({
+    cwdCode: true,
+  })
+  // Plain aliases stay open to an approval.
+  for (const value of [
+    '!f() { git log "$@"; }; f',
+    "!exec git log -- src/main.ts",
+    "!git log | awk -F: '{print $1}'",
+    "!sh -c 'git log | less'",
+  ]) {
+    expect(ask("alias.x", value)).toMatchObject({
+      blocked: false,
+      cwdCode: false,
+    })
+  }
+})
