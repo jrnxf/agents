@@ -86,6 +86,14 @@ const HEARD_WRITE_INTERVAL_MS = 60_000
  */
 export const LINE_MAX_WAITING_FRAMES = 32
 
+/**
+ * The frames that one `copyRun` transaction copies at most, so that one
+ * transaction holds the row locks of a few threads, not of a whole first
+ * sync. `LINE_MAX_WAITING_FRAMES` keeps a run under it today. The cap keeps
+ * it so when that limit grows.
+ */
+const COPY_RUN_MAX_FRAMES = 32
+
 /** The time from the open of a line to its `welcome` (spec 5.2). */
 export const LINE_HELLO_TIMEOUT_MS = 10_000
 
@@ -706,7 +714,8 @@ export function createLineServer(options: LineServerOptions): LineServer {
    * Reads the frames that wait in the inbox, in order. A run of frames that
    * `copyRun` takes goes in one transaction: a runner with many threads
    * sends an `entries` and a `state` frame for each, and its window keeps
-   * up to `LINE_WINDOW` of them waiting here.
+   * up to `LINE_WINDOW` of them waiting here. A run holds at most
+   * `COPY_RUN_MAX_FRAMES`.
    */
   async function drain(line: Line): Promise<void> {
     const texts = line.inbox.splice(0)
@@ -738,6 +747,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
         const parsed = readFrame(runnerFrameSchema, parseText(text))
         if (parsed.kind === "frame" && isRunFrame(parsed.frame)) {
           run.push(parsed.frame)
+          if (run.length >= COPY_RUN_MAX_FRAMES) await flush(runner)
           continue
         }
         await flush(runner)
