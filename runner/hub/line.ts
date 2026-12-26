@@ -299,6 +299,11 @@ type Connection = {
   follows: Map<string, { close(): void }>
   /** Frames are read one at a time, in order. */
   frames: Promise<void>
+  /**
+   * Aborted when the connection is let go (`drop`): its close, or a newer
+   * line. A fetch of the files of a command stops on it at once.
+   */
+  closing: AbortController
   stopCore: (() => void) | null
   /** The threads that the core named since the last `flush`. */
   changed: Set<string>
@@ -492,6 +497,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** Lets go of a connection: its timers, its streams and its core watch. */
   function drop(line: Connection): void {
     if (current === line) current = null
+    line.closing.abort()
     line.watch?.stop()
     if (line.steady !== null) timers.clearTimeout(line.steady)
     line.steady = null
@@ -634,6 +640,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       copies: new Map(),
       follows: new Map(),
       frames: Promise.resolve(),
+      closing: new AbortController(),
       stopCore: null,
       changed: new Set(),
       sweep: null,
@@ -978,6 +985,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
       case "command":
         runCommand(line, each.command)
         return
+      case "files":
+        // The hub lacks these files of its copies: a thread that it copied
+        // before the sender, or a batch whose `ack` a drop lost (issue 18).
+        files?.missing(each.ids)
+        return
       case "ping":
         send(line, { type: "pong" })
         return
@@ -1037,12 +1049,16 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const store = core.attachments
     if (store === undefined) return { kind: "ready" }
     const hub = { url: line.paired.url, credential: line.paired.credential }
-    // The line has no close hook here, so a check in steps of the first wait
-    // stops the fetch soon after the line closes or a new line replaces it.
-    const lineAbort = new AbortController()
-    const watch = timers.setInterval(() => {
-      if (current !== line) lineAbort.abort()
-    }, FILE_RETRY.firstMs)
+    // The close of the line aborts this signal, so a fetch stops in the
+    // same tick, and a new line that replaces this one stops it too. Each
+    // command has a signal of its own, so the signal of the line, which
+    // lives as long as the line, keeps one listener per command at most,
+    // and the `finally` removes it.
+    const commandAbort = new AbortController()
+    const onClose = () => commandAbort.abort()
+    if (line.closing.signal.aborted) commandAbort.abort()
+    else line.closing.signal.addEventListener("abort", onClose, { once: true })
+    const closing = commandAbort.signal
     // The idle limit starts again with each chunk of a file, so a large file
     // on a slow link gets through, and a hub that stops sending does not.
     const idleMs = 60_000
@@ -1057,7 +1073,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         idle = timers.setTimeout(() => stop.abort(), idleMs)
       }
       touch()
-      const signals = [lineAbort.signal, stop.signal]
+      const signals = [closing, stop.signal]
       if (init?.signal) signals.push(init.signal)
       const response = await fetch(input, {
         ...init,
@@ -1099,18 +1115,24 @@ export function openHubLine(options: HubLineOptions): HubLine {
             `The files of a command did not come from the hub. The line tries again. ${error.message}`,
           )
         }
-        // The wait goes in steps of the first wait, so a closed line ends
-        // the tries soon.
-        for (let waited = 0; waited < delay && current === line;) {
-          await new Promise<void>((resolve) => {
-            timers.setTimeout(resolve, FILE_RETRY.firstMs)
-          })
-          waited += FILE_RETRY.firstMs
-        }
+        // The close of the line ends the wait at once.
+        await new Promise<void>((resolve) => {
+          if (closing.aborted) {
+            resolve()
+            return
+          }
+          const timer = timers.setTimeout(done, delay)
+          closing.addEventListener("abort", done, { once: true })
+          function done() {
+            timers.clearTimeout(timer)
+            closing.removeEventListener("abort", done)
+            resolve()
+          }
+        })
         delay = Math.min(delay * 2, FILE_RETRY.maxMs)
       }
     } finally {
-      timers.clearInterval(watch)
+      line.closing.signal.removeEventListener("abort", onClose)
       if (idle !== null) timers.clearTimeout(idle)
     }
   }
@@ -1494,12 +1516,11 @@ export function openHubLine(options: HubLineOptions): HubLine {
   return {
     state,
     async pair(body) {
-      const before = await pairing.state()
+      const was = await pairing.hubId()
       const after = await pairing.pair(body)
-      // Another hub: the files of the hub of before go to no hub. A refused
-      // `hub.json` keeps its hub id, but the answer of `state()` drops it,
-      // so the files of a refused pairing go to no hub either.
-      const was = before.state === "paired" ? before.hub.id : null
+      // Another hub: the files of the hub of before go to no hub. A pairing
+      // again with the hub of a refused `hub.json` (`signin_required`)
+      // keeps them, as `hubId` reads the hub of a refused file too.
       const now = after.state === "paired" ? after.hub.id : null
       if (was === null || was !== now) files?.forget()
       if (running) restart()
@@ -1521,6 +1542,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
     line: () => pairing.line(),
     refuse: (code, credential) => pairing.refuse(code, credential),
     hubIdAt: (url) => pairing.hubIdAt(url),
+    hubId: () => pairing.hubId(),
     start() {
       if (running) return
       running = true

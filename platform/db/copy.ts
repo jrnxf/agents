@@ -201,6 +201,69 @@ export async function copyIndex(
   })
 }
 
+// The thread ids of one read of `readUnchangedIndex`.
+const INDEX_READ_CHUNK = 10_000
+
+/**
+ * The results of the items of an `index` frame of the line of `runner` that
+ * take no write, from one read. A runner sends its index on each connect,
+ * and most of its threads have not changed since the last line. A copy of
+ * this runner that is not gone, with the same log id, no more entries than
+ * the item and the same summary takes no write: `copyIndex` would only send
+ * its `want` or `ack`. The map holds that result for each such thread. Each
+ * other item must go through `copyIndex`, one transaction each, in the
+ * order of the frame. A thread that the frame names twice is not in the
+ * map, so its second item sees the write of the first. The read takes no
+ * lock: only the runner that owns a copy writes it, and its line reads one
+ * frame at a time.
+ */
+export async function readUnchangedIndex(
+  db: Db,
+  runner: string,
+  items: readonly IndexThread[],
+): Promise<Map<string, CopyResult>> {
+  const count = new Map<string, number>()
+  for (const item of items) {
+    count.set(item.thread, (count.get(item.thread) ?? 0) + 1)
+  }
+  const once = [...count].filter(([, n]) => n === 1).map(([thread]) => thread)
+  const results = new Map<string, CopyResult>()
+  if (once.length === 0) return results
+  const rows = new Map<string, CopyRow>()
+  // A query takes at most 65535 parameters.
+  for (let at = 0; at < once.length; at += INDEX_READ_CHUNK) {
+    const chunk = once.slice(at, at + INDEX_READ_CHUNK)
+    const read = await run(
+      db.orm
+        .select()
+        .from(threadCopies)
+        .where(inArray(threadCopies.threadId, chunk)),
+    )
+    for (const row of read) rows.set(row.threadId, row)
+  }
+  for (const item of items) {
+    const row = rows.get(item.thread)
+    if (
+      row === undefined ||
+      count.get(item.thread) !== 1 ||
+      row.goneAt !== null ||
+      row.runnerId !== runner ||
+      row.logId !== item.log ||
+      item.seq < row.seq ||
+      !Bun.deepEquals(row.summary, item.summary)
+    ) {
+      continue
+    }
+    // The reply of `followIndex` for a copy with this log id and last seq.
+    const reply: HubFrame =
+      item.seq > row.seq
+        ? { type: "want", thread: item.thread, seq: row.seq }
+        : { type: "ack", thread: item.thread, log: row.logId, seq: row.seq }
+    results.set(item.thread, followedOf([reply], 0, false))
+  }
+  return results
+}
+
 /**
  * Follows an `entries` frame of the line of `runner`, in one transaction:
  * insert the entries, set `seq`, bump `change`. Then the hub sends the

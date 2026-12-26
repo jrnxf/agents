@@ -501,6 +501,15 @@ export type PlaceFile = {
    * `core.quotePath=true` prints it).
    */
   unreadable?: true
+  /**
+   * The runner cannot search the folder of the file (mode 000 or 644), so
+   * it cannot compare the file or open it, and the work tree state is
+   * unknown. With `uncounted`. When the index holds the file as in HEAD,
+   * the branch row gets no `uncommitted` mark for it. When the index lacks
+   * it (a staged removal) or holds a staged edit, the branch row keeps
+   * that mark.
+   */
+  unsearchable?: true
 }
 
 /**
