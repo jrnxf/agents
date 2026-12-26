@@ -1182,8 +1182,10 @@ async function readDiff(
     }
     for (const file of blocked) files.set(file.path, file)
   }
-  const blocked = searchCheck(top)
-  await uncountUnsearchable(files, blocked)
+  const closedFolder = searchCheck(top)
+  const unknown = (paths: readonly string[]) =>
+    unsearchable(top, paths, closedFolder, signal, config)
+  await uncountUnsearchable(files, unknown)
   if (head !== undefined) {
     const parts = ok(await run([rev, head]), "diff").split("\0")
     const added: string[] = []
@@ -1192,16 +1194,14 @@ async function readDiff(
       if (path === "" || files.has(path)) continue
       added.push(path)
     }
-    const closed = await Promise.all(
-      added.map((path) => blocked(dirname(path))),
-    )
-    for (const [i, path] of added.entries()) {
+    const closed = await unknown(added)
+    for (const path of added) {
       files.set(path, {
         path,
         added: 0,
         removed: 0,
         uncounted: true,
-        ...(closed[i] === true ? { unsearchable: true as const } : {}),
+        ...(closed.has(path) ? { unsearchable: true as const } : {}),
       })
     }
   }
@@ -1253,7 +1253,9 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
 /**
  * A check of whether the runner cannot search a folder of the work tree
  * `top` (mode 000 or 644): one check for each folder. A folder that is gone
- * is not closed.
+ * is not closed. The macOS privacy controls block a read of a folder, not
+ * `access` or `lstat` (measured on macOS 26 with ~/Library/Mail), so a
+ * folder that they block gives git its files and never comes here.
  */
 function searchCheck(top: string) {
   const folders = new Map<string, Promise<boolean>>()
@@ -1272,22 +1274,56 @@ function searchCheck(top: string) {
 }
 
 /**
- * Marks each deleted row in a folder that the runner cannot search as
+ * The paths of `paths` (one char for each byte) whose state git cannot
+ * know: each is in a folder of the work tree `top` that the runner cannot
+ * search, and the index holds it. A path that the index lacks is a known
+ * change: the next commit removes it (`git rm --cached`). One `git
+ * ls-files` for all of them, which reads only the index.
+ */
+async function unsearchable(
+  top: string,
+  paths: readonly string[],
+  closedFolder: (folder: string) => Promise<boolean>,
+  signal: AbortSignal,
+  config: Record<string, string>,
+): Promise<Set<string>> {
+  const closed = await Promise.all(
+    paths.map((path) => closedFolder(dirname(path))),
+  )
+  const hidden = paths.filter((_, i) => closed[i] === true)
+  if (hidden.length === 0) return new Set()
+  // A pathspec of each closed folder, or all of the index when Bun cannot
+  // pass a folder name (it is not UTF-8).
+  const folders = [...new Set(hidden.map((path) => utf8Of(dirname(path))))]
+  const specs = folders.every((folder) => folder !== null && folder !== ".")
+    ? ["--", ...folders.map((folder) => `:(literal,top)${folder ?? ""}`)]
+    : []
+  const listed = ok(
+    await git(top, ["ls-files", "-z", ...specs], signal, undefined, config, {
+      bytes: true,
+    }),
+    "ls-files",
+  )
+  const indexed = new Set(listed.split("\0"))
+  return new Set(hidden.filter((path) => indexed.has(path)))
+}
+
+/**
+ * Marks each deleted row whose state git cannot know (`unsearchable`) as
  * `uncounted` and `unsearchable`, with no `deleted` mark: git cannot tell
  * whether the file is there, or what it holds. The row stays, as a commit
  * can change the file (a hidden row would hide that change from the owner
- * before a push). A folder that is gone stays a deletion.
+ * before a push). A folder that is gone, and a file that the index lacks,
+ * stay a deletion.
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
-  blocked: (folder: string) => Promise<boolean>,
+  unknown: (paths: readonly string[]) => Promise<Set<string>>,
 ) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
-  const hidden = await Promise.all(
-    deleted.map((file) => blocked(dirname(file.path))),
-  )
-  for (const [i, file] of deleted.entries()) {
-    if (hidden[i] !== true) continue
+  const hidden = await unknown(deleted.map((file) => file.path))
+  for (const file of deleted) {
+    if (!hidden.has(file.path)) continue
     files.set(file.path, {
       path: file.path,
       added: 0,
