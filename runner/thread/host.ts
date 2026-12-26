@@ -59,7 +59,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
-  TASK_STOP_WAIT_MS,
+  TASK_STOP_RESEND_MS,
 } from "@jrnxf/tiller/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
@@ -2314,16 +2314,19 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // turn for it, so the log shows the stop of the owner only by this
         // entry (thread screens issue 13). The driver writes one entry for
         // a task, however many stops took. A second `task.stop` while one
-        // is out reaches the driver only after `TASK_STOP_WAIT_MS`, when the
-        // panel lets the owner stop the task again: a double click sends
-        // one stop, and a stop that hangs can be sent again.
+        // is out reaches the driver only after `TASK_STOP_RESEND_MS`: a
+        // double click sends one stop. The panel lets the owner stop the
+        // task again only after the longer `TASK_STOP_WAIT_MS` from the
+        // click, so a stop sent again always goes, also when the first one
+        // reached the host late. The wait reads the monotonic clock, so a
+        // step of the wall clock does not change it.
         const known = tasks.find((task) => task.id === command.task)
-        const at = (options.now ?? Date.now)()
+        const at = performance.now()
         const went = known === undefined ? undefined : stopping.get(known.id)
         if (
           known !== undefined &&
           driver?.stopTask !== undefined &&
-          (went === undefined || at - went >= TASK_STOP_WAIT_MS || at < went)
+          (went === undefined || at - went >= TASK_STOP_RESEND_MS)
         ) {
           const id = known.id
           stopping.set(id, at)

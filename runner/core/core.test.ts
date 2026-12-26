@@ -7,10 +7,10 @@ import {
   firstGap,
   NOTE_REFUSAL,
   REFUSAL,
-  TASK_STOP_WAIT_MS,
+  TASK_STOP_RESEND_MS,
 } from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import {
   copyFileSync,
@@ -3592,8 +3592,12 @@ describe("the task turn", () => {
   // summary must show which tasks live (runner issue 16).
   test("a stop of one task ends that task alone, and the turn runs on", async () => {
     const h = harness()
-    let clock = 1_000
-    h.now = () => clock
+    // The host measures its wait on the monotonic clock: the test moves it.
+    const real = performance.now.bind(performance)
+    let skew = 0
+    const clock = spyOn(performance, "now").mockImplementation(
+      () => real() + skew,
+    )
     const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
@@ -3622,25 +3626,23 @@ describe("the task turn", () => {
     expect((await stop("t1")).state).toBe("accepted")
     expect((await stop("t1")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual(["t1"])
-    // A stop that hangs past the wait of the panel can be sent again
-    // (re-review of PR 929).
-    clock += TASK_STOP_WAIT_MS
+    // A stop that hangs can be sent again before the wait of the panel
+    // ends, so a retry of the owner always goes (re-reviews of PR 929).
+    skew += TASK_STOP_RESEND_MS
     await stop("t1")
     expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
+    clock.mockRestore()
     // A stop that did not take effect writes no stop entry: the log must
     // not say "You stopped" while the task runs on. Once it is answered, a
-    // new stop goes out again, and this one takes effect. The answer
-    // reaches the host in a few microtasks.
+    // new stop goes out again, and this one takes effect.
     answer(false)
-    for (let i = 0; i < 20 && driver(h).stoppedTasks.length < 3; i += 1) {
-      await stop("t1")
-    }
+    await waitFor(() => driver(h).stopsAnswered === 2, "the refusals")
+    await stop("t1")
     expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1"])
     // The task stays listed until the next list of the agent. A stop in
     // that gap still goes, and the agent writes no second entry.
-    for (let i = 0; i < 20 && driver(h).stoppedTasks.length < 4; i += 1) {
-      await stop("t1")
-    }
+    await waitFor(() => driver(h).stopsAnswered === 3, "the stop")
+    await stop("t1")
     expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1", "t1"])
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
     expect(runner.threads()[0]?.state).toBe("running")

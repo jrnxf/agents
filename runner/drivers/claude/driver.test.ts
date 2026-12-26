@@ -707,6 +707,45 @@ describe("the Claude driver", () => {
     await driver.endTasks()
   })
 
+  // Bug: a task that ended by itself while its stop hung got a stop line
+  // when the stop answered after, so the log said "You stopped" for a task
+  // that completed (re-review of PR 929).
+  test("a task that completes while its stop hangs gets no stop line", async () => {
+    const record = recordingSink()
+    const answer = Promise.withResolvers<void>()
+    const fake = fakeQuery([
+      {
+        messages: taskTurn,
+        holdAt: taskTurnFirstEnd + 1,
+        stopTask: () => answer.promise,
+      },
+    ])
+    const driver = makeClaudeDriver({
+      sink: record.sink,
+      cwd: "/home/user/project",
+      projectSettings: () => true,
+      dataFolder: "/home/user/data",
+      options: () => ({}),
+      query: fake.query,
+      now: () => 0,
+      exitGraceMs: 20,
+      readBackGraceMs: 50,
+    })
+    await driver.start("turn-1", { id: "d1", text: "Run sleep." })
+    await record.ended("turn-1")
+    await fake.held()
+    const hung = driver.stopTask?.(taskTurnShell)
+    // The shell completes: its notice says `completed`, and the task turn
+    // of Claude Code runs to its end.
+    fake.release()
+    const task = await beganTurn(record)
+    await record.ended(task)
+    answer.resolve()
+    expect(await hung).toBe(true)
+    expect(record.calls.some((c) => c.kind === "taskStopped")).toBe(false)
+    await driver.endTasks()
+  })
+
   // Bug: perTaskStopAffordance let a cancel spare a background subagent,
   // which ran on with no turn of the thread, in the mode it started in.
   test("a cancel ends a background subagent", async () => {

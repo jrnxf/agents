@@ -1610,12 +1610,16 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
         // The stop of the owner took effect, also after the stop grace: one
         // stop line names the task (thread screens issue 13). A task that
         // stopped by itself, as at a restart of the worker, gets none.
+        // A task that ended by itself while a stop was out takes no line
+        // when its stop answers after: the notice says how it ended. The
+        // driver keys this on the notice and not on the list, because the
+        // order of the list and the answer of a stop is not measured.
         if (
           message.type === "system" &&
-          message.subtype === "task_notification" &&
-          message.status === "stopped"
+          message.subtype === "task_notification"
         ) {
-          tellStopped(q, message.task_id)
+          if (message.status === "stopped") tellStopped(q, message.task_id)
+          else q.stops.delete(message.task_id)
         }
         if (message.type === "system" && message.subtype === "init") {
           commandList.tags({

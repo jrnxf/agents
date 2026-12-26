@@ -89,6 +89,8 @@ export type FakeDriver = Driver & {
   holdStops(): (took: boolean) => void
   /** The ids of the tasks that `stopTask` got, in order. */
   readonly stoppedTasks: readonly string[]
+  /** How many calls of `stopTask` gave their answer. */
+  readonly stopsAnswered: number
 }
 
 /** The result of a turn that a stop ended. */
@@ -158,6 +160,7 @@ export function makeFakeDriver(options: {
   const requests: FakeRequest[] = []
   let tasksEnded = 0
   const stoppedTasks: string[] = []
+  let stopsAnswered = 0
   let reported: readonly ThreadTask[] = []
   /** The listed tasks that got their stop line, as the Claude driver keeps. */
   const told = new Set<string>()
@@ -277,6 +280,7 @@ export function makeFakeDriver(options: {
       if (known === undefined) return false
       stoppedTasks.push(task)
       const took = await (stopHold === null ? true : stopHold.promise)
+      stopsAnswered += 1
       if (took && !told.has(task)) {
         told.add(task)
         sink.taskStopped({ task, description: known.description })
@@ -312,6 +316,9 @@ export function makeFakeDriver(options: {
     },
     get stoppedTasks() {
       return stoppedTasks
+    },
+    get stopsAnswered() {
+      return stopsAnswered
     },
     get tasksEnded() {
       return tasksEnded
