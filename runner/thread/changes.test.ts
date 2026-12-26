@@ -1,6 +1,6 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
-import { afterEach, describe, expect, jest, test } from "bun:test"
+import { afterEach, describe, expect, jest, mock, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -18,6 +18,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -141,6 +142,60 @@ describe("readChanges", () => {
       },
     })
   })
+
+  // Bug: an agent that put a link or a FIFO in place of a new file, or a
+  // link in place of its folder, between the lstat and the open of the
+  // count got the line count of a file outside the work tree, or a read
+  // that never ended.
+  test.each(["link", "fifo", "folder link"] as const)(
+    "a %s put in place after the lstat of a new file is uncounted, and the read ends",
+    async (kind) => {
+      const folder = repository()
+      const outside = mkdtempSync(join(tmpdir(), "runner-changes-outside-"))
+      folders.push(outside)
+      mkdirSync(join(outside, "in"))
+      writeFileSync(join(outside, "in", "swap.txt"), "y\n".repeat(1000))
+      mkdirSync(join(folder, "sub"))
+      const file = join(folder, "sub", "swap.txt")
+      writeFileSync(file, "aaaaaaaaa\n".repeat(10))
+      const swap = join(outside, "swap")
+      if (kind === "link") symlinkSync(join(outside, "in", "swap.txt"), swap)
+      if (kind === "fifo") Bun.spawnSync(["mkfifo", swap])
+      if (kind === "folder link") symlinkSync(join(outside, "in"), swap)
+      const real = { ...fsPromises }
+      let swapped = false
+      let opened = false
+      // The lstat sees the file, then the path or its folder turns into
+      // the link or the FIFO.
+      void mock.module("node:fs/promises", () => ({
+        ...real,
+        lstat: async (...args: Parameters<typeof real.lstat>) => {
+          const info = await real.lstat(...args)
+          if (!swapped && String(args[0]).endsWith("/sub/swap.txt")) {
+            swapped = true
+            if (kind === "folder link") {
+              renameSync(join(folder, "sub"), join(outside, "old"))
+              renameSync(swap, join(folder, "sub"))
+            } else renameSync(swap, file)
+          }
+          return info
+        },
+        open: (...args: Parameters<typeof real.open>) => {
+          if (String(args[0]).endsWith("/sub/swap.txt")) opened = true
+          return real.open(...args)
+        },
+      }))
+      try {
+        const changes = await readChanges(folder)
+        expect({ swapped, opened }).toEqual({ swapped: true, opened: true })
+        expect(
+          changes?.uncommitted.files.find((row) => row.path === "sub/swap.txt"),
+        ).toMatchObject({ uncounted: true })
+      } finally {
+        void mock.module("node:fs/promises", () => real)
+      }
+    },
+  )
 
   // Bug: git diff --numstat stops at a tracked file that it cannot read
   // (mode 000), so the read threw and the view showed nothing, while git
@@ -1461,6 +1516,27 @@ describe("the commands of the place", () => {
     // The driver works: a plain git call runs it.
     git(folder, "hash-object", "a.txt")
     expect(existsSync(marker)).toBe(true)
+  })
+
+  // The bug: an E2BIG from long filter driver names blames hooks, so the
+  // owner removes `hook.*` keys that are not the cause.
+  test("an E2BIG from long filter driver names names the filter keys", async () => {
+    const folder = repository()
+    // Each driver of 1000 bytes adds four off keys of about 1 KiB. The room
+    // of an exec is 1 MiB on macOS. On Linux it is a quarter of the stack
+    // limit, and never more than 6 MiB, though `getconf` can say more for
+    // an unlimited stack. Fill it twice over, so the exec fails on each host.
+    const said = Number(Bun.spawnSync(["getconf", "ARG_MAX"]).stdout.toString())
+    expect(said).toBeGreaterThan(0)
+    const room = Math.min(said, 6 * 1024 * 1024)
+    let drivers = ""
+    for (let i = 0; i < Math.ceil((2 * room) / 4096); i += 1) {
+      drivers += `[filter "${String(i).padStart(1000, "f")}"]\n\tclean = cat\n`
+    }
+    appendFileSync(join(folder, ".git/config"), drivers)
+    writeFileSync(join(folder, "a.txt"), "one\n")
+
+    await expect(readChanges(folder)).rejects.toThrow("`filter.*` keys")
   })
 
   // The bug: a read of a partial clone fetches a missing object, and the

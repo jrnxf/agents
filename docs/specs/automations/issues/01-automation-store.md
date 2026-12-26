@@ -11,7 +11,7 @@ Wave 1. Spec: [automations](../spec.md), sections 5.1, 5.2, 5.3 and 5.10.
 3. The trigger type of spec section 5.2 as a zod schema in `chat/protocol/automation.ts`, so the service, the runner and the web app share it. Check the zone with the check of `schedule()` of today.
 4. The next due time of a trigger, from `slotsInRange` and `matchSlot` of `platform/triggers/slots.ts`. A "once" rule gives its one instant.
 5. The words of a rule (`cronstrue`, then the time window and the zone name) and its next three times, as one shared function.
-6. Arm: each write that changes the trigger or the state calls `graphile_worker.add_job` or `remove_job` with the job key `automation:<id>`, in the same transaction as the row. The raw SQL call carries a `tiller/no-raw-sql` disable comment with its reason.
+6. Arm: each write that changes the trigger or the state calls `graphile_worker.add_job` or `remove_job` with the job key `automation:<id>`, in the same transaction as the row. The raw SQL call carries an `tiller/no-raw-sql` disable comment with its reason.
 7. The limit check of spec section 5.10, from the due times of the next 7 days.
 
 ## Why

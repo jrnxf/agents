@@ -162,6 +162,33 @@
       "rules": { "tiller/no-raw-sql": "off" }
     },
     {
+      "files": ["web/src/api/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "cn",
+                "message": "Import cn from @/lib/utils. Its tables know the tokens of the theme."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@/components",
+                  "@/components/**",
+                  "**/components",
+                  "**/components/**"
+                ],
+                "message": "The API layer reads data. It does not import the screens: move the helper to @/lib, or do the screen work in the caller."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["chat/client/threads/**"],
       "rules": {
         "no-restricted-imports": [

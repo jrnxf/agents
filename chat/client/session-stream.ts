@@ -329,7 +329,14 @@ function reduceFrame(
       })
     }
     case "session": {
-      const { type: _, ...session } = frame
+      const { type: _, commandsKept, ...frameSession } = frame
+      // A runner that sends the slash command list only when it changes
+      // marks a frame with no list, which keeps the last one.
+      const commands =
+        frameSession.commands ??
+        (commandsKept ? view.session?.commands : undefined)
+      const session =
+        commands === undefined ? frameSession : { ...frameSession, commands }
       // Each frame gives the whole queue. Only a queued draft that is new
       // since the last frame takes a sent draft away, so two sent drafts of
       // the same text do not both go for one queued draft, also across a

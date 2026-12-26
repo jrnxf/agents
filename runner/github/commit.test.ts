@@ -4,6 +4,8 @@
 
 import {
   COMMIT_MESSAGE_MAX,
+  commandErrorMessage,
+  commandSchema,
   gitCommitSchema,
   type Command,
 } from "@jrnxf/tiller/chat/protocol"
@@ -374,6 +376,34 @@ describe("the owner commit", () => {
     expect(head(folder)).toBe(before)
   })
 
+  // Owner git issue 09: the path rule took five forms that the changes list
+  // never sends. An unquoted lone surrogate named the file `a\uFFFDb`.
+  test("a quoted path that the runner never sends commits a file", async () => {
+    const folder = repository()
+    for (const name of ["a\tb", "a\x7fb", "a\uFFFDb", "\u00e9", "a\\b"]) {
+      writeFileSync(join(folder, name), "new\n")
+    }
+    const before = head(folder)
+
+    for (const path of [
+      "a\tb",
+      "a\x7fb",
+      "a\ud800b",
+      String.raw`"\303\251"`,
+      String.raw`"a\\b"`,
+    ]) {
+      expect(await commit(folder, [path])).toMatchObject({
+        code: "git_failed",
+        message: expect.stringMatching(/^A ticked path is not a name: /),
+      })
+    }
+    expect(head(folder)).toBe(before)
+    // Each form that the changes list sends still commits.
+    expect(
+      await commit(folder, [String.raw`"a\tb"`, "\u00e9", "a\\b"]),
+    ).toBeNull()
+  })
+
   test("a message shows each hidden character of a name as an escape", async () => {
     const folder = repository()
     git(folder, "config", "filter.x.clean", "cat")
@@ -472,6 +502,69 @@ describe("the owner commit", () => {
     expect(git(clone, "rev-parse", "feat", "work")).toBe(`${before}\n${before}`)
   })
 
+  // The bug: a reset that throws after `update-ref`, here on a config that
+  // an agent broke in between, gave the text of the throw. The commit had
+  // landed, and the text did not say so.
+  test("a reset that throws after an owner commit says that the commit landed", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const before = head(folder)
+    const config = readFileSync(join(folder, ".git", "config"))
+    const real = { ...gitModule }
+    mock.module("./git", () => ({
+      ...real,
+      git: async (...args: Parameters<typeof real.git>) => {
+        const done = await real.git(...args)
+        if (args[1][0] === "update-ref") {
+          writeFileSync(join(folder, ".git", "config"), "[bad\n", {
+            flag: "a",
+          })
+        }
+        return done
+      },
+    }))
+    try {
+      expect(await commit(folder, ["b.txt"], before)).toEqual({
+        code: "git_failed",
+        message:
+          "The commit landed, but git could not update the index afterward. git cannot read the config of this folder. Run git status in a terminal.",
+      })
+    } finally {
+      mock.module("./git", () => real)
+      writeFileSync(join(folder, ".git", "config"), config)
+    }
+    expect(git(folder, "rev-parse", "HEAD~1")).toBe(before)
+  })
+
+  // The bug: a time limit that stops `update-ref` after it wrote the ref gave
+  // the text of the throw, and the owner could commit the same change again.
+  test("an update-ref that throws after it moved the branch says that the commit landed", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const before = head(folder)
+    const real = { ...gitModule }
+    mock.module("./git", () => ({
+      ...real,
+      git: async (...args: Parameters<typeof real.git>) => {
+        const done = await real.git(...args)
+        if (args[1][0] === "update-ref") {
+          throw new real.GitError("git took more than 10s and stopped.")
+        }
+        return done
+      },
+    }))
+    try {
+      expect(await commit(folder, ["b.txt"], before)).toEqual({
+        code: "git_failed",
+        message:
+          "The commit landed, but git stopped before it finished. git took more than 10s and stopped. Run git status in a terminal.",
+      })
+    } finally {
+      mock.module("./git", () => real)
+    }
+    expect(git(folder, "rev-parse", "HEAD~1")).toBe(before)
+  })
+
   test("a message at the cap commits, and one over it is refused", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
@@ -484,6 +577,19 @@ describe("the owner commit", () => {
     expect(git(folder, "log", "-1", "--format=%s")).toBe(long.message)
     const over = { ...long, message: `${long.message}x` }
     expect(gitCommitSchema.safeParse(over).success).toBe(false)
+  })
+
+  // The bug: a message with a NUL passed the schema, and the commit then
+  // failed with "git commit-tree failed.", which names no cause.
+  test("a commit message with a NUL fails at commit-tree with no reason", () => {
+    const folder = repository()
+    const body = { ...command(folder, ["b.txt"]), message: "sub\0ject" }
+    const parsed = commandSchema.safeParse(body)
+
+    expect(parsed.success).toBe(false)
+    expect(parsed.error && commandErrorMessage(body, parsed.error)).toBe(
+      "The message holds a NUL character, and git cannot store it.",
+    )
   })
 
   test("a subject longer than one argument commits, with a cut subject in the reflog", async () => {

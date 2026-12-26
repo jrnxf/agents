@@ -45,7 +45,7 @@ import { openStore, STORE_FILE, type Store } from "../store/store"
 import { FolderTooWide, makeRepositories } from "./list"
 import { markableTempdir } from "./markable-temp"
 import { aclWrite, privateGroup } from "./owner"
-import { canHoldMark, LOADED_LIMIT } from "./path"
+import { canHoldMark, failureText, LOADED_LIMIT } from "./path"
 
 const cleanups: (() => void | Promise<void>)[] = []
 
@@ -236,6 +236,31 @@ async function until(ready: () => boolean): Promise<void> {
 }
 
 describe("the trust mark", () => {
+  test("a marked folder that another user can write names the cause, not a new trust", async () => {
+    // Runner issue 43: the trust rule found the cause, then dropped it. The
+    // refusal asked the owner to trust a folder that had a mark already, and
+    // the refusal of the mark named example causes, not the one that applied.
+    const h = harness()
+    const folder = tempFolder("runner-trust-open-")
+    await trust(h, folder)
+    chmodSync(folder, 0o777)
+    try {
+      const receipt = await h.core.command(create(h.core, folder))
+      expect(receipt.state === "refused" ? receipt.reason : null).toEqual({
+        code: REFUSAL.folderCheckFailed,
+        message: `This folder failed the trust check: another user can write ${folder}. Remove the write bits of the group and of others, such as with chmod go-w, then try again.`,
+      })
+      const row = h.core.repositories
+        .list()
+        .find((one) => one.folder === folder)
+      expect(() => h.core.repositories.trust(row?.id ?? "", true)).toThrow(
+        `${folder} cannot be trusted: another user can write ${folder}. Remove the write bits of the group and of others, such as with chmod go-w, then try again.`,
+      )
+    } finally {
+      chmodSync(folder, 0o755)
+    }
+  })
+
   test("a thread from the hub starts in a folder that the owner never trusted", async () => {
     const h = harness()
     const folder = tempFolder("runner-trust-place-")
@@ -251,8 +276,7 @@ describe("the trust mark", () => {
       state: "refused",
       reason: {
         code: REFUSAL.folderUntrusted,
-        message:
-          "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+        message: "This folder is not trusted. Trust it on the Mac.",
       },
     })
     expect(h.core.threads()).toEqual([])
@@ -430,9 +454,7 @@ describe("the trust mark", () => {
     )
     expect(ends.at(-1)?.event).toMatchObject({
       subtype: REFUSAL.folderUntrusted,
-      errors: [
-        "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
-      ],
+      errors: ["This folder is not trusted. Trust it on the Mac."],
     })
   })
 
@@ -562,9 +584,7 @@ describe("the trust mark", () => {
     expect(result?.event).toMatchObject({
       status: "error",
       subtype: REFUSAL.folderUntrusted,
-      errors: [
-        "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
-      ],
+      errors: ["This folder is not trusted. Trust it on the Mac."],
     })
     // The stopped turn ends after the refused one, and the row still reads
     // failed: the refused turn is the newer one.
@@ -663,7 +683,7 @@ describe("the trust mark", () => {
     for (const folder of [middle, leaf]) {
       chmodSync(folder, 0o777)
       expect(refusal(await h.core.command(create(h.core, leaf)))).toBe(
-        REFUSAL.folderUntrusted,
+        REFUSAL.folderCheckFailed,
       )
       chmodSync(folder, 0o755)
     }
@@ -1768,11 +1788,11 @@ describe("the trust mark", () => {
     const outer = tempFolder("runner-trust-outer-")
     const temp = join(outer, "temp")
     mkdirSync(temp)
-    expect(canHoldMark(outer, { underHome: false })).toBe(true)
+    expect(canHoldMark(outer, { underHome: false })).toBeNull()
     const before = process.env.TMPDIR
     process.env.TMPDIR = temp
     try {
-      expect(canHoldMark(outer, { underHome: false })).toBe(false)
+      expect(canHoldMark(outer, { underHome: false })?.reason).toBe("temp")
     } finally {
       if (before === undefined) delete process.env.TMPDIR
       else process.env.TMPDIR = before
@@ -1787,12 +1807,12 @@ describe("the trust mark", () => {
       const outer = tempFolder("runner-trust-outer-")
       const temp = join(outer, "temp")
       mkdirSync(temp)
-      expect(canHoldMark(outer, { underHome: false })).toBe(true)
+      expect(canHoldMark(outer, { underHome: false })).toBeNull()
       const before = process.env.TMPDIR
       process.env.TMPDIR = temp
       chmodSync(temp, 0o300)
       try {
-        expect(canHoldMark(outer, { underHome: false })).toBe(false)
+        expect(canHoldMark(outer, { underHome: false })?.reason).toBe("temp")
       } finally {
         chmodSync(temp, 0o700)
         if (before === undefined) delete process.env.TMPDIR
@@ -1818,12 +1838,12 @@ describe("the trust mark", () => {
       const temp = tempFolder("runner-trust-temp-")
       const folder = tempFolder("runner-trust-work-")
       run(folder, "init", "-q", `--separate-git-dir=${join(temp, "git")}`)
-      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      expect(canHoldMark(folder, { underHome: false })).toBeNull()
       const before = process.env.TMPDIR
       process.env.TMPDIR = name(temp)
       chmodSync(temp, 0o300)
       try {
-        expect(canHoldMark(folder, { underHome: false })).toBe(false)
+        expect(canHoldMark(folder, { underHome: false })?.reason).toBe("temp")
       } finally {
         chmodSync(temp, 0o700)
         if (before === undefined) delete process.env.TMPDIR
@@ -1837,11 +1857,11 @@ describe("the trust mark", () => {
   test("a temp folder that the check cannot read refuses each mark", () => {
     const folder = tempFolder("runner-trust-work-")
     run(folder, "init", "-q")
-    expect(canHoldMark(folder, { underHome: false })).toBe(true)
+    expect(canHoldMark(folder, { underHome: false })).toBeNull()
     const before = process.env.TMPDIR
     process.env.TMPDIR = join(tempFolder("runner-trust-temp-"), "gone")
     try {
-      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("temp")
     } finally {
       if (before === undefined) delete process.env.TMPDIR
       else process.env.TMPDIR = before
@@ -1877,7 +1897,7 @@ describe("the trust mark", () => {
     (_, form) => {
       const folder = tempFolder("runner-trust-ext-")
       run(folder, "init", "-q")
-      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      expect(canHoldMark(folder, { underHome: false })).toBeNull()
       const config = join(folder, ".git", "config")
       writeFileSync(
         config,
@@ -1885,7 +1905,7 @@ describe("the trust mark", () => {
           '[protocol "ext"]\n\tallow = always\n' +
           form(folder),
       )
-      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("config")
     },
   )
 
@@ -1902,10 +1922,10 @@ describe("the trust mark", () => {
     (_, form) => {
       const folder = tempFolder("runner-trust-vcs-")
       run(folder, "init", "-q")
-      expect(canHoldMark(folder, { underHome: false })).toBe(true)
+      expect(canHoldMark(folder, { underHome: false })).toBeNull()
       const config = join(folder, ".git", "config")
       writeFileSync(config, readFileSync(config, "utf8") + form)
-      expect(canHoldMark(folder, { underHome: false })).toBe(false)
+      expect(canHoldMark(folder, { underHome: false })?.reason).toBe("config")
     },
   )
 
@@ -3570,4 +3590,12 @@ describe("the marks of the first start", () => {
 
     expect(await list(h)).toEqual([])
   })
+})
+
+// Another user names the entries of a folder that they can write, so a name
+// with a bidi control or a line break must not change the refusal text.
+test("a trust refusal quotes a path with a hidden character", () => {
+  expect(
+    failureText({ reason: "writable", path: "/home/user/a\u202e\nb" }),
+  ).toStartWith('another user can write "/home/user/a\\u202e\\u000ab".')
 })
