@@ -93,6 +93,7 @@ import {
 import {
   createHostFeed,
   type HostFeed,
+  type HostProfileWait,
   readHostSummaries,
 } from "../../threads/host-summaries"
 import { TitleCallError, type Titler } from "../../threads/titles"
@@ -107,6 +108,7 @@ import {
 } from "./runs"
 
 import type { Db } from "../../db/pool"
+import type { WaitingProfile } from "../../db/profile-heads"
 import type { TriggerKind } from "../../db/runs"
 import type { HandoffDefinition } from "../../define/agent"
 import type { LineServer } from "../../hub/line"
@@ -262,6 +264,16 @@ function withMissed(
 
 // The button of an offer and the agent that takes it, from the handoff of
 // the agent of the offering run.
+/** A waiting run profile as the API gives it (`ApiProfileNeed`). */
+function profileNeedOf(profile: WaitingProfile): HostProfileWait {
+  return {
+    repository: profile.repository,
+    state: profile.state,
+    changed: profile.changed,
+    since: profile.since.toISOString(),
+  }
+}
+
 function offerOf(
   runId: string,
   handoff: HandoffDefinition | undefined,
@@ -381,8 +393,16 @@ export function threadRoutes(deps: {
 
   // The host threads ride in the list of the hub (hub copy spec 5.14). A
   // run that changes state, and a write of a thread, change the list.
+  // The run profiles that wait for the owner ride beside them, so the
+  // browser build counts them in Needs you (desktop shell spec 5.10).
   const host = createHostFeed({
-    read: () => readHostSummaries(deps.db),
+    read: async () => {
+      const [threads, waits] = await Promise.all([
+        readHostSummaries(deps.db),
+        deps.profiles?.waiting() ?? [],
+      ])
+      return { threads, profiles: waits.map(profileNeedOf) }
+    },
     follow: (changed) => {
       const offRuns = deps.executor.subscribeAll((notice) => {
         if (notice.type === "state") changed()
@@ -420,12 +440,7 @@ export function threadRoutes(deps: {
           openThreads.filter((thread) => thread.section === section)
         const body: ThreadSidebarResponse = {
           needsYou: of("needs-you"),
-          profiles: profiles.map((profile) => ({
-            repository: profile.repository,
-            state: profile.state,
-            changed: profile.changed,
-            since: profile.since.toISOString(),
-          })),
+          profiles: profiles.map(profileNeedOf),
           working: of("working"),
           snoozed: of("snoozed"),
           settled: settledThreads,
@@ -1054,6 +1069,8 @@ function copyRoutes(
     /** The host summaries that this stream sent, as their JSON, by id. */
     let hostSent = new Map<string, string>()
     let hostVersion: number | null = null
+    /** The profile waits that this stream sent, as their JSON. */
+    let profilesSent: string | null = null
     /** The stream sent `live`: the reader shows its changes as they come. */
     let live = false
     async function* hostFrames(): AsyncGenerator<string, void> {
@@ -1073,7 +1090,7 @@ function copyRoutes(
         return
       }
       const next = new Map<string, string>()
-      for (const summary of read) {
+      for (const summary of read.threads) {
         const text = JSON.stringify(summary)
         next.set(summary.id, text)
         if (hostSent.get(summary.id) !== text) {
@@ -1086,6 +1103,12 @@ function copyRoutes(
         }
       }
       hostSent = next
+      // The waits come whole, each connect before `live` and at a change.
+      const profiles = JSON.stringify(read.profiles)
+      if (profiles !== profilesSent) {
+        yield sseText("profiles", { type: "profiles", profiles: read.profiles })
+        profilesSent = profiles
+      }
     }
     try {
       let fresh = start.cursor === null
@@ -1107,6 +1130,7 @@ function copyRoutes(
           position = 0
           live = false
           hostSent = new Map()
+          profilesSent = null
           hostVersion = null
           continue
         }
@@ -1455,19 +1479,26 @@ function copyRoutes(
             : null
         // The host threads come once, on the first page of the default
         // list: they are never archived, and the cursor pages the copies.
-        const [copies, hostThreads] = await Promise.all([
+        const [copies, hostRead] = await Promise.all([
           summariesOf(page),
           archived === "exclude" && after === null
             ? host.read().catch((error: unknown) => {
                 // The copies still come: a failed read of the host leaves
-                // out the host threads, and the list stream sends them.
+                // out the host threads and profile waits, and the list
+                // stream sends them.
                 console.error(`The host threads of the list: ${String(error)}`)
-                return []
+                return null
               })
-            : [],
+            : null,
         ])
         return Response.json(
-          { threads: [...copies, ...hostThreads], next },
+          {
+            threads: [...copies, ...(hostRead?.threads ?? [])],
+            next,
+            // The host's profile waits (hub copy spec 5.14). A page with no
+            // host read leaves them out, so the reader keeps its own.
+            ...(hostRead === null ? {} : { profiles: hostRead.profiles }),
+          },
           { headers: noStoreHeaders },
         )
       },

@@ -390,11 +390,13 @@ export function useLiveRuns(
         // An upload, a removal or a new file of a repository: the marks of
         // the sidebar and of Settings load again.
         if (frame.type === "marks") void refresh(client, keys.repositoryMarks)
-        // A run profile started or stopped waiting: its row in Needs you
-        // and its page load again.
+        // A run profile started or stopped waiting: its row in Needs you,
+        // its page and the repositories with a profile (the marks read)
+        // load again.
         if (frame.type === "profiles") {
           void refresh(client, keys.sidebar)
           void refresh(client, keys.allProfiles)
+          void refresh(client, keys.repositoryMarks)
         }
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"

@@ -20,6 +20,7 @@ import {
   type SourceInfo,
   type ThreadSummary,
 } from "../../protocol"
+import { profileWaitsOf, type ProfileWait } from "./profile-waits"
 import { sseMessages } from "./sse"
 
 /** The `fetch` of the app. The shell passes the one that reaches the bridge. */
@@ -171,15 +172,30 @@ export async function readThreads(
   base: string,
   archived: ArchivedFilter,
   signal?: AbortSignal,
-): Promise<ThreadSummary[]> {
+): Promise<ThreadPage> {
   const body = await getJson(
     fetch,
     listUrl(base, "/v1/threads", archived),
     signal,
   )
-  return typeof body === "object" && body !== null && "threads" in body
-    ? summariesOf(body.threads)
-    : []
+  if (typeof body !== "object" || body === null) {
+    return { threads: [], profiles: null }
+  }
+  return {
+    threads: "threads" in body ? summariesOf(body.threads) : [],
+    profiles: "profiles" in body ? profileWaitsOf(body.profiles) : null,
+  }
+}
+
+/** The first page of `GET /v1/threads`. */
+export type ThreadPage = {
+  threads: ThreadSummary[]
+  /**
+   * The run profiles of the host that wait for the owner (hub copy spec
+   * 5.14), or null when the answer has none: a runner, a hub of before, or
+   * a hub whose read of its host failed.
+   */
+  profiles: ProfileWait[] | null
 }
 
 /** One frame of `GET /v1/threads/events` (protocol 5.8). */
@@ -190,6 +206,8 @@ export type ListFrame =
   | { type: "reset" }
   /** The info of the source changed (a runner's GitHub sign-in). */
   | { type: "info" }
+  /** The host's run profiles that wait for the owner (hub copy 5.14). */
+  | { type: "profiles"; profiles: ProfileWait[] }
 
 function listFrameOf(
   event: string,
@@ -215,6 +233,10 @@ function listFrameOf(
       return { type: "reset" }
     case "info":
       return { type: "info" }
+    case "profiles":
+      return "profiles" in data
+        ? { type: "profiles", profiles: profileWaitsOf(data.profiles) }
+        : null
     default:
       // A frame of a newer protocol: the app keeps reading (rule 7).
       return null

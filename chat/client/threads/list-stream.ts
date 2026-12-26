@@ -117,6 +117,7 @@ export function listStream(
           }
           break
         case "info":
+        case "profiles":
           break
       }
       return replay === null

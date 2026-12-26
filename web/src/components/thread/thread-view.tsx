@@ -48,7 +48,10 @@ import {
   PlaceLine,
 } from "./thread-phone"
 import { ThreadTurnView } from "./thread-turn"
+import { ownerOfState } from "@/api/hub-owner"
 import {
+  hubArchivedThreadsQuery,
+  hubThreadsQuery,
   protocolArchivedThreadsQuery,
   protocolInfoQuery,
   protocolThreadsQuery,
@@ -559,15 +562,18 @@ function setupOf(
 }
 
 /**
- * "This Mac" for a thread of the own runner, else "Mac" (spec 5.2). Null
+ * "This Mac" for a thread of the own runner, else "Mac" (spec 5.2). A copy
+ * of the hub names its Mac, such as "Studio Mac" (hub copy spec 5.12). Null
  * until the info of the source loads, so the pill does not change its word.
  */
 function placeOf(
   runner: string | undefined,
   info: SourceInfo | null,
+  ownerName?: string,
 ): string | null {
   if (info === null) return null
-  return runner === info.id ? "This Mac" : "Mac"
+  if (runner === info.id) return "This Mac"
+  return ownerName ?? "Mac"
 }
 
 /**
@@ -585,26 +591,42 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     ...protocolArchivedThreadsQuery,
     enabled: false,
   })
+  const { data: hubLoaded } = useQuery({ ...hubThreadsQuery, enabled: false })
+  const { data: hubArchived } = useQuery({
+    ...hubArchivedThreadsQuery,
+    enabled: false,
+  })
   const { data: loadedInfo } = useQuery({
     ...protocolInfoQuery,
     enabled: false,
   })
   if (threadId === undefined) return null
-  const summary =
-    [...snapshot.all, ...snapshot.archived].find(
-      (one) => one.sourceKind === "runner" && one.summary.id === threadId,
-    )?.summary ??
-    [...(loaded ?? []), ...(archived ?? [])].find((one) => one.id === threadId)
+  const row = [...snapshot.all, ...snapshot.archived].find(
+    (one) => one.place !== "host" && one.summary.id === threadId,
+  )
+  const fromRunner = [...(loaded ?? []), ...(archived ?? [])].find(
+    (one) => one.id === threadId,
+  )
+  const fromHub = [...(hubLoaded ?? []), ...(hubArchived ?? [])].find(
+    (one) => one.id === threadId,
+  )
+  const summary = row?.summary ?? fromRunner ?? fromHub
   if (summary === undefined) return null
-  const info =
-    snapshot.sources.find((source) => source.config.kind === "runner")?.info ??
-    loadedInfo ??
-    null
+  // The same info as the view of its source, so the pill keeps its word.
+  const hub =
+    row === undefined ? fromRunner === undefined : row.sourceKind === "hub"
+  const info = hub
+    ? (snapshot.sources.find((source) => source.config.kind === "hub")?.info ??
+      null)
+    : (snapshot.sources.find((source) => source.config.kind === "runner")
+        ?.info ??
+      loadedInfo ??
+      null)
   return {
     title: summary.title ?? "New thread",
     repository: summary.place.repository,
     label: repositoryLabel(summary.place),
-    place: placeOf(summary.runner, info),
+    place: placeOf(summary.runner, info, summary.owner?.name),
     setup: setupOf(summary.worktree),
     status:
       summaryStatus(
@@ -1382,7 +1404,11 @@ export function ThreadView({
   const threadPlace = start?.place ?? summary?.place
   // "This Mac" for a thread of the own runner. Else "Mac": each thread of
   // the protocol runs on a Mac until the host runner moves to it (5.2).
-  const place = placeOf(runner, info)
+  const place = placeOf(
+    runner,
+    info,
+    summary?.owner?.name ?? ownerOfState(log.state)?.name,
+  )
   // "Open in" needs the shell and a folder of a thread of this Mac. The main
   // process takes the folder from the runner again (desktop shell 17).
   const thread = threadId ?? summary?.id

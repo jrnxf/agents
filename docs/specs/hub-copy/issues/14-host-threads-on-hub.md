@@ -11,6 +11,7 @@ Wave 6. Spec: [the hub copy and the mailbox](../spec.md), section 5.14, and deci
 3. A host summary carries `pullRequests` from `pull_request_states` and `snoozedUntil`, as the host API gives them today.
 4. A host thread opens in the run page of today. Its stream stays on the host paths until the host runner spec.
 5. The browser build drops the host-thread source and reads the hub source only (desktop shell spec section 5.4).
+6. The run profiles of the host that wait for the owner ride beside the host threads, so Needs you still counts them (desktop shell issue 21, added after PR 999).
 
 ## Why
 

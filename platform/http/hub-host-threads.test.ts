@@ -18,6 +18,7 @@ import { createRun } from "../db/runs"
 import { snoozeThread } from "../db/threads"
 import { insertWorkspace } from "../db/workspaces"
 import { createLineServer } from "../hub/line"
+import { publishProfileChange } from "../profile/heads"
 import { createExecutor, type Executor } from "../runs/executor"
 import { createFakeRunner } from "../runtime/fake-runner"
 import { publishThreadChange } from "../threads/changes"
@@ -31,11 +32,19 @@ import {
 } from "@/platform/testing/postgres"
 import { signIn, type SignedIn } from "@/tests/support/sign-in"
 
+import type { WaitingProfile } from "../db/profile-heads"
+
 let postgres: TestPostgres
 let db: Db
 let executor: Executor
 let server: HttpServer
 let base: string
+/** The run profiles that wait for the owner, as the host reads them. */
+let waits: WaitingProfile[] = []
+
+async function unused(): Promise<never> {
+  throw new Error("The test reads only the waiting profiles.")
+}
 
 beforeAll(async () => {
   postgres = await startPostgres()
@@ -61,6 +70,13 @@ beforeAll(async () => {
       db,
       executor,
       line: createLineServer({ db, log: () => {} }),
+      profiles: {
+        waiting: async () => waits,
+        view: unused,
+        approve: unused,
+        remove: unused,
+        seen: () => undefined,
+      },
     },
     port: 0,
   })
@@ -89,15 +105,17 @@ type Summary = {
   pullRequests?: { number: number; state: string; repository: string }[]
 }
 
+type Frame = { event: string; data: unknown }
+
 /**
- * The `thread` frames of the list stream, until `done` holds for the
- * summaries of the frames so far. Five seconds at most.
+ * The frames of the list stream, until `done` holds for the frames so far.
+ * Five seconds at most.
  */
-async function streamUntil(
+async function framesUntil(
   as: SignedIn,
-  done: (summaries: readonly Summary[]) => boolean,
+  done: (frames: readonly Frame[]) => boolean,
   onOpen: () => void = () => undefined,
-): Promise<Summary[]> {
+): Promise<Frame[]> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 5000)
   const response = await fetch(new URL("/v1/threads/events", base), {
@@ -108,7 +126,7 @@ async function streamUntil(
   const reader = response.body?.getReader()
   if (reader === undefined) throw new Error("The stream has no body.")
   const decoder = new TextDecoder()
-  const summaries: Summary[] = []
+  const frames: Frame[] = []
   let text = ""
   let opened = false
   try {
@@ -121,25 +139,44 @@ async function streamUntil(
         const message = text.slice(0, cut)
         text = text.slice(cut + 2)
         cut = text.indexOf("\n\n")
-        const data = message
-          .split("\n")
-          .find((line) => line.startsWith("data: "))
-        if (message.includes("event: thread\n") && data !== undefined) {
-          const frame = JSON.parse(data.slice(6)) as { summary: Summary }
-          summaries.push(frame.summary)
+        const lines = message.split("\n")
+        const event = lines.find((line) => line.startsWith("event: "))
+        const data = lines.find((line) => line.startsWith("data: "))
+        if (event !== undefined && data !== undefined) {
+          frames.push({
+            event: event.slice(7),
+            data: JSON.parse(data.slice(6)),
+          })
         }
-        if (message.includes("event: live") && !opened) {
+        if (event === "event: live" && !opened) {
           opened = true
           onOpen()
         }
       }
-      if (done(summaries)) return summaries
+      if (done(frames)) return frames
     }
   } finally {
     clearTimeout(timer)
     abort.abort()
   }
-  return summaries
+  return frames
+}
+
+/** The summaries of the `thread` frames of the list stream, until `done`. */
+async function streamUntil(
+  as: SignedIn,
+  done: (summaries: readonly Summary[]) => boolean,
+  onOpen?: () => void,
+): Promise<Summary[]> {
+  const summariesOf = (frames: readonly Frame[]) =>
+    frames.flatMap((frame) =>
+      frame.event === "thread"
+        ? [(frame.data as { summary: Summary }).summary]
+        : [],
+    )
+  return summariesOf(
+    await framesUntil(as, (frames) => done(summariesOf(frames)), onOpen),
+  )
 }
 
 // Bug of the issue: "a host thread drops its pull requests on the move to
@@ -228,4 +265,49 @@ test("host summaries keep their pullRequests and snoozedUntil on the hub list", 
     ...expected,
     snoozedUntil: null,
   })
+})
+
+// Bug: a profile that waits for approval is missing from the Needs you
+// count of the browser build (desktop shell issue 21), which reads only the
+// hub list: the waits of the host ride in it (hub copy spec 5.14).
+test("the waiting run profiles of the host ride in the hub list and its stream", async () => {
+  const since = new Date("2026-12-20T09:00:00.000Z")
+  waits = [{ repository: "acme/api", state: "valid", changed: false, since }]
+  const device = await signIn(db)
+  const response = await fetch(new URL("/v1/threads", base), {
+    headers: headersOf(device),
+  })
+  const { profiles } = (await response.json()) as { profiles: unknown }
+  expect(profiles).toEqual([
+    {
+      repository: "acme/api",
+      state: "valid",
+      changed: false,
+      since: since.toISOString(),
+    },
+  ])
+
+  // Each connect sends the waits before `live`, and a change sends them
+  // again: here the owner approves the one that waited.
+  const frames = await framesUntil(
+    device,
+    (all) => all.filter((frame) => frame.event === "profiles").length === 2,
+    () => {
+      waits = []
+      publishProfileChange()
+    },
+  )
+  const sent = frames.flatMap((frame) =>
+    frame.event === "profiles"
+      ? [(frame.data as { profiles: { repository: string }[] }).profiles]
+      : [],
+  )
+  expect(sent.map((list) => list.map((wait) => wait.repository))).toEqual([
+    ["acme/api"],
+    [],
+  ])
+  const live = frames.findIndex((frame) => frame.event === "live")
+  expect(frames.findIndex((frame) => frame.event === "profiles")).toBeLessThan(
+    live,
+  )
 })

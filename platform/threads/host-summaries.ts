@@ -190,7 +190,25 @@ export async function readHostSummaries(db: Db): Promise<HostSummary[]> {
 export const HOST_REFRESH_MS = 15_000
 
 /**
- * The host threads for the list streams of the hub. A change of a host
+ * A run profile of the host that waits for the owner's approval (desktop
+ * shell spec 5.10). It has the shape of `ApiProfileNeed`.
+ */
+export type HostProfileWait = {
+  repository: string
+  state: "valid" | "invalid" | "removed"
+  changed: boolean
+  /** When the wait started. ISO 8601. */
+  since: string
+}
+
+/** One read of the host: its threads and its waiting run profiles. */
+export type HostRead = {
+  threads: HostSummary[]
+  profiles: HostProfileWait[]
+}
+
+/**
+ * The host threads and profile waits for the list streams of the hub. A change of a host
  * thread (a run that changes state, a snooze, a seen mark, a settle, a
  * title, a run profile wait) counts one change, and so does each tick of
  * `HOST_REFRESH_MS`. Each stream reads the list again after a change, and
@@ -199,8 +217,8 @@ export const HOST_REFRESH_MS = 15_000
 export type HostFeed = {
   /** The count of changes so far. A stream reads again when it moved. */
   readonly version: number
-  /** The host summaries now: one read for each change. */
-  read(): Promise<HostSummary[]>
+  /** The host summaries and profile waits now: one read for each change. */
+  read(): Promise<HostRead>
   /**
    * Listens to each change until the returned function runs. The feed
    * follows its sources only while a listener listens.
@@ -209,7 +227,7 @@ export type HostFeed = {
 }
 
 export function createHostFeed(deps: {
-  read: () => Promise<HostSummary[]>
+  read: () => Promise<HostRead>
   /** Follows the changes of the host threads until the returned function runs. */
   follow: (changed: () => void) => () => void
   /** The tick of a change with no signal. HOST_REFRESH_MS by default. */
@@ -217,7 +235,7 @@ export function createHostFeed(deps: {
 }): HostFeed {
   const refreshMs = deps.refreshMs ?? HOST_REFRESH_MS
   let version = 0
-  let held: { version: number; read: Promise<HostSummary[]> } | null = null
+  let held: { version: number; read: Promise<HostRead> } | null = null
   const listeners = new Set<() => void>()
   let stop: (() => void) | null = null
 

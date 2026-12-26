@@ -26,11 +26,17 @@ import {
 
 import { nameIsValid } from "../attachments/limits"
 import { AttachmentRefused, type AttachmentStore } from "../attachments/store"
-
-import type { Fetch } from "./pairing"
+import { type Fetch, hubCodeOf, shownCode } from "./pairing"
 
 /** The owner of the holds of the sender in the attachment store. */
 export const HUB_OWNER = "hub"
+
+/**
+ * The most bytes of an answer to a put that the sender reads for its code.
+ * The code of the hub fits in far less. A server at the URL of the hub, or a
+ * proxy, chooses the body, so the rest is cancelled.
+ */
+const CODE_LIMIT = 4 * 1024
 
 /** Where the files go: the origin of the hub and the runner credential. */
 export type HubTarget = { url: string; credential: string }
@@ -51,6 +57,15 @@ export type FileSender = {
    * entries name and that it does not queue already. Returns at once.
    */
   acked(entries: readonly Entry[]): void
+  /**
+   * The hub lacks these files, which the entries of its copies name (the
+   * `files` frame after `welcome`, issue 18): the sender holds and queues
+   * each one that it does not queue already. It skips a file that it put
+   * in this run, as the frame can come after the put ends, and a file that
+   * the store lost. A file that the hub or a proxy refused gets one more
+   * try, as the frame comes once in each connect. Returns at once.
+   */
+  missing(ids: readonly string[]): void
   /** Sends again after a pause: the line opened again. */
   resume(): void
   /**
@@ -75,7 +90,7 @@ export type FileSenderOptions = {
   proxyRefusals?: number
 }
 
-type Outcome = "sent" | "dropped" | "retry" | "later" | "pause"
+type Outcome = "sent" | "lost" | "dropped" | "retry" | "later" | "pause"
 
 export function createFileSender(options: FileSenderOptions): FileSender {
   const { store } = options
@@ -88,6 +103,11 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
+  // The files that the hub took in this run, and the files that the store
+  // lost in it. The `files` frame skips both: the frame can come after a
+  // put ends, and no put can give the hub a lost file.
+  const sent = new Set<string>()
+  const lost = new Set<string>()
   let paused = false
   let stopped = false
   let running: Promise<void> | null = null
@@ -96,6 +116,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // Grows at each `forget`, so a put that was in flight then leaves the new
   // queue and its holds alone.
   let generation = 0
+  // The log of a body over `CODE_LIMIT` comes once in each run.
+  let cutLogged = false
 
   function kick() {
     if (running !== null || stopped || paused || queue.length === 0) return
@@ -122,6 +144,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       }
       if (
         outcome === "sent" ||
+        outcome === "lost" ||
         outcome === "dropped" ||
         refused >= proxyRefusals
       ) {
@@ -129,6 +152,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         queued.delete(id)
         refusals.delete(id)
         store.release(HUB_OWNER, id)
+        if (outcome === "sent") sent.add(id)
+        if (outcome === "lost") lost.add(id)
         failures = 0
       } else if (outcome === "pause") {
         paused = true
@@ -168,7 +193,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       // The store has no good bytes of it: no put can give the hub this
       // file. The phone shows it as not copied.
       log(`The file ${id} is not in the store, so it does not go to the hub.`)
-      return "dropped"
+      return "lost"
     }
     let response: Response
     try {
@@ -187,7 +212,10 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     } catch {
       return "retry"
     }
-    const code = await codeOf(response)
+    let cut = false
+    const code = await hubCodeOf(response, CODE_LIMIT, () => {
+      cut = true
+    })
     if (response.status === 200 || response.status === 201) return "sent"
     // The credential is gone or another kind: the line stops too, and a new
     // line resumes.
@@ -198,9 +226,17 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     // A refusal of the hub that a new try gives again: other bytes than the
     // id, over a limit, or no entry on the hub names the file any more. The
     // hub names each one with a code.
-    if ([400, 409, 413].includes(response.status) && code !== undefined) {
-      log(`The hub refused the file ${id}: ${code}.`)
+    if ([400, 409, 413].includes(response.status) && code !== null) {
+      log(`The hub refused the file ${id}: ${shownCode(code)}.`)
       return "dropped"
+    }
+    // The error bodies of the hub are far under `CODE_LIMIT`: a body over
+    // it is one of a proxy, but the log says so once, in case it is not.
+    if ([400, 409, 413].includes(response.status) && cut && !cutLogged) {
+      cutLogged = true
+      log(
+        `An answer ${response.status} to the put of the file ${id} had a body over ${CODE_LIMIT} bytes. The runner read no code in it, and tries the file again later.`,
+      )
     }
     // The same status with no code of the hub: a proxy in front of it, whose
     // cap may change. The file stays, and goes after the others, up to
@@ -209,16 +245,24 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     return "retry"
   }
 
+  function add(ids: Iterable<string>): void {
+    for (const id of ids) {
+      if (queued.has(id)) continue
+      store.hold(HUB_OWNER, id)
+      queued.add(id)
+      queue.push(id)
+    }
+    kick()
+  }
+
   return {
     acked(entries) {
       if (stopped) return
-      for (const id of namedFiles(entries)) {
-        if (queued.has(id)) continue
-        store.hold(HUB_OWNER, id)
-        queued.add(id)
-        queue.push(id)
-      }
-      kick()
+      add(namedFiles(entries))
+    },
+    missing(ids) {
+      if (stopped) return
+      add(ids.filter((id) => !sent.has(id) && !lost.has(id)))
     },
     resume() {
       paused = false
@@ -231,6 +275,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       queue.length = 0
       queued.clear()
       refusals.clear()
+      sent.clear()
+      lost.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
       // finds the queue empty.
       abort.abort()
@@ -332,14 +378,5 @@ function unknown(
       code: REFUSAL.attachmentUnknown,
       message: `The file ${name} did not come from the hub. ${why}`,
     },
-  }
-}
-
-async function codeOf(response: Response): Promise<string | undefined> {
-  try {
-    const body = (await response.json()) as { error?: { code?: unknown } }
-    return typeof body.error?.code === "string" ? body.error.code : undefined
-  } catch {
-    return undefined
   }
 }
