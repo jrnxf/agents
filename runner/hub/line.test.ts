@@ -857,6 +857,54 @@ test("a file that the hub never sends stops its thread after the line closes", a
   }
 })
 
+// Bug: a fetch of a file ran on for up to 1s after its line closed, since
+// only a check each 1s saw the close. It held the next commands of the
+// thread, which the hub sends again on the next line.
+test("a file fetch stops at once when its line closes", async () => {
+  const asked = Promise.withResolvers<void>()
+  const aborted = Promise.withResolvers<void>()
+  const files = startFileLine(
+    (request) => {
+      request.signal.addEventListener("abort", () => aborted.resolve())
+      asked.resolve()
+      return new Promise<Response>(() => {})
+    },
+    { other: () => new Response("", { status: 404 }) },
+  )
+  try {
+    const other = files.other
+    if (other === null) throw new Error("No second hub.")
+    await settle()
+    await files.welcome()
+    const thread = crypto.randomUUID()
+    files.command(thread, [{ id: "a".repeat(64), bytes: 10 }])
+    await asked.promise
+    // A pairing with another hub closes the line and opens a new one with
+    // no wait of the backoff. The fake clock does not move: the check of
+    // before ran each 1s of it.
+    await files.line.pair({ url: other.url.origin, code: "123456" })
+    await settle()
+    await files.welcome()
+    const next = files.command(thread, [])
+
+    expect(
+      await Promise.race([
+        aborted.promise.then(() => "aborted"),
+        Bun.sleep(2_000).then(() => "running"),
+      ]),
+    ).toBe("aborted")
+    // The fetch of the old line ended as closed, so the next command of
+    // the thread runs on the new line.
+    expect(await files.receipt(next)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command: next, state: "accepted" },
+    })
+  } finally {
+    await files.stop()
+  }
+})
+
 /** An entry of a message of the owner with this image. */
 function imageEntry(seq: number, file: { id: string; bytes: number }): Entry {
   return {

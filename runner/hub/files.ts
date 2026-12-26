@@ -27,11 +27,17 @@ import {
 
 import { nameIsValid } from "../attachments/limits"
 import { AttachmentRefused, type AttachmentStore } from "../attachments/store"
-
-import type { Fetch } from "./pairing"
+import { type Fetch, hubCodeOf, shownCode } from "./pairing"
 
 /** The owner of the holds of the sender in the attachment store. */
 export const HUB_OWNER = "hub"
+
+/**
+ * The most bytes of an answer to a put that the sender reads for its code.
+ * The code of the hub fits in far less. A server at the URL of the hub, or a
+ * proxy, chooses the body, so the rest is cancelled.
+ */
+const CODE_LIMIT = 4 * 1024
 
 /** Where the files go: the origin of the hub and the runner credential. */
 export type HubTarget = { url: string; credential: string }
@@ -148,6 +154,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   // Grows at each `forget`, so a put that was in flight then leaves the new
   // queue and its holds alone.
   let generation = 0
+  // The log of a body over `CODE_LIMIT` comes once in each run.
+  let cutLogged = false
 
   function kick() {
     if (running !== null || stopped || paused || queue.length === 0) return
@@ -241,7 +249,8 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     const limit = new AbortController()
     const timer = setTimeout(() => limit.abort(), putDeadline(opened.file.size))
     let response: Response
-    let code: string | undefined
+    let code: string | null = null
+    let cut = false
     try {
       response = await send(`${target.url}/v1/runner/files/${id}`, {
         method: "PUT",
@@ -255,8 +264,10 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         redirect: "error",
         signal: AbortSignal.any([signal, limit.signal]),
       })
-      code = await codeOf(response)
-      // The limit ended the read of the body: `codeOf` swallows the abort.
+      code = await hubCodeOf(response, CODE_LIMIT, () => {
+        cut = true
+      })
+      // The limit ended the read of the body: `hubCodeOf` swallows the abort.
       if (
         limit.signal.aborted &&
         response.status !== 200 &&
@@ -279,9 +290,17 @@ export function createFileSender(options: FileSenderOptions): FileSender {
     // A refusal of the hub that a new try gives again: other bytes than the
     // id, over a limit, or no entry on the hub names the file any more. The
     // hub names each one with a code.
-    if ([400, 409, 413].includes(response.status) && code !== undefined) {
-      log(`The hub refused the file ${id}: ${code}.`)
+    if ([400, 409, 413].includes(response.status) && code !== null) {
+      log(`The hub refused the file ${id}: ${shownCode(code)}.`)
       return "dropped"
+    }
+    // The error bodies of the hub are far under `CODE_LIMIT`: a body over
+    // it is one of a proxy, but the log says so once, in case it is not.
+    if ([400, 409, 413].includes(response.status) && cut && !cutLogged) {
+      cutLogged = true
+      log(
+        `An answer ${response.status} to the put of the file ${id} had a body over ${CODE_LIMIT} bytes. The runner read no code in it, and tries the file again later.`,
+      )
     }
     // The same status with no code of the hub: a proxy in front of it, whose
     // cap may change. The file stays, and goes after the others, up to
@@ -424,14 +443,5 @@ function unknown(
       code: REFUSAL.attachmentUnknown,
       message: `The file ${name} did not come from the hub. ${why}`,
     },
-  }
-}
-
-async function codeOf(response: Response): Promise<string | undefined> {
-  try {
-    const body = (await response.json()) as { error?: { code?: unknown } }
-    return typeof body.error?.code === "string" ? body.error.code : undefined
-  } catch {
-    return undefined
   }
 }

@@ -15,6 +15,7 @@ import {
   writeHostSettle,
   writeHostSnooze,
   writeHostTitle,
+  type ProfileWait,
 } from "./host"
 import { archivedThreads, isVisible, joinLists, type ListThread } from "./join"
 import { listStream, pageRows } from "./list-stream"
@@ -78,6 +79,12 @@ export type ThreadListSnapshot = {
   groups: readonly ThreadGroup[]
   /** The ids of the threads that need you. */
   needsYou: ReadonlySet<string>
+  /**
+   * The run profiles that wait for your approval, newest wait first. Only
+   * the host source has them. They need you too, so `counts.needYou` and
+   * the "Needs you" filter hold them (spec 5.10).
+   */
+  profileWaits: readonly ProfileWait[]
   counts: ThreadCounts
   marks: LocalMarks
   /** The open card of each thread with a tail stream (spec 5.10). */
@@ -278,6 +285,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
   const states = new Map<string, SourceState>()
   const lists = new Map<string, Map<string, ThreadRow>>()
+  /** The waiting run profiles of each host source, by its key. */
+  const profileLists = new Map<string, readonly ProfileWait[]>()
   /** The sources of now, in their order. */
   let configs: readonly SourceConfig[] = options.sources
   /** Adds the state and the rows of a source that is new to the list. */
@@ -376,6 +385,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       ...pageCards,
     ])
     const needsYou = needsYouSet(threads, { marks, openCards, now: at })
+    const profileWaits = sources.flatMap(
+      (state) => profileLists.get(state.config.key) ?? [],
+    )
     return {
       sources,
       ownRunner,
@@ -383,7 +395,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       threads,
       groups: groupByPlace(threads),
       needsYou,
-      counts: countsOf(threads, needsYou),
+      profileWaits,
+      counts: countsOf(threads, needsYou, profileWaits.length),
       marks,
       openCards,
       archived,
@@ -1014,18 +1027,24 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     archivedFollows.delete(key)
     states.delete(key)
     lists.delete(key)
+    profileLists.delete(key)
     archivedLists.delete(key)
     archivedSettled.delete(key)
   }
 
   async function readHost(config: SourceConfig, signal?: AbortSignal) {
-    const rows = await readHostThreads(fetch, config.baseUrl, signal)
+    const { rows, profiles } = await readHostThreads(
+      fetch,
+      config.baseUrl,
+      signal,
+    )
     // The source left the list, or now reads another address, while the
     // read was out: its answer is stale, so it changes nothing.
     const held = states.get(config.key)
     if (signal?.aborted || held === undefined) return
     if (!sameConfig(held.config, config)) return
     replaceList(config.key, rows)
+    profileLists.set(config.key, profiles)
     setState(config.key, { connection: "open", loaded: true, problem: null })
     changed()
   }
@@ -1040,6 +1059,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       } catch (error) {
         if (signal.aborted) return
         if (error instanceof SourceError && isGoneStatus(error.status)) {
+          // A host that refuses the app shows no wait of its own.
+          profileLists.delete(config.key)
           setState(config.key, {
             connection: "refused",
             problem: error.message,
