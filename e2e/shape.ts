@@ -29,8 +29,10 @@
 //                 [--hold 3000] [--out <dir>] [--trusted] [--long]
 //                 [--no-build]
 //
-// It exits 1 when a part has another top or height after load, so an agent
-// can loop on it. A part that takes its shape from the store (`saved`)
+// It exits 1 when a part has another top or height after load, or when a
+// part moves between any two painted frames after the first paint, so an
+// agent can loop on it. It prints the page time and the part of each such
+// move. A part that takes its shape from the store (`saved`)
 // counts only on the repeat visit: a first visit cannot know it. The report
 // lists its moves on the first visit too. It exits 2 when it cannot
 // measure: a width of 768px or more on the new thread page, a failed build,
@@ -213,14 +215,21 @@ function missing(screen: Screen, skeleton?: Frame, loaded?: Frame): string[] {
  *  An optional part on only one of them moved too. */
 type Move = { part: string; text: string }
 
-function moved(screen: Screen, skeleton: Frame, loaded: Frame): Move[] {
+function moved(
+  screen: Screen,
+  skeleton: Frame,
+  loaded: Frame,
+  /** True when a required part on one side only is a move too: between
+   *  two frames of a page, a part that shows or goes moves the page. */
+  everyPart = false,
+): Move[] {
   return Object.keys(screen.parts).flatMap((part) => {
     const a = skeleton[part]
     const b = loaded[part]
     if (a === undefined && b === undefined) return []
     // A required part on one side only is a missing part (missing()).
     if (a === undefined || b === undefined) {
-      if (!screen.parts[part]?.optional) return []
+      if (!everyPart && !screen.parts[part]?.optional) return []
       return [
         {
           part,
@@ -239,6 +248,27 @@ function moved(screen: Screen, skeleton: Frame, loaded: Frame): Move[] {
             text: `${part}: top ${a.top}px to ${b.top}px, height ${a.height}px to ${b.height}px`,
           },
         ]
+  })
+}
+
+/** A move between two painted frames of a visit, at the page time of the
+ *  later frame. */
+type FrameMove = Move & { t: number }
+
+/**
+ * Each move between two painted frames after the first paint: the skeleton
+ * frames, the swap to the page and the frames after load. A move of 150ms
+ * that ends in the shape of the skeleton leaves the first and the last
+ * frame the same, so only this finds it.
+ */
+function frameMoves(screen: Screen, frames: readonly Frame[]): FrameMove[] {
+  return frames.slice(1).flatMap((frame, index) => {
+    const before = frames[index]
+    if (before === undefined) return []
+    return moved(screen, before, frame, true).map((move) => ({
+      ...move,
+      t: frame.t,
+    }))
   })
 }
 
@@ -559,7 +589,7 @@ async function main(): Promise<number> {
     ]
     let findings = 0
     let gaps = 0
-    for (const { name, repeat, skeletons, loaded } of visits) {
+    for (const { name, repeat, frames, skeletons, loaded } of visits) {
       // A skeleton column for each skeleton shape, with its time.
       const heads = skeletons.map((frame, index) =>
         skeletons.length === 1
@@ -599,8 +629,12 @@ async function main(): Promise<number> {
       const counted = [...moves.values()].filter(
         (move) => repeat || !screen.parts[move.part]?.saved,
       )
+      const steps = frameMoves(screen, frames)
+      const countedSteps = steps.filter(
+        (move) => repeat || !screen.parts[move.part]?.saved,
+      )
       gaps += lost.length
-      findings += counted.length
+      findings += counted.length + countedSteps.length
       lines.push(
         "",
         ...lost.map((text) => `- ${text}`),
@@ -610,6 +644,20 @@ async function main(): Promise<number> {
         ),
         "",
       )
+      if (steps.length > 0) {
+        lines.push(
+          "Moves between two frames, at the page time of the later frame:",
+          "",
+          ...steps.map(
+            (move) =>
+              `- ${move.t}ms: ${move.text}${countedSteps.includes(move) ? "" : " (reported, not counted)"}`,
+          ),
+          "",
+        )
+      }
+      for (const move of countedSteps) {
+        log(`${name}: ${move.t}ms: ${move.text}`)
+      }
     }
     await writeFile(join(out, "report.md"), lines.join("\n"))
     if (gaps > 0) throw new Error(`${gaps} missing parts: ${out}`)
