@@ -1,6 +1,7 @@
-// The four facts of the log that a summary carries (spec 5.17): the latest
-// event, the last result, the last card answer and the limit. One fold, so
-// the runner, the hub copy and the screens of the app give the same values.
+// The facts of the log that a summary carries (spec 5.17): the latest
+// event, the last result, the last card answer, the limit and the spend.
+// One fold, so the runner, the hub copy and the screens of the app give the
+// same values.
 import {
   emptyTurnEnds,
   foldTurnEvent,
@@ -17,35 +18,60 @@ import {
   type LastResult,
   type LatestEvent,
   type LimitStop,
+  type ThreadSpent,
 } from "./thread"
 import { LINE_MARK } from "./title"
 
 import type {
   ApprovalEvent,
+  CostEvent,
   Json,
   JsonObject,
   QuestionEvent,
   ResultEvent,
   RunCancelEvent,
   StepEndEvent,
+  StepStartEvent,
   ToolInputEvent,
 } from "./events"
 import type { UserMessageEvent } from "./session"
 
-/** The four facts of the log. Null: the log holds none. */
+/** The facts of the log. Null: the log holds none. */
 export type SummaryFacts = {
   latestEvent: LatestEvent | null
   lastResult: LastResult | null
   lastCardAnswer: CardAnswer | null
   limit: LimitStop | null
+  spent: ThreadSpent
 }
+
+export const NO_SPENT: ThreadSpent = Object.freeze({ usd: null, steps: 0 })
 
 export const NO_SUMMARY_FACTS: SummaryFacts = Object.freeze({
   latestEvent: null,
   lastResult: null,
   lastCardAnswer: null,
   limit: null,
+  spent: NO_SPENT,
 })
+
+/**
+ * What the fold keeps to count the spend. A step counts as the fold of a
+ * turn shows it (`threadTurns` of chat/client): each call of the agent but
+ * the call of a question card, and each thinking step with text. A text is
+ * the answer or a note, so it does not count, and neither does a step of a
+ * subagent.
+ */
+type SpentFold = {
+  usd: number | null
+  /** The thinking steps of the agent that have not ended yet, by step. */
+  thinking: Set<number>
+  /** The count of the calls of the agent, by tool call id. */
+  calls: Map<string, number>
+  /** The tool call ids of the question cards. */
+  questions: Set<string>
+  steps: number
+}
 
 /** What a fold keeps of a turn beside its `TurnFold`. */
 type TurnMore = {
@@ -77,10 +103,12 @@ export type SummaryFold = {
    * far. A `result` with the status `success` shows it in place of itself.
    */
   reply: { turn: string | undefined; event: LatestEvent } | null
+  spent: SpentFold
 }
 
 export function emptySummaryFold(): SummaryFold {
   return {
+    spent: emptySpentFold(),
     facts: NO_SUMMARY_FACTS,
     ends: emptyTurnEnds(),
     more: new Map(),
@@ -384,8 +412,66 @@ function noteMore(more: TurnMore, entry: Entry) {
   }
 }
 
+function emptySpentFold(): SpentFold {
+  return {
+    usd: null,
+    thinking: new Set(),
+    calls: new Map(),
+    questions: new Set(),
+    steps: 0,
+  }
+}
+
+/** The spend of the events of a whole log, in order: the `spent` fact alone. */
+export function spentOf(events: Iterable<Entry["event"]>): ThreadSpent {
+  const spent = emptySpentFold()
+  for (const event of events) noteSpent(spent, event)
+  return { usd: spent.usd, steps: spent.steps }
+}
+
+/** Counts one entry into the spend. It changes `spent` in place. */
+function noteSpent(spent: SpentFold, event: Entry["event"]): void {
+  switch (event.type) {
+    case "cost": {
+      const { queryCostUsd } = event as CostEvent
+      // A value that is no finite number would make the sum one, and the
+      // summary schema refuses it.
+      if (Number.isFinite(queryCostUsd)) {
+        spent.usd = (spent.usd ?? 0) + queryCostUsd
+      }
+      return
+    }
+    case "step.start": {
+      const start = event as StepStartEvent
+      if (start.parentToolUseId !== undefined) return
+      if (start.kind === "thinking") spent.thinking.add(start.step)
+      if (start.kind === "tool") {
+        const id = start.toolUseId
+        spent.calls.set(id, (spent.calls.get(id) ?? 0) + 1)
+        if (!spent.questions.has(id)) spent.steps++
+      }
+      return
+    }
+    case "step.end": {
+      const end = event as StepEndEvent
+      if (end.kind !== "thinking" || !spent.thinking.delete(end.step)) return
+      if ((end.text ?? "").trim() !== "") spent.steps++
+      return
+    }
+    case "question": {
+      const { toolUseId } = event as QuestionEvent
+      if (spent.questions.has(toolUseId)) return
+      spent.questions.add(toolUseId)
+      spent.steps -= spent.calls.get(toolUseId) ?? 0
+      return
+    }
+  }
+}
+
 /** The facts of the end of the last turn that ended, as `ownerOf` reads them. */
-function endFacts(fold: SummaryFold): Omit<SummaryFacts, "latestEvent"> {
+function endFacts(
+  fold: SummaryFold,
+): Omit<SummaryFacts, "latestEvent" | "spent"> {
   let end: Segment | null = fold.looseEnd
   let turn: string | null = null
   if (end === null) {
@@ -457,15 +543,22 @@ export function summaryFacts(fold: SummaryFold, entry: Entry): SummaryFacts {
     fold.looseEnd = turn === undefined ? fold.segment : null
     fold.segment = { fold: EMPTY_TURN_FOLD, more: { resultAt: null } }
   }
+  noteSpent(fold.spent, event)
   const latest = replyOf(fold, turn, latestOf(event))
+  const { usd, steps } = fold.spent
+  const spent =
+    usd === fold.facts.spent.usd && steps === fold.facts.spent.steps
+      ? fold.facts.spent
+      : { usd, steps }
   fold.facts = {
     latestEvent: latest ?? fold.facts.latestEvent,
     ...endFacts(fold),
+    spent,
   }
   return fold.facts
 }
 
-/** The four facts of the entries of a log, in order. */
+/** The facts of the entries of a log, in order. */
 export function summaryFactsOf(entries: Iterable<Entry>): SummaryFacts {
   const fold = emptySummaryFold()
   for (const entry of entries) summaryFacts(fold, entry)
