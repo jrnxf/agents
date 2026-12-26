@@ -2,6 +2,7 @@
 import {
   decide,
   type Draft,
+  isAutomationFrom,
   isDeviceFrom,
   isThreadFrom,
   isWatchFrom,
@@ -101,6 +102,10 @@ export function fromHeading(
   }
   if (isWatchFrom(from)) {
     return `[From the watch of pull request ${from.repository}#${from.number}, not the owner]`
+  }
+  if (isAutomationFrom(from)) {
+    // A name can be the text of an agent, so it is cleaned as a title is.
+    return `[From the automation "${promptTitle(from.name)}", not the owner]`
   }
   return "[Not from the owner]"
 }

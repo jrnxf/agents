@@ -7,6 +7,7 @@ import { sendCommand } from "./composer"
 import {
   copyBehindOf,
   deliveryOf,
+  othersWaiting,
   restoredOutgoing,
   runnerNameOf,
   waitingAgainOf,
@@ -219,4 +220,28 @@ test("a landed message that the mailbox still lists does not go back on its way"
   expect(restoredOutgoing([row], own, [], [], state)).toHaveLength(1)
   // Landed already: nothing to restore, so the composer sets no state.
   expect(restoredOutgoing([row], own, [], [message], state)).toEqual([])
+})
+
+// Bug: a message of an automation that waited for the Mac showed in the
+// bubble of the owner, with no sender (automations spec 5.4).
+test("a waiting message of an automation shows as a message of the owner", () => {
+  const command = {
+    id: crypto.randomUUID(),
+    thread: crypto.randomUUID(),
+    type: "message.send" as const,
+    draft: { id: "draft", text: "Read the new issues." },
+    how: "auto" as const,
+    from: {
+      kind: "automation",
+      automation: crypto.randomUUID(),
+      name: "Morning triage",
+      run: crypto.randomUUID(),
+    },
+  }
+  const held = { command, runner: "mac", at: 1, state: "waiting" as const }
+
+  expect(othersWaiting([held], new Set())[0]?.notice).toEqual({
+    kind: "automation",
+    name: "Morning triage",
+  })
 })

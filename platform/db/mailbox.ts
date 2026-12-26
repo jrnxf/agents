@@ -21,8 +21,14 @@ import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import { mailboxCommands } from "./schema"
 
-/** A command that changed state, with the thread of the command. */
-export type MailboxRowChange = MailboxChange & { thread: string }
+/**
+ * A command that changed state, with its thread and the id of the device
+ * that sent it. `device` is null for a command of the service.
+ */
+export type MailboxRowChange = MailboxChange & {
+  thread: string
+  device: string | null
+}
 
 /** What an event did to the mailbox. */
 export type MailboxResult =
@@ -34,6 +40,7 @@ type MailboxRow = typeof mailboxCommands.$inferSelect
 /**
  * The options of one move.
  * - device: the id of the device that sent a stored command (sign-in spec).
+ *   A command of the service has none (automations spec 5.4).
  * - guard: the event moves a held command only when it is of this runner
  *   and of this thread. A receipt names the runner of its line, and a take
  *   back the thread of its path. A command of another runner or thread is
@@ -44,6 +51,10 @@ type MailboxRow = typeof mailboxCommands.$inferSelect
  *   count: it waits only until its sender reads the refusal. A store also
  *   deletes the oldest refused commands of the runner past this many, so
  *   the refused rows stay bounded too.
+ * - keepOfService: the owner takes the command back. A command of the service
+ *   then stays, refused with `TAKEN_BACK`, so its sender can tell it from a
+ *   command that the runner took. The sender removes it with a take back of
+ *   its own (automations spec 5.4).
  * - lock: runs first in the transaction. A store locks the row of its runner
  *   here, so the stores of one runner run in line: the row locks of the
  *   commands do not stop two inserts, and each would count the rows before
@@ -54,7 +65,14 @@ export type MoveOptions = {
   device?: string
   guard?: { runner?: string; thread?: string }
   cap?: number
+  keepOfService?: boolean
   lock?: (tx: Orm) => Promise<Refusal | null>
+}
+
+/** The reason of a command of the service that the owner took back. */
+export const TAKEN_BACK: Refusal = {
+  code: "mailbox_taken_back",
+  message: "The owner took the message back.",
 }
 
 /** Moves the mailbox for one event, in one transaction. */
@@ -102,6 +120,24 @@ export async function moveMailboxIn(
         )
   const move = moveMailbox(rows.map(heldOf), event)
   if (move.kind === "refused") return move
+  if (event.type === "take_back" && options.keepOfService === true) {
+    const row = rows.find((one) => one.id === event.command)
+    if (row?.deviceId === null) {
+      // A repeat, as after a lost answer, finds it refused already.
+      if (row.state === "refused") return { kind: "moved", changes: [] }
+      await run(
+        tx
+          .update(mailboxCommands)
+          .set({ state: "refused", reason: TAKEN_BACK })
+          .where(eq(mailboxCommands.id, row.id)),
+      )
+      const { id: command, threadId: thread } = row
+      return {
+        kind: "moved",
+        changes: [{ command, state: "taken_back", thread, device: null }],
+      }
+    }
+  }
   if (event.type === "store" && options.cap !== undefined) {
     // The rows come oldest first.
     const refused = rows.filter(
@@ -143,15 +179,21 @@ export async function moveMailboxIn(
       }
     }
   }
-  const threads = new Map(rows.map((row) => [row.id, row.threadId]))
+  const senders = new Map(
+    rows.map((row) => [row.id, { thread: row.threadId, device: row.deviceId }]),
+  )
   if (event.type === "store") {
-    threads.set(event.command.id, event.command.thread)
+    senders.set(event.command.id, {
+      thread: event.command.thread,
+      device: options.device ?? null,
+    })
   }
   return {
     kind: "moved",
     changes: move.changes.map((change) => ({
       ...change,
-      thread: threads.get(change.command) ?? "",
+      thread: senders.get(change.command)?.thread ?? "",
+      device: senders.get(change.command)?.device ?? null,
     })),
   }
 }
