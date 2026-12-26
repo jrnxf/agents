@@ -87,7 +87,8 @@ const hostThreadsSchema = z.array(z.unknown()).transform((items) => {
 const hostProfileWaitSchema = z.object({
   /** `owner/name`. */
   repository: z.string(),
-  state: z.enum(["valid", "invalid", "removed"]),
+  /** A state of a newer host reads as `invalid`: it still needs you. */
+  state: z.enum(["valid", "invalid", "removed"]).catch("invalid"),
   /** The repository has an approved profile, so this one changes it. */
   changed: z.boolean().catch(false),
   since: z.string(),
@@ -122,7 +123,13 @@ const hostProfileWaitsSchema = z
         since: msOf(parsed.data.since),
       })
     }
-    return waits
+    // Newest wait first. A wait with no time goes last.
+    return waits.toSorted((a, b) => {
+      if (a.since === b.since) return 0
+      if (a.since === null) return 1
+      if (b.since === null) return -1
+      return b.since - a.since
+    })
   })
 
 /** The fields of `ThreadSidebarResponse` that the source reads. */

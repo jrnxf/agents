@@ -8,6 +8,11 @@ import { FileCogIcon } from "lucide-react"
 import { RepoMark } from "@/components/repo-mark"
 import { repositoryParams } from "@/lib/repository-params"
 
+/** The keyboard mark id of a profile row: no thread id looks like it. */
+export function profileMark(wait: ProfileWait): string {
+  return `profile:${wait.repository.toLowerCase()}`
+}
+
 /** What the owner does for the profile, in the words of run profile spec 3.7. */
 function waitText(wait: ProfileWait): string {
   switch (wait.state) {
@@ -24,9 +29,15 @@ function waitText(wait: ProfileWait): string {
 
 export function ProfileWaitRows({
   waits,
+  mark = null,
+  onOpen,
   onNavigate,
 }: {
   waits: readonly ProfileWait[]
+  /** The keyboard mark of the full list (profileMark of a row), or null. */
+  mark?: string | null
+  /** In the full list: a plain click opens the row as Enter does. */
+  onOpen?: (id: string) => void
   /** Runs after a click on a row: the sheet closes. */
   onNavigate?: () => void
 }) {
@@ -38,9 +49,24 @@ export function ProfileWaitRows({
           <Link
             to="/repositories/$owner/$name"
             params={repositoryParams(wait.repository)}
-            onClick={onNavigate}
+            onClick={(event) => {
+              const plain =
+                event.button === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey
+              if (onOpen !== undefined && plain) {
+                event.preventDefault()
+                onOpen(profileMark(wait))
+                return
+              }
+              onNavigate?.()
+            }}
             data-slot="profile-wait-row"
             data-repository={wait.repository}
+            data-mark={profileMark(wait)}
+            data-marked={mark === profileMark(wait) || undefined}
             className="flex min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <span className="flex h-4 min-w-0 items-center gap-1.5 text-xs leading-4 text-muted-foreground">

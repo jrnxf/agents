@@ -1007,6 +1007,13 @@ test("a run profile that waits for approval counts in Needs you, with no thread 
             changed: false,
             since: "2026-12-20T09:00:00.000Z",
           },
+          // A state of a newer host still needs you.
+          {
+            repository: "acme/site",
+            state: "expired",
+            changed: false,
+            since: "2026-12-21T09:00:00.000Z",
+          },
         ],
         working: [],
         snoozed: [],
@@ -1028,9 +1035,10 @@ test("a run profile that waits for approval counts in Needs you, with no thread 
   const snapshot = await until(list, (s) => s.loaded)
 
   expect(snapshot.needsYou.size).toBe(0)
-  expect(snapshot.counts.needYou).toBe(1)
-  // The filter leads to the profile.
+  expect(snapshot.counts.needYou).toBe(2)
+  // The filter leads to the profiles, newest wait first.
   expect(snapshot.profileWaits.map((wait) => wait.repository)).toEqual([
+    "acme/site",
     "acme/api",
   ])
 })

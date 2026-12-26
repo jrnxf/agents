@@ -982,6 +982,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       } catch (error) {
         if (signal.aborted) return
         if (error instanceof SourceError && isGoneStatus(error.status)) {
+          // A host that refuses the app shows no wait of its own.
+          profileLists.delete(config.key)
           setState(config.key, {
             connection: "refused",
             problem: error.message,
