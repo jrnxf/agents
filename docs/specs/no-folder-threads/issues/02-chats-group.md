@@ -1,6 +1,6 @@
 # The "Chats" group
 
-Status: planned.
+Status: built, in review.
 
 Wave 1. Spec: [threads with no folder](../spec.md), section 4.2.
 
