@@ -333,6 +333,8 @@ export type ChangedFile = {
    * is as git quotes it.
    */
   unreadable: boolean
+  /** The runner cannot search the folder of the file: it cannot open. */
+  unsearchable: boolean
 }
 
 /**
@@ -383,6 +385,7 @@ function fileOf(file: PlaceFile): ChangedFile {
     uncounted: file.uncounted === true,
     uncommitted: file.uncommitted === true,
     unreadable: file.unreadable === true,
+    unsearchable: file.unsearchable === true,
   }
 }
 

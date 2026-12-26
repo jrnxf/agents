@@ -993,6 +993,7 @@ export const placeFileSchema = z.looseObject({
   uncounted: z.literal(true).optional(),
   uncommitted: z.literal(true).optional(),
   unreadable: z.literal(true).optional(),
+  unsearchable: z.literal(true).optional(),
 })
 
 export const placeFileListSchema = z.looseObject({

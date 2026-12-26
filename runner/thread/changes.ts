@@ -1074,13 +1074,13 @@ const DIFF_ARGS = [
  * its time keeps its row, while under the cap it drops.
  *
  * A deleted row in a folder that the runner cannot search (mode 000 or
- * 644) stays, with no counts and no `deleted` mark: git lists it as
- * deleted, but cannot tell. A commit can change the file, so the row never
- * drops.
+ * 644) stays, with no counts, no `deleted` mark and the `unsearchable`
+ * mark: git lists it as deleted, but cannot tell. A commit can change the
+ * file, so the row never drops.
  *
  * With `head`, a second diff of the commits `rev` and `head`, which reads
  * no work tree, adds each committed path that the work tree diff lacks,
- * with no counts. Git lists no row for a file that is new in a commit in a
+ * with no counts, and with the `unsearchable` mark in a closed folder. Git lists no row for a file that is new in a commit in a
  * folder that it cannot search, yet a push sends the file.
  */
 async function readDiff(
@@ -1182,13 +1182,27 @@ async function readDiff(
     }
     for (const file of blocked) files.set(file.path, file)
   }
-  await uncountUnsearchable(top, files)
+  const blocked = searchCheck(top)
+  await uncountUnsearchable(files, blocked)
   if (head !== undefined) {
     const parts = ok(await run([rev, head]), "diff").split("\0")
+    const added: string[] = []
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const path = parts[i + 1] ?? ""
       if (path === "" || files.has(path)) continue
-      files.set(path, { path, added: 0, removed: 0, uncounted: true })
+      added.push(path)
+    }
+    const closed = await Promise.all(
+      added.map((path) => blocked(dirname(path))),
+    )
+    for (const [i, path] of added.entries()) {
+      files.set(path, {
+        path,
+        added: 0,
+        removed: 0,
+        uncounted: true,
+        ...(closed[i] === true ? { unsearchable: true as const } : {}),
+      })
     }
   }
   if (signal.aborted) throw new ChangesTimeout()
@@ -1237,15 +1251,13 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
 }
 
 /**
- * Marks each deleted row in a folder that the runner cannot search as
- * `uncounted`, with no `deleted` mark: git cannot tell whether the file is
- * there, or what it holds. The row stays, as a commit can change the file
- * (a hidden row would hide that change from the owner before a push). A
- * folder that is gone stays a deletion. One check for each folder.
+ * A check of whether the runner cannot search a folder of the work tree
+ * `top` (mode 000 or 644): one check for each folder. A folder that is gone
+ * is not closed.
  */
-async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
+function searchCheck(top: string) {
   const folders = new Map<string, Promise<boolean>>()
-  const blocked = (folder: string) => {
+  return (folder: string) => {
     let known = folders.get(folder)
     if (known === undefined) {
       known = access(fsPath(top, folder), constants.X_OK).then(
@@ -1257,6 +1269,19 @@ async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
     }
     return known
   }
+}
+
+/**
+ * Marks each deleted row in a folder that the runner cannot search as
+ * `uncounted` and `unsearchable`, with no `deleted` mark: git cannot tell
+ * whether the file is there, or what it holds. The row stays, as a commit
+ * can change the file (a hidden row would hide that change from the owner
+ * before a push). A folder that is gone stays a deletion.
+ */
+async function uncountUnsearchable(
+  files: Map<string, DiffFile>,
+  blocked: (folder: string) => Promise<boolean>,
+) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
   const hidden = await Promise.all(
     deleted.map((file) => blocked(dirname(file.path))),
@@ -1268,6 +1293,7 @@ async function uncountUnsearchable(top: string, files: Map<string, DiffFile>) {
       added: 0,
       removed: 0,
       uncounted: true,
+      unsearchable: true,
     })
   }
 }
@@ -1350,7 +1376,11 @@ export async function readChanges(
         ? null
         : capped(
             [...branch.values()].map((row) =>
-              uncommitted.has(row.path)
+              // A row of a closed folder in the uncommitted view is no
+              // known change: git lists the file as deleted, as it cannot
+              // search the folder.
+              uncommitted.has(row.path) &&
+              uncommitted.get(row.path)?.unsearchable !== true
                 ? { ...row, uncommitted: true as const }
                 : row,
             ),

@@ -492,6 +492,13 @@ export type PlaceFile = {
    * `core.quotePath=true` prints it).
    */
   unreadable?: true
+  /**
+   * The runner cannot search the folder of the file (mode 000 or 644), so
+   * it cannot compare the file or open it. With `uncounted`. A row of the
+   * uncommitted view with this mark is no known change, and the branch
+   * view gives its row no `uncommitted` mark for it.
+   */
+  unsearchable?: true
 }
 
 /**
