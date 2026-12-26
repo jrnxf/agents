@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test"
 
 import {
   gitMailbox,
+  gitStep,
   changesPanel,
   childStopTurn,
   contextUse,
@@ -334,4 +335,35 @@ describe("the task list", () => {
       "t2",
     ])
   })
+})
+
+// The bug: a staged edit in a closed folder kept the step on "Commit",
+// whose dialog then listed 0 files, so Push never showed.
+test("a place whose only uncommitted rows are in a closed folder shows the push step", () => {
+  const closed = {
+    added: 0,
+    removed: 0,
+    uncounted: true,
+    unsearchable: true,
+  } as const
+  const changes = (
+    files: PlaceChanges["uncommitted"]["files"],
+  ): PlaceChanges => ({
+    uncommitted: { files, more: 0 },
+    ahead: 1,
+    head: "c0ffee",
+  })
+  const step = (files: PlaceChanges["uncommitted"]["files"]) => {
+    const found = gitStep(changes(files), {
+      busy: false,
+      openPullRequest: false,
+    })
+    return found.kind === "step" ? found.id : found.kind
+  }
+
+  expect(step([{ path: "sub/g.txt", ...closed }])).toBe("git-push")
+  // A staged removal in a closed folder is in the dialog, so it commits.
+  expect(step([{ path: "sub/g.txt", ...closed, stagedRemoval: true }])).toBe(
+    "git-commit",
+  )
 })

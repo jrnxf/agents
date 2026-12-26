@@ -376,6 +376,8 @@ describe("readChanges", () => {
               removed: 0,
               uncounted: true as const,
               unsearchable: true as const,
+              // The index lacks the file, so a commit can take its removal.
+              ...(kind === "removal" ? { stagedRemoval: true as const } : {}),
             }
             expect(changes?.uncommitted.files).toEqual([row])
             expect(changes?.branch?.files).toEqual([
