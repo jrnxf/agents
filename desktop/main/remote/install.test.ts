@@ -152,12 +152,18 @@ test("an install keeps the new runner version and the one before, and a folder w
     { env: { HOME: home }, stdout: "ignore", stderr: "ignore" },
   )
   try {
-    // Waits for the process list to show it.
+    // Waits for the process list to show it. The fake runner loops on
+    // `sleep 1`, because an `exec sleep` would drop its path from the list.
     const path = join(versions, "0.1.0-pre.2", "tiller-runner")
+    const deadline = performance.now() + 5000
     while (
       !Bun.spawnSync(["ps", "-eo", "args="]).stdout.toString().includes(path)
-    )
+    ) {
+      if (performance.now() > deadline) {
+        throw new Error(`ps did not list ${path} within 5s`)
+      }
       await Bun.sleep(10)
+    }
     installed("0.1.0-pre.4", 50)
     expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.3", "0.1.0-pre.4"])
   } finally {
@@ -166,6 +172,47 @@ test("an install keeps the new runner version and the one before, and a folder w
   }
   installed("0.1.0-pre.4", 0)
   expect(folders()).toEqual(["0.1.0-pre.3", "0.1.0-pre.4"])
+})
+
+// A failed install leaves a folder with no binary, and another app may
+// still download into a folder for minutes. Neither may count as the
+// version before, or the last version that works goes.
+test("a failed or running install removes the last runner version that works", () => {
+  const { home, install } = setup({ sum: "good" })
+  const versions = join(home, REMOTE_FOLDER, "versions")
+  const folders = () => readdirSync(versions).toSorted()
+  const age = (path: string, seconds: number) => {
+    const at = Date.now() / 1000 - seconds
+    utimesSync(path, at, at)
+  }
+  expect(install("0.1.0-pre.1").status).toBe(0)
+  age(join(versions, "0.1.0-pre.1"), 400)
+  expect(install("0.1.0-pre.2").status).toBe(0)
+  age(join(versions, "0.1.0-pre.2"), 300)
+  // pre.3 failed: no binary. pre.4 still downloads.
+  const failed = join(versions, "0.1.0-pre.3")
+  const fetching = join(versions, "0.1.0-pre.4")
+  mkdirSync(failed)
+  writeFileSync(join(failed, "SHA256SUMS"), "")
+  age(failed, 200)
+  mkdirSync(fetching)
+  writeFileSync(join(fetching, "tiller-runner.part"), "")
+  age(fetching, 100)
+
+  expect(install("0.1.0-pre.5").status).toBe(0)
+  expect(folders()).toEqual([
+    "0.1.0-pre.2",
+    "0.1.0-pre.3",
+    "0.1.0-pre.4",
+    "0.1.0-pre.5",
+  ])
+
+  // An hour later both are stale, and go.
+  age(join(fetching, "tiller-runner.part"), 2 * 3600)
+  age(fetching, 2 * 3600)
+  age(failed, 2 * 3600)
+  expect(install("0.1.0-pre.5").status).toBe(0)
+  expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.5"])
 })
 
 test("a download that does not match SHA256SUMS is removed and never runs", () => {
