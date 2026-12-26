@@ -649,6 +649,24 @@ function questionResult(
 /** True once the runner logged a failed read of the slash commands. */
 let commandsFailed = false
 
+/**
+ * The reads of the checkout rules that run now, by folder. The drivers of
+ * one folder whose first queries start together share one read, as when a
+ * restart of the runner resumes many cut turns. A read leaves the map as it
+ * settles, so the driver that starts next reads again.
+ */
+const checkoutReads = new Map<string, Promise<string[]>>()
+
+function sharedCheckoutDeny(cwd: string): Promise<string[]> {
+  const running = checkoutReads.get(cwd)
+  if (running !== undefined) return running
+  const read = readCheckoutDeny(cwd).finally(() => {
+    checkoutReads.delete(cwd)
+  })
+  checkoutReads.set(cwd, read)
+  return read
+}
+
 export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
   const { threadTools } = config
   // Scrub before the sink can persist SDK text, including tool inputs,
@@ -1329,12 +1347,13 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     ...denyLaterRun(),
   ]
   // The git folders of the thread's checkout and the files that the global
-  // git config includes, read once with the runner's git as the driver
-  // starts. Each query awaits it. It rejects only for a git config that the
-  // runner cannot read, and then each turn ends with the reason.
-  const checkoutDeny = readCheckoutDeny(config.cwd)
-  // A rejection before the first query is not an unhandled one.
-  checkoutDeny.catch(() => undefined)
+  // git config includes, read once with the runner's git at the first query
+  // of the driver. Not as the driver starts: the runner opens the driver of
+  // each thread at its start, and the read runs git several times. Each
+  // later query reuses the read. It rejects only for a git config that the
+  // runner cannot read. That turn ends with the reason, and the next query
+  // reads again, so a fixed config needs no restart of the runner.
+  let checkoutDeny: Promise<string[]> | null = null
 
   function queryOptions(
     q: Live,
@@ -1485,6 +1504,12 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
       const files = filesFolder()
       q.files = files
       await config.beforeQuery?.()
+      checkoutDeny ??= sharedCheckoutDeny(config.cwd).catch(
+        (error: unknown) => {
+          checkoutDeny = null
+          throw error
+        },
+      )
       const deny = [...fixedDeny, ...(await checkoutDeny)]
       // A stop during the restore of the CLI starts no query.
       if (q.turn === null) return noQuery(q)
