@@ -19,7 +19,7 @@ import {
   type FSWatcher,
 } from "node:fs"
 import * as fsPromises from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -32,6 +32,7 @@ import {
   newChangesMemo,
   readChanges,
   readFailure,
+  runnerRoots,
   type ChangesWatch,
 } from "./changes"
 
@@ -976,63 +977,83 @@ describe("readChanges", () => {
 })
 
 // The bug: the panel, the hub copy and the phone showed the owner's home
-// folder ("line 3 of the git config file /home/<name>/.gitconfig"), and a
-// long path cut the end off "Permission denied", so the plain words failed.
-test("the cause of a failed read names no path outside the folder", () => {
+// folder ("line 3 of the git config file /home/<name>/.gitconfig"). Three
+// rounds of a scanner that guessed where a path starts and ends each broke
+// real git lines: a path in the folder read "a file outside the folder"
+// ("app/[id]/page.tsx", a CJK folder), and a part of a path with spaces
+// showed. Exact prefixes guess nothing, and git's words stay.
+test("the cause of a failed read hides the folder, the home folder and the user name", () => {
+  const roots = {
+    folders: ["/home/alice/r", "/srv/alice/r"],
+    homes: ["/home/alice", "/Users/Alice Doe"],
+    user: "alice",
+  }
   const cause = (err: string) =>
-    readFailure(new GitFailed("diff", 128, gitSaid(err)))
-  expect(cause("fatal: bad config line 3 in file /home/user/.gitconfig")).toBe(
+    readFailure(new GitFailed("diff", 128, gitSaid(err)), roots)
+  // Real git 2.54 lines: a path in the folder reads as git printed it.
+  expect(cause('error: open("app/[id]/page.tsx"): Permission denied')).toBe(
+    'Git may not open a file it needs: open("app/[id]/page.tsx"): Permission denied',
+  )
+  expect(cause("fatal: cannot hash docs/文档/a.md")).toBe(
+    "git diff failed: cannot hash docs/文档/a.md",
+  )
+  // The index of a linked worktree, a path with spaces in the home folder,
+  // the folder by its real path, and a quoted path.
+  expect(
+    cause(
+      "fatal: /home/alice/repo/.git/worktrees/w/index: index file open failed: Input/output error",
+    ),
+  ).toBe(
+    "git diff failed: ~/repo/.git/worktrees/w/index: index file open failed: Input/output error",
+  )
+  expect(
+    cause(
+      "error: unable to normalize alternate object path: /home/alice/My Old Repo/.git/objects",
+    ),
+  ).toBe(
+    "git diff failed: unable to normalize alternate object path: ~/My Old Repo/.git/objects",
+  )
+  expect(
+    cause("fatal: not a git repository: /Users/Alice Doe/work/repo/.git"),
+  ).toBe("git diff failed: not a git repository: ~/work/repo/.git")
+  expect(
+    cause("fatal: unable to open /srv/alice/r/.git/x: Is a directory"),
+  ).toBe("git diff failed: unable to open .git/x: Is a directory")
+  expect(
+    cause(
+      "fatal: Unable to create '/home/alice/r/.git/index.lock': File exists.",
+    ),
+  ).toBe("git diff failed: Unable to create '.git/index.lock': File exists.")
+  // The user name as its own part of another path, also glued to a word.
+  expect(cause("fatal: bad value in=/mnt/alice/x")).toBe(
+    "git diff failed: bad value in=/mnt/…/x",
+  )
+  expect(cause("fatal: bad config line 3 in file /home/alice/.gitconfig")).toBe(
     "Git cannot read line 3 of the global git config.",
   )
-  expect(cause("fatal: bad config line 2 in file .git/config")).toBe(
-    "Git cannot read line 2 of the git config of this repo.",
-  )
+  // The plain words go first, so a long path cannot cut them off.
   const deep = `src/${"deep/".repeat(40)}a.txt`
-  expect(cause(`error: could not open '${deep}': Permission denied`)).toBe(
-    "Git may not open deep/a.txt, a file it needs.",
-  )
   expect(
-    cause("fatal: unable to access '/home/user/repo/.git/x.idx': I/O error"),
-  ).toBe(
-    "git diff failed: unable to access a file outside the folder: I/O error",
-  )
-  // The home folder itself, a path with a space, and an apostrophe before
-  // a quoted path.
-  expect(
-    cause("error: cannot change to '/home/alice': Permission denied"),
-  ).toBe("Git may not open a file outside the folder.")
-  expect(
-    cause("fatal: not a git repository: /Users/Jane Doe/work/repo/.git"),
-  ).toBe("git diff failed: not a git repository: a file outside the folder")
-  expect(
-    cause(
-      "error: can't read refs/x from '/home/alice/r/.git/y': Permission denied",
-    ),
-  ).toBe("Git may not open a file outside the folder.")
-  // The bug: in a linked worktree, where each thread runs, the path took
-  // git's own words with it, so the cause did not say what failed.
-  expect(
-    cause(
-      "fatal: /Users/jane/repo/.git/worktrees/w/index: index file open failed: Input/output error",
-    ),
-  ).toBe(
-    "git diff failed: a file outside the folder: index file open failed: Input/output error",
-  )
-  expect(
-    cause(
-      "error: object directory /home/alice/r/.git/objects does not exist; check .git/objects/info/alternates",
-    ),
-  ).toBe(
-    "git diff failed: object directory a file outside the folder does not exist; check info/alternates",
-  )
-  // The bug: a path glued to a word, or after a quote with no close,
-  // showed the user name.
-  expect(cause("fatal: cannot run core.hooksPath=/home/alice/hooks/x")).toBe(
-    "git diff failed: cannot run core.hooksPath=a file outside the folder",
-  )
-  expect(cause("fatal: could not open '/home/alice/r/x")).toBe(
-    "git diff failed: could not open 'a file outside the folder",
-  )
+    cause(`error: could not open '${deep}': Permission denied`),
+  ).toStartWith("Git may not open a file it needs: could not open 'src/deep/")
+})
+
+// The runner's own user, by its real home folder and name.
+test("the cause of a failed read never names the runner's own user", () => {
+  const home = homedir()
+  const user = userInfo().username
+  const folder = join(home, "work", "My Repo")
+  const roots = runnerRoots([folder])
+  for (const line of [
+    `fatal: not a git repository: ${home}/Old Repo/.git`,
+    `fatal: unable to read ${folder}/.git/HEAD: Input/output error`,
+    `fatal: bad value in=${home}/x`,
+    `fatal: unable to access '/mnt/${user}/x': bad`,
+  ]) {
+    const cause = readFailure(new GitFailed("diff", 128, gitSaid(line)), roots)
+    expect(cause).not.toContain(`/${user}`)
+    expect(cause.startsWith("git diff failed: ")).toBe(true)
+  }
 })
 
 // The bug: a 40,000-character git line held the runner for 857ms on each

@@ -28,19 +28,20 @@ import {
   type PlaceChanges,
   type PlaceFile,
 } from "@jrnxf/tiller/chat/protocol"
-import { constants, watch, type FSWatcher } from "node:fs"
+import { constants, realpathSync, watch, type FSWatcher } from "node:fs"
 import {
   access,
   copyFile,
   lstat,
   mkdtemp,
   open,
+  realpath,
   rename,
   rm,
   stat,
   utimes,
 } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -387,164 +388,135 @@ function cut(text: string): string {
  */
 const MATCH_CAP = 2048
 
-/** The words that stand for a path outside the folder. */
-const OUTSIDE = "a file outside the folder"
-
-/** A path outside the folder: absolute, in the home folder, or above. */
-function outside(path: string): boolean {
-  return outsideAt(path, 0, path.length) !== -1
+/**
+ * The places that the cause of a failed read must not show as they are:
+ * the folder (and its real path, after links), the home folder of the
+ * runner (and its real path), and the name of the runner's user.
+ */
+export type HiddenRoots = {
+  readonly folders: readonly string[]
+  readonly homes: readonly string[]
+  readonly user: string
 }
 
-/** A character that may be part of a file name before a "/" or "~". */
-const NAME = /[\w.+-]/
+/** The home folder of the runner and its real path, found once. */
+let runnerHomes: readonly string[] | null = null
 
-/**
- * Where a path outside the folder starts in `text` from `from` to `to`, or
- * -1: a "/", "~", "../" or drive letter ("C:/") that does not follow a name
- * character. So "in=/home/x", "file:///home/x", "x@/home/x" and
- * "./../x" each hold one, and "src/a.ts" holds none.
- */
-function outsideAt(text: string, from: number, to: number): number {
-  for (let at = from; at < to; at++) {
-    if (at > from && NAME.test(text.charAt(at - 1))) continue
-    const rest = text.slice(at, Math.min(to, at + 8))
-    if (/^(\.\/)*(\/|~|\.\.(\/|\\|$))|^[A-Za-z]:[/\\]/.test(rest)) return at
+/** The roots of the runner, with the folder paths `folders`. */
+export function runnerRoots(folders: readonly string[] = []): HiddenRoots {
+  if (runnerHomes === null) {
+    const home = homedir()
+    let real = home
+    try {
+      real = realpathSync.native(home)
+    } catch {
+      // No real path: the home path alone.
+    }
+    runnerHomes = [home, real]
   }
-  return -1
-}
-
-/**
- * A path as the panel may show it: the last two parts of a path in the
- * folder, and no part of a path outside it, which can name the owner's
- * user folder.
- */
-function shortPath(path: string): string {
-  if (outside(path)) return OUTSIDE
-  return path
-    .split("/")
-    .filter((part) => part !== "")
-    .slice(-2)
-    .join("/")
-}
-
-/** A path in a git message: where it is, and whether it was in quotes. */
-type PathAt = { start: number; end: number; path: string; quote: string }
-
-const SPACE = /\s/
-/** A character that may end a word before the path or follow a path. */
-const BEFORE = /[\s(=[:]/
-const AFTER = /[\s:,.;)\]]/
-const TRAIL = /[:,.;)\]]/
-
-/**
- * The paths in a git message, in one pass. A quote opens only at the start
- * or after a space, and closes only before a space, a stop or the end, so
- * the apostrophe of "can't" pairs with nothing. A quote with no close is
- * a word break. A path in quotes is one unit, spaces and all. A path
- * outside the folder may start inside a word ("in=/home/x") and is never
- * shown. Git prints a path with a space bare ("not a git repository:
- * /Users/Jane Doe/repo/.git"), so a bare outside path runs to the next
- * ": " (also one right after it), or, with no ": " after it, on over each
- * space that a word with a "/" follows. Other bare words end at a space or
- * a quote.
- */
-function findPaths(said: string): PathAt[] {
-  const found: PathAt[] = []
-  // A quote with no close after one place has none after a later place.
-  const noClose = new Set<string>()
-  // The next ": " at or after a place, found once for each place it passes.
-  let colon = -2
-  const colonFrom = (from: number) => {
-    if (colon !== -1 && colon < from) colon = said.indexOf(": ", from)
-    return colon
+  let user = ""
+  try {
+    user = userInfo().username
+  } catch {
+    // No user entry (a container with no passwd line): no name to hide.
   }
-  let opensAt = 0
-  let at = 0
-  while (at < said.length) {
-    const char = said.charAt(at)
-    const opens = at === opensAt || BEFORE.test(said.charAt(at - 1))
-    if (!opens || SPACE.test(char) || BEFORE.test(char)) {
-      at++
-      continue
-    }
-    if (char === "'" || char === '"') {
-      let close = noClose.has(char) ? -1 : said.indexOf(char, at + 1)
-      while (
-        close !== -1 &&
-        close + 1 < said.length &&
-        !AFTER.test(said.charAt(close + 1))
-      ) {
-        close = said.indexOf(char, close + 1)
-      }
-      if (close === -1) {
-        noClose.add(char)
-        at++
-        opensAt = at
-        continue
-      }
-      const inner = said.slice(at + 1, close)
-      if (inner.includes("/") || outside(inner)) {
-        found.push({ start: at, end: close + 1, path: inner, quote: char })
-      }
-      at = close + 1
-      continue
-    }
-    let end = at
-    while (
-      end < said.length &&
-      !SPACE.test(said.charAt(end)) &&
-      said.charAt(end) !== "'" &&
-      said.charAt(end) !== '"'
-    ) {
-      end++
-    }
-    const start = outsideAt(said, at, end)
-    if (start !== -1) {
-      const stop = colonFrom(start)
-      if (stop !== -1) {
-        end = stop
-      } else {
-        end = start
-        for (;;) {
-          while (end < said.length && !SPACE.test(said.charAt(end))) end++
-          let next = end
-          while (next < said.length && SPACE.test(said.charAt(next))) next++
-          let word = next
-          while (word < said.length && !SPACE.test(said.charAt(word))) word++
-          if (next === end || !said.slice(next, word).includes("/")) break
-          end = word
-        }
-      }
-      while (end > start && TRAIL.test(said.charAt(end - 1))) end--
-      found.push({ start, end, path: said.slice(start, end), quote: "" })
-      at = Math.max(end, at + 1)
-      continue
-    }
-    while (end > at && TRAIL.test(said.charAt(end - 1))) end--
-    const word = said.slice(at, end)
-    if (word.includes("/")) {
-      found.push({ start: at, end, path: word, quote: "" })
-    }
-    at = Math.max(end, at + 1)
+  return { folders, homes: runnerHomes, user }
+}
+
+/** A character that can go on with a file name. */
+const NAME_ON = /[\p{L}\p{N}_+-]/u
+
+/** A character that can start the rest of a path after a "/". */
+const PATH_ON = /[\p{L}\p{N}_.+\-~@$([{]/u
+
+/** A character before a path that is not part of a longer path. */
+const PATH_BEFORE = /[\p{L}\p{N}_.+\-/\\]/u
+
+/** True when a path part ends at `at`: the end, a "/", or no name goes on. */
+function partEnds(text: string, at: number): boolean {
+  const next = text.charAt(at)
+  if (next === "") return true
+  if (next === ".") return !NAME_ON.test(text.charAt(at + 1))
+  return !NAME_ON.test(next)
+}
+
+/** A place in a text to swap for other text. */
+type Swap = { start: number; end: number; to: string }
+
+/** Each place where `needle` stands in `text`. */
+function each(text: string, needle: string): number[] {
+  const found: number[] = []
+  let at = text.indexOf(needle)
+  while (at !== -1) {
+    found.push(at)
+    at = text.indexOf(needle, at + 1)
   }
   return found
 }
 
-/** A git message with each path cut by `shortPath`. */
-function shortPaths(said: string): string {
+/**
+ * `text` with the exact prefixes of `roots` swapped (thread protocol spec
+ * 5.3): the folder for nothing, so a path in it reads relative ("." for the
+ * folder itself), the home folder for "~", and the user name, where it is
+ * one path part of its own, for "…". Every other character stays. One
+ * `indexOf` scan for each root, so the cost is linear in the text.
+ */
+export function hidePaths(text: string, roots: HiddenRoots): string {
+  const swaps: Swap[] = []
+  const prefix = (root: string, to: string) => {
+    const path = root.replace(/\/+$/, "")
+    if (path === "") return
+    for (const start of each(text, path)) {
+      if (start > 0 && PATH_BEFORE.test(text.charAt(start - 1))) continue
+      // A drive ("C:/Users/<name>") is a longer path: the name rule hides it.
+      if (
+        /(^|[^\p{L}\p{N}])[A-Za-z]:$/u.test(
+          text.slice(Math.max(0, start - 3), start),
+        )
+      ) {
+        continue
+      }
+      const end = start + path.length
+      if (!partEnds(text, end)) continue
+      if (to !== "") {
+        swaps.push({ start, end, to })
+      } else if (
+        text.charAt(end) === "/" &&
+        PATH_ON.test(text.charAt(end + 1))
+      ) {
+        // A path in the folder: "<folder>/src/a.ts" reads "src/a.ts".
+        swaps.push({ start, end: end + 1, to: "" })
+      } else {
+        swaps.push({ start, end, to: "." })
+      }
+    }
+  }
+  for (const folder of roots.folders) prefix(folder, "")
+  for (const home of roots.homes) prefix(home, "~")
+  if (roots.user !== "") {
+    for (const start of each(text, roots.user)) {
+      const before = text.charAt(start - 1)
+      if (before !== "/" && before !== "\\" && before !== "~") continue
+      const end = start + roots.user.length
+      if (partEnds(text, end)) swaps.push({ start, end, to: "…" })
+    }
+  }
+  if (swaps.length === 0) return text
+  // The longest swap wins where two start at one place, and a swap inside
+  // one already taken is dropped.
+  swaps.sort((a, b) => a.start - b.start || b.end - a.end)
   let out = ""
   let from = 0
-  for (const each of findPaths(said)) {
-    const short = shortPath(each.path)
-    out += said.slice(from, each.start)
-    out += short === OUTSIDE ? short : `${each.quote}${short}${each.quote}`
-    from = each.end
+  for (const swap of swaps) {
+    if (swap.start < from) continue
+    out += text.slice(from, swap.start) + swap.to
+    from = swap.end
   }
-  return out + said.slice(from)
+  return out + text.slice(from)
 }
 
 /** The scope of a git config file, as the panel names it. */
-function configScope(path: string): string {
+function configScope(path: string, roots: HiddenRoots): string {
   if (/(^|\/)\.git\/(config|config\.worktree)$/.test(path)) {
     return "the git config of this repo"
   }
@@ -554,10 +526,7 @@ function configScope(path: string): string {
   if (/(^|\/)\.gitconfig$|(^|\/)git\/config$/.test(path)) {
     return "the global git config"
   }
-  const short = shortPath(path)
-  return short === OUTSIDE
-    ? "a git config file outside the folder"
-    : `the git config file ${short}`
+  return `the git config file ${hidePaths(path, roots)}`
 }
 
 /** Throws when a git command ended with a code that is not 0. */
@@ -574,11 +543,13 @@ function ok(
  * The known refusals of git, as plain text, or null for another message.
  * Each pattern matches the text of git 2.54.0.
  */
-function knownRefusal(said: string): string | null {
+function knownRefusal(said: string, roots: HiddenRoots): string | null {
   const config = /^bad config line (\d+) in (file|blob) (.+)$/.exec(said)
   if (config !== null) {
     const where =
-      config[2] === "blob" ? "a git config blob" : configScope(config[3] ?? "")
+      config[2] === "blob"
+        ? "a git config blob"
+        : configScope(config[3] ?? "", roots)
     return `Git cannot read line ${config[1]} of ${where}.`
   }
   if (/index file (smaller than expected|corrupt)|bad index file/.test(said)) {
@@ -588,14 +559,8 @@ function knownRefusal(said: string): string | null {
     return "Git does not trust this folder, because another user owns it."
   }
   if (said.endsWith("Permission denied")) {
-    // The last path is the one git could not open ("can't read refs/x
-    // from '<path>'").
-    const file = findPaths(said).at(-1)?.path
-    if (file === undefined) return "Git may not open a file it needs."
-    const short = shortPath(file)
-    return short === OUTSIDE
-      ? `Git may not open ${OUTSIDE}.`
-      : `Git may not open ${short}, a file it needs.`
+    // The plain words go first, so the cut at the end keeps them.
+    return cut(`Git may not open a file it needs: ${hidePaths(said, roots)}`)
   }
   return null
 }
@@ -603,27 +568,35 @@ function knownRefusal(said: string): string | null {
 /**
  * Why a read of the changes failed, as one plain sentence for the panel
  * (thread protocol spec 5.3): a known git refusal in plain words, else a
- * short raw cause. Never a stack.
+ * short raw cause, with the folder, the home folder and the user name of
+ * `roots` hidden. Never a stack.
  */
-export function readFailure(error: unknown): string {
+export function readFailure(
+  error: unknown,
+  roots: HiddenRoots = runnerRoots(),
+): string {
   if (error instanceof ChangesTimeout) return TOO_LONG
   if (error instanceof GitFailed) {
     const said = error.said.slice(0, MATCH_CAP)
-    const known = knownRefusal(said)
+    const known = knownRefusal(said, roots)
     if (known !== null) return known
     return said === ""
       ? error.message
-      : cut(`git ${error.what} failed: ${shortPaths(said)}`)
+      : cut(`git ${error.what} failed: ${hidePaths(said, roots)}`)
   }
   // A file of the runner's own work, such as its copy of the index.
   if (error instanceof Error && "code" in error && "path" in error) {
     if (error.code === "EACCES" || error.code === "EPERM") {
-      return `The runner may not read ${shortPath(String(error.path))}.`
+      return cut(
+        `The runner may not read ${hidePaths(String(error.path), roots)}.`,
+      )
     }
   }
   if (error instanceof Error) {
     const first = error.message.split("\n")[0]?.trim().slice(0, MATCH_CAP)
-    if (first !== undefined && first !== "") return cut(shortPaths(first))
+    if (first !== undefined && first !== "") {
+      return cut(hidePaths(first, roots))
+    }
   }
   return "The read of the changes failed."
 }
@@ -2207,7 +2180,10 @@ export function makeChangesWatch(options: {
       if (!active() || own !== generation) return
       // Keep the last list, or "reading" until the first successful read,
       // and say why (spec 5.3). `request` sends it with the next read time.
-      failed = readFailure(error)
+      // The folder reads relative, by its path and its real path.
+      const real = await realpath(folder).catch(() => folder)
+      if (!active() || own !== generation) return
+      failed = readFailure(error, runnerRoots([folder, real]))
       // Only news sends a frame, and a failed safety read (a timeout too)
       // doubles the next wait. So a repo that git refuses for good sends a
       // frame at most once a minute, also while an agent writes files. One
