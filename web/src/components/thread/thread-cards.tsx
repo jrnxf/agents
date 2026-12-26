@@ -188,7 +188,9 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
   return (
     <dl
       data-slot="approval-facts"
-      className="mt-1 grid grid-cols-[minmax(3.5rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-ui leading-5"
+      // A card can hold up to 20 long fields (`pr.reply`): the list scrolls
+      // inside the card, so the answer buttons under it stay in the window.
+      className="mt-1 grid max-h-[45dvh] grid-cols-[fit-content(40%)_minmax(0,1fr)] gap-x-3 gap-y-1.5 overflow-y-auto overscroll-contain text-ui leading-5"
     >
       {pr !== null && (
         <>
@@ -221,7 +223,9 @@ function ApprovalFacts({ card }: { card: OpenApprovalCard }) {
       )}
       {fields.map((field, index) => (
         <React.Fragment key={`${index}:${field.label}`}>
-          <dt className="text-muted-foreground">{field.label}</dt>
+          <dt className="min-w-14 wrap-break-word text-muted-foreground">
+            {field.label}
+          </dt>
           <dd className="max-h-40 min-w-0 overflow-y-auto wrap-break-word whitespace-pre-wrap text-foreground">
             <ShownText
               text={field.value}
