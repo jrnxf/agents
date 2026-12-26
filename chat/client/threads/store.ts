@@ -800,7 +800,10 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               break
           }
           if (refused) return
-          if (paint) changed()
+          // A change of the catch-up paints at `live`, with the others: a
+          // paint of each one draws the whole list, so a list of thousands
+          // fell minutes behind its stream. A cut stream paints at the retry.
+          if (paint && !catchUp) changed()
         }
         if (signal.aborted) return
         // The stream ended: the source went away.
@@ -844,6 +847,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     })
     let delay = FIRST_RETRY_MS
     while (!signal.aborted) {
+      // As in `follow`, the catch-up before `live` paints once, at `live`,
+      // or at the end of a cut stream.
+      let catchUp = true
       try {
         if (stream.cursor === null) {
           const rows = await readThreads(fetch, base, "only", signal)
@@ -856,11 +862,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         const frames = listFrames(fetch, base, stream.cursor, "only", signal)
         for await (const frame of frames) {
           if (signal.aborted) return
-          if (frame.type === "live") delay = FIRST_RETRY_MS
-          if (stream.apply(frame)) changed()
+          if (frame.type === "reset") catchUp = true
+          if (frame.type === "live") {
+            catchUp = false
+            delay = FIRST_RETRY_MS
+          }
+          if (stream.apply(frame) && !catchUp) changed()
         }
+        if (catchUp) changed()
       } catch (error) {
         if (signal.aborted) return
+        if (catchUp) changed()
         // It stays unsettled: the view shows the line of the runner, not
         // "No archived threads.". The follow of the list shows a refusal.
         if (
