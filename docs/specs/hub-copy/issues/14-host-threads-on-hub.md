@@ -1,6 +1,6 @@
 # The host threads in the thread list of the hub
 
-Status: built in PR <N>.
+Status: built in PR 985.
 
 Wave 6. Spec: [the hub copy and the mailbox](../spec.md), section 5.14, and decision 6.2 item 9.
 
