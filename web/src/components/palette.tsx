@@ -211,7 +211,7 @@ function PaletteBody({
         query,
         threads: snapshot.all,
         agents: hub ? (agents ?? NO_AGENTS) : NO_AGENTS,
-        needsCount: snapshot.needsYou.size,
+        needsCount: snapshot.counts.needYou,
         actions: handled,
         now,
         logSearch,
@@ -219,7 +219,7 @@ function PaletteBody({
     [
       query,
       snapshot.all,
-      snapshot.needsYou,
+      snapshot.counts.needYou,
       agents,
       hub,
       handled,

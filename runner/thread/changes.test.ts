@@ -24,6 +24,7 @@ import { scheduler } from "node:timers/promises"
 
 import {
   ChangesTimeout,
+  dropChangesMemo,
   makeChangesWatch,
   newChangesMemo,
   readChanges,
@@ -164,7 +165,13 @@ describe("readChanges", () => {
         expect(changes?.uncommitted.files).toEqual([
           { path: ".gitattributes", added: 0, removed: 0, uncounted: true },
           { path: "a.txt", added: 2, removed: 1 },
-          { path: "sub/f.txt", added: 0, removed: 0, uncounted: true },
+          {
+            path: "sub/f.txt",
+            added: 0,
+            removed: 0,
+            uncounted: true,
+            unsearchable: true,
+          },
         ])
       } finally {
         chmodSync(join(folder, ".gitattributes"), 0o644)
@@ -198,7 +205,7 @@ describe("readChanges", () => {
               added: 0,
               removed: 0,
               uncounted: true,
-              uncommitted: true,
+              unsearchable: true,
             },
           ])
         } finally {
@@ -225,10 +232,12 @@ describe("readChanges", () => {
 
   // Bug: git lists no row for a file that is new in a commit in a folder
   // that it cannot search. So an agent could commit a new file, close the
-  // folder, and the branch view hid the file that a push sends.
+  // folder, and the branch view hid the file that a push sends. And git
+  // lists the file as deleted against HEAD, so the branch row got the not
+  // committed dot for a file that a push sends.
   for (const mode of [0o644, 0o000]) {
     test.skipIf(process.getuid?.() === 0)(
-      `the branch view lists a committed new file in a folder at mode ${mode.toString(8).padStart(3, "0")}`,
+      `a committed new file in a folder at mode ${mode.toString(8).padStart(3, "0")} has a branch row and no not committed mark`,
       async () => {
         const folder = repository()
         git(folder, "switch", "-q", "-c", "feature")
@@ -240,20 +249,69 @@ describe("readChanges", () => {
         try {
           const changes = await readChanges(folder)
 
-          expect(changes?.branch?.files.map((file) => file.path)).toEqual([
-            "sub/evil.sh",
-          ])
-          expect(changes?.branch?.files[0]).toMatchObject({
+          const row = {
+            path: "sub/evil.sh",
             added: 0,
             removed: 0,
-            uncounted: true,
-          })
+            uncounted: true as const,
+            unsearchable: true as const,
+          }
+          expect(changes?.uncommitted.files).toEqual([row])
+          expect(changes?.branch?.files).toEqual([row])
         } finally {
           chmodSync(join(folder, "sub"), 0o755)
         }
       },
     )
   }
+
+  // Bug: a file in a closed folder with a staged change lost the not
+  // committed dot: a removal that `git rm --cached` staged (the index has
+  // no entry), or an edit that `git add` staged (the entry differs from
+  // HEAD). The next commit changes the file on the branch, and the owner
+  // did not see it. The uncommitted row of a removal showed `deleted`, and
+  // the shell offered to open a file that the runner cannot reach.
+  const staged = {
+    removal: (folder: string) =>
+      git(folder, "rm", "-q", "--cached", "sub/x.sh"),
+    edit: (folder: string) => {
+      writeFileSync(join(folder, "sub", "x.sh"), "echo more\n")
+      git(folder, "add", "sub/x.sh")
+    },
+  }
+  for (const [kind, stage] of Object.entries(staged))
+    for (const mode of [0o644, 0o000]) {
+      test.skipIf(process.getuid?.() === 0)(
+        `a staged ${kind} in a folder at mode ${mode.toString(8).padStart(3, "0")} keeps the not committed mark, as folder not readable`,
+        async () => {
+          const folder = repository()
+          git(folder, "switch", "-q", "-c", "feature")
+          mkdirSync(join(folder, "sub"))
+          writeFileSync(join(folder, "sub", "x.sh"), "echo\n")
+          git(folder, "add", "-A")
+          git(folder, "commit", "-q", "-m", "x")
+          stage(folder)
+          chmodSync(join(folder, "sub"), mode)
+          try {
+            const changes = await readChanges(folder)
+
+            const row = {
+              path: "sub/x.sh",
+              added: 0,
+              removed: 0,
+              uncounted: true as const,
+              unsearchable: true as const,
+            }
+            expect(changes?.uncommitted.files).toEqual([row])
+            expect(changes?.branch?.files).toEqual([
+              { ...row, uncommitted: true },
+            ])
+          } finally {
+            chmodSync(join(folder, "sub"), 0o755)
+          }
+        },
+      )
+    }
 
   // Bug: a FIFO in place of a tracked file made git stop the whole diff
   // (cannot hash), and the runner could open it, so each read threw.
@@ -291,6 +349,36 @@ describe("readChanges", () => {
       { path: "c.bin", added: 0, removed: 0, binary: true },
     ])
     expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(true)
+  })
+
+  // A read diffs against its own copy of the index. A copy that missed a
+  // later write of the index would hide a staged file: `ls-files --others`
+  // no longer lists it either.
+  test("a read with a memo sees a file staged since the last read, and writes no index", async () => {
+    const folder = repository()
+    const memo = newChangesMemo()
+    try {
+      // A file whose only change is its time makes the next read refresh
+      // the copy.
+      const past = new Date(1_000_000_000_000)
+      utimesSync(join(folder, "a.txt"), past, past)
+      const first = await readChanges(folder, { memo })
+      expect(first?.uncommitted.files).toEqual([])
+      writeFileSync(join(folder, "n.txt"), "new\n")
+      git(folder, "add", "n.txt")
+      const index = readFileSync(join(folder, ".git", "index"))
+
+      const second = await readChanges(folder, { memo })
+
+      expect(second?.uncommitted.files).toEqual([
+        { path: "n.txt", added: 1, removed: 0, new: true },
+      ])
+      expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(
+        true,
+      )
+    } finally {
+      await dropChangesMemo(memo)
+    }
   })
 
   test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
@@ -694,6 +782,7 @@ describe("readChanges", () => {
     const took = performance.now() - started
     const second = await readChanges(folder, { memo })
     clearInterval(tick)
+    await dropChangesMemo(memo)
 
     expect(took).toBeLessThan(2_000)
     expect(gap).toBeLessThan(150)

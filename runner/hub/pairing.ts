@@ -131,6 +131,13 @@ export type HubPairing = {
    * no hub or cannot be reached. The request carries no credential.
    */
   hubIdAt(url: string): Promise<string | null>
+  /**
+   * The id of the hub of `hub.json`, of a pairing or of a refused one, or
+   * null with no hub. A refused file drops the credential but keeps the
+   * hub, so a pairing again with the same hub keeps the files that wait for
+   * it (hub copy issue 18).
+   */
+  hubId(): Promise<string | null>
 }
 
 export type HubPairingOptions = {
@@ -158,15 +165,21 @@ const ANSWER_LIMIT = 64 * 1024
 
 /**
  * The JSON body of an answer, or null when it is not JSON, cannot be read,
- * or holds more than `ANSWER_LIMIT` bytes. The owner types the URL, so it
- * can name any server: the runner never reads an answer of any size.
+ * or holds more than `limit` bytes, which calls `cut`. The owner types the
+ * URL, so it can name any server: the runner never reads an answer of any
+ * size.
  */
-async function jsonOf(response: Response): Promise<unknown> {
+async function jsonOf(
+  response: Response,
+  limit = ANSWER_LIMIT,
+  cut?: () => void,
+): Promise<unknown> {
   const reader = response.body?.getReader()
   if (reader === undefined) return null
   // The header can say the size first, but only the read counts the bytes.
-  if (Number(response.headers.get("content-length")) > ANSWER_LIMIT) {
+  if (Number(response.headers.get("content-length")) > limit) {
     await reader.cancel().catch(() => {})
+    cut?.()
     return null
   }
   const chunks: Uint8Array[] = []
@@ -176,8 +189,9 @@ async function jsonOf(response: Response): Promise<unknown> {
       const { done, value } = await reader.read()
       if (done) break
       size += value.byteLength
-      if (size > ANSWER_LIMIT) {
+      if (size > limit) {
         await reader.cancel().catch(() => {})
+        cut?.()
         return null
       }
       chunks.push(value)
@@ -300,10 +314,18 @@ async function writeHubFile(file: string, value: HubFile): Promise<void> {
   }
 }
 
-/** The code of an error answer of the hub, `{ error: { code } }`. */
-async function hubCodeOf(response: Response): Promise<string | null> {
+/**
+ * The code of an error answer of the hub, `{ error: { code } }`, or null.
+ * It reads at most `limit` bytes of the body, cancels the rest, and calls
+ * `cut` then.
+ */
+export async function hubCodeOf(
+  response: Response,
+  limit = ANSWER_LIMIT,
+  cut?: () => void,
+): Promise<string | null> {
   try {
-    const body = (await jsonOf(response)) as {
+    const body = (await jsonOf(response, limit, cut)) as {
       error?: { code?: unknown }
     } | null
     const code = body?.error?.code
@@ -311,6 +333,23 @@ async function hubCodeOf(response: Response): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * A code that a server chose, for a log line: quoted, with no control or
+ * format character (C0, DEL, C1, the bidi controls) and no line or
+ * paragraph separator, then 64 characters at most. So a long code, a line
+ * break or a bidi control cannot fill the log, fake a line of it, or turn
+ * its text around.
+ */
+export function shownCode(code: string | null): string {
+  return JSON.stringify(
+    code === null
+      ? null
+      : Array.from(code.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ""))
+          .slice(0, 64)
+          .join(""),
+  )
 }
 
 export function openHubPairing(options: HubPairingOptions): HubPairing {
@@ -430,12 +469,9 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     }
     if (!response.ok) {
       const code = await hubCodeOf(response)
-      // The server chose the code: log 64 characters at most, with no
-      // control character (C0, DEL and C1), and quoted.
-      const shown = JSON.stringify(
-        code?.slice(0, 64).replaceAll(/\p{Cc}/gu, "") ?? null,
+      log(
+        `The hub ${url} refused the pairing: ${response.status} ${shownCode(code)}.`,
       )
-      log(`The hub ${url} refused the pairing: ${response.status} ${shown}.`)
       // The codes of a code that the owner can fix: pass them on.
       if (code === "pairing_invalid" || code === "pairing_limit") {
         throw new HubPairingError(
@@ -575,5 +611,6 @@ export function openHubPairing(options: HubPairingOptions): HubPairing {
     },
     refuse: (code, credential) => serial(() => refuse(code, credential)),
     hubIdAt,
+    hubId: async () => (await current())?.hub.id ?? null,
   }
 }
