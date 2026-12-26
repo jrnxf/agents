@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store is built.
+Status: in progress. The automation store, the fire task, the API and the service as a sender are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -145,25 +145,29 @@ Each active automation has one job in the queue, for its next due time. The job 
 
 **Arm.** In one transaction: compute the next due time after now with the slot math of `slots.ts`, write `next_at`, and call `add_job` with the job key. A save, a pause, a resume and a delete each arm or remove the job in the same transaction as the row. A restore arms it again. A restore of a "once" automation whose time has passed brings it back paused.
 
-**Fire.** The queue gets one new task, `automation`. Its payload holds only the id. The task:
+**Fire.** The queue gets one new task, `automation`. Its payload holds only the id. The whole fire, with its act, is one transaction. So a fire that a stop cuts short leaves nothing, and the queue runs it again. A fire that committed never runs again. The task:
 
 1. Reads the row. A row that is not `active` does nothing.
 2. Claims the due time: an insert into `automation_runs` with the unique pair of the automation and the local slot key. A second fire of the same slot finds the claim and stops.
-3. Arms the next job, in the same transaction as the claim. A "once" rule sets `ended` and arms nothing.
+3. Arms the next job, for the first due time after the later of now and the due time. A "once" rule sets `ended` and arms nothing.
 4. For a reminder: section 5.6.
 5. For a run, checks in this order. The first that holds decides:
    - A run of this automation still works, or waits on the owner: the due time is `skipped`.
-   - A command of this automation still waits in the mailbox: the due time folds (below).
+   - A command of this automation is still in the mailbox with no receipt: the due time folds (below). A refused command fails its run, and the next check decides. So does a run whose command left the mailbox and that has no start 12h after its due time.
    - The runs of today, in the zone of the automation, have reached the daily cap: `skipped`.
    - Else: send the run (section 5.4).
 
 **Late.** A run that starts more than 1m after its due time gets a late mark with the delay.
 
-**Fold.** While the command of an earlier due time waits in the mailbox, each later due time adds one to a `missed` row and sends nothing. When the runner takes the command, one run starts, marked late. So a stop of any length gives one catch-up run.
+**Fold.** While the command of an earlier due time waits in the mailbox, each later due time adds one to a `missed` row and sends nothing. The command that waits is no break between two due times, so an absence of any length is one row, also when a later command starts its run. When the runner takes the command, one run starts, marked late.
+
+After a stop of the service, more than one due time can have passed. The newest one goes through the checks and can start a run. Each earlier one joins a `missed` row. When the newest one is 12h old or more, it is missed too, and the owner gets one push. So a stop of any length gives at most one catch-up run.
+
+**A failed fire.** The queue tries a fire ten times, over about 3h35m. When the last try fails, the history gets a `failed` row and the next due time is armed. The start of the service makes a job for each active automation that has none that can run. So one bad fire never ends an automation.
 
 **Missed.** A command that waits for more than 12h after its due time is taken back (`takeBack`). Its due time joins the `missed` row, with the reason "This Mac was offline for 14h". The owner gets one push. 12h is the catch-up window of a reminder wake today.
 
-**Run now.** It fires at once, with the same checks. It counts for the daily cap.
+**Run now.** It fires at once, with the same checks, also for a paused or an ended automation. It counts for the daily cap, and it leaves the schedule alone. While a command waits for the runner, it is `skipped`, because it is no due time that can fold.
 
 ### 5.4 The run
 
@@ -237,6 +241,8 @@ The tool text tells the agent to write pointers (a pull request number, a commit
 
 **The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and the runner checks it again when the command comes, because a default can change between the two.
 
+The default mode of the owner is a setting of the service, by provider (`modes` of section 5.14). With none set, it is the default mode of the provider: `auto` for Claude and for Codex. The ranks are in `chat/protocol/modes.ts`, which the service, the runner and the app share. A mode with no rank counts as the widest, so an ACP agent takes only the default mode that the owner set for it, or its own default. The service reads the mode of a thread from its copy, and only for a save that the runner sends. With no copy yet, the check of the runner alone holds.
+
 **An ask.** When a turn of a run opens an approval or a question:
 
 1. The thread push of today sends the push, and the thread shows in Needs you with its usual state word.
@@ -270,11 +276,11 @@ Four of eight comparable products use a floor of one hour. No data on the owner'
 | `slot_key`, `due_at`, `due_to` | The local slot key, the due time, and the last due time of a folded row. A "Run now" takes no due time from the schedule, so it has no slot key |
 | `count` | The number of due times in the row. 1 for a run |
 | `outcome` | `ran`, `quiet`, `failed`, `skipped`, `missed`, `waits`. Empty until the run ends or asks |
-| `reason` | For `skipped` and `missed`: a code. For `failed`: the cause of the turn |
-| `detail` | One line of at most 200 characters: the reason of a quiet run, or the start of the final answer |
+| `reason` | For `skipped`: `still_working`, `waits_on_you`, `waits_for_runner` or `daily_cap`. For `missed`: `runner_away` or `hub_away`. For `failed`: the cause of the turn, or the code of the refusal when no turn started |
+| `detail` | One line of at most 200 characters: the reason of a quiet run, the start of the final answer, how long the runner was offline, or why no turn started |
 | `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
 | `thread`, `command` | The thread of the run, and the id of its command |
-| `by` | `trigger` or `owner` (Run now) |
+| `by` | `trigger`, or `owner` for each "Run now". A runner that asks for one acts for the owner |
 
 The outcome words in the UI are exactly `Ran`, `Quiet`, `Failed`, `Skipped`, `Missed` and `Waits on you`. A late start is a mark on a run, not an outcome. Only `Waits on you` and `Failed` get color. Due times that are skipped or missed one after the other, with the same reason, share one row: "Missed, 4 times".
 
@@ -319,19 +325,25 @@ The draft is never saved by itself. The preview shows it: the summary sentence, 
 
 Routes of the service. A device credential or a runner credential opens each.
 
+A runner is held to its own work, as sign-in spec rule 4 asks. It reads and changes only the automations whose runner it is, and each other one answers 404. It makes automations only for itself, and names the thread that made each one. It reads the settings, and a change of them answers 403: a runner that could widen the default mode would lift the rule of section 5.9.
+
 | Method and path | What it does |
 |---|---|
-| `GET /v1/automations` | Each automation that is not deleted, with its state, its next time and its last run |
+| `GET /v1/automations` | Each automation that is not deleted, with its state, its schedule in words, its next three times and its last run. A due time that was skipped or missed is no run, so a run that waits on the owner stays the last one |
 | `POST /v1/automations` | Make one. It checks the trigger, the limits, the mode and the twin rule. 201 with the row |
 | `GET /v1/automations/:id` | One automation |
 | `PATCH /v1/automations/:id` | Change fields. It arms the job again when the trigger changed |
-| `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now |
+| `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now. `/run` answers before the fire, and the history row comes with it |
 | `DELETE /v1/automations/:id` | A soft delete. `POST /v1/automations/:id/restore` undoes it for 30 days |
 | `DELETE /v1/automations/:id/note` | Clear the note |
-| `GET /v1/automations/:id/runs` | The history, newest first, in pages |
-| `GET` and `PATCH /v1/automations/settings` | The limits and the defaults of section 5.10 |
+| `GET /v1/automations/:id/runs` | The history, newest first, in pages: `limit` (50 by default, at most 200) and `before`, the `next` of the page before |
+| `GET` and `PATCH /v1/automations/settings` | `limits` (section 5.10), `defaults` (the result place and the quiet runs of a new automation) and `modes` (section 5.9) |
 
-A refused save answers 400 with a code and a sentence for the owner. An unknown id answers 404.
+A thread to continue, or the thread of a reminder, must be on the runner of the automation, because the mailbox sends a command to the runner of its thread. A run that moves to another runner loses its thread, and its next run starts a new one.
+
+A refused save answers 400 with a code and a sentence for the owner. The refusal of a twin also gives the first automation. An unknown id answers 404.
+
+Each write sends an `automations` frame on the live stream of the service (`/api/events`), and the app reads the automations again.
 
 ### 5.15 The screens
 

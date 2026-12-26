@@ -5,7 +5,6 @@
 // Only the device that sent the command knows its id, so only that device
 // shows the line (spec 5.14). Pure, so `bun test` covers it.
 import {
-  deviceFromSchema,
   mailboxCommandSchema,
   type Draft,
   type MailboxCommand,
@@ -14,6 +13,7 @@ import {
   type Refusal,
 } from "../protocol"
 import { outgoingLanded, type Outgoing } from "./composer"
+import { deviceOf, fromLine, noticeFromOf, type NoticeFrom } from "./sender"
 
 import type { SessionInfo } from "../protocol"
 import type { ThreadEntry } from "./thread-log"
@@ -327,28 +327,8 @@ export function mailboxOf(state: unknown): MailboxCommand[] {
   })
 }
 
-/** The name of a device that sent a message with no name of its own. */
-const NO_NAME = "your phone"
-
 /**
- * The name of the device of the owner that sent a message or a command
- * (`from` of the `device` kind, hub copy spec 6.1.4), or null when no
- * device of the owner sent it: the Mac, a thread or the watch.
- */
-export function deviceOf(message: { from?: unknown }): string | null {
-  const parsed = deviceFromSchema.safeParse(message.from)
-  if (!parsed.success) return null
-  const name = parsed.data.name.trim()
-  return name === "" ? NO_NAME : name
-}
-
-/** "From your phone": the line of a message of another device. */
-export function fromLine(device: string): string {
-  return `From ${device}`
-}
-
-/**
- * A message that waits in the mailbox and that another device sent (hub
+ * A message that waits in the mailbox and that this device did not send (hub
  * copy spec 5.8): this device shows it as pending, with "Take back".
  */
 export type WaitingMessage = {
@@ -356,11 +336,15 @@ export type WaitingMessage = {
   command: string
   draft: Draft
   /**
-   * "From your phone", or null for a sender that is no device of the
-   * owner: the hub stamps the device on each command it stores, so none
-   * is known.
+   * "From your phone", or null when no device of the owner sent it: see
+   * `notice`.
    */
   from: string | null
+  /**
+   * The sender when it is not the owner, such as an automation of the hub
+   * (automations spec 5.4). The message then shows as a notice.
+   */
+  notice: NoticeFrom | null
   delivery: Extract<Delivery, { kind: "waiting" }>
 }
 
@@ -388,6 +372,7 @@ export function othersWaiting(
         command: command.id,
         draft: command.draft,
         from: device === null ? null : fromLine(device),
+        notice: noticeFromOf(command),
         delivery: {
           kind: "waiting",
           text: `Waiting for ${name ?? MAC}`,

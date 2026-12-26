@@ -19,6 +19,7 @@ import {
   largeDraft,
   lineOpenOf,
   mailboxOf,
+  noticeFromOf,
   othersWaiting,
   TAKEN_BACK,
   MESSAGE_FILE,
@@ -40,6 +41,7 @@ import {
   type WaitingMessage,
   type Outgoing,
   type PickView,
+  type ThreadLog,
 } from "@jrnxf/tiller/chat/client"
 import {
   MAILBOX_REFUSAL,
@@ -57,6 +59,7 @@ import {
   PHONE_BOX,
   PHONE_COMPOSER,
 } from "./composer-frame"
+import { NoticeRow, QueueSender, useSummaries } from "./notice-row"
 import {
   forgetSent,
   keepSent,
@@ -152,6 +155,27 @@ const started = new Map<string, Outgoing>()
 /** Hands the first message of a new thread to its composer. */
 export function handOffFirstMessage(threadId: string, message: Outgoing) {
   started.set(threadId, message)
+}
+
+/**
+ * The log of a new thread, read up to `live` by the new thread page, by
+ * thread id. The view takes it once, so its first frame shows the thread.
+ */
+const primedLogs = new Map<string, ThreadLog>()
+
+/** Hands the log that the new thread page read to the view of its thread. */
+export function handOffPrimedLog(threadId: string, log: ThreadLog) {
+  primedLogs.set(threadId, log)
+}
+
+/** The log that the new thread page read for this thread, if any. */
+export function primedLogOf(threadId: string): ThreadLog | null {
+  return primedLogs.get(threadId) ?? null
+}
+
+/** Drops the log once the view holds it. */
+export function dropPrimedLog(threadId: string) {
+  primedLogs.delete(threadId)
 }
 
 const PLACEHOLDER = "Message, or select text in an answer to add a note"
@@ -869,6 +893,8 @@ export function ThreadComposer({
       q.draftId === undefined
         ? undefined
         : sentCommands.find((s) => s.draft === q.draftId)
+    // A message that the owner did not write names its sender here too.
+    const notice = noticeFromOf(q)
     return {
       id: q.id,
       text: q.text,
@@ -876,6 +902,11 @@ export function ThreadComposer({
       ...(q.notes === undefined || q.notes.length === 0
         ? {}
         : { notes: q.notes.length }),
+      ...(notice === null
+        ? {}
+        : {
+            status: <QueueSender from={notice} />,
+          }),
       ...(own === undefined
         ? {}
         : {
@@ -1221,6 +1252,7 @@ export function Pick({
 /**
  * A message that another device sent and that waits at the hub: faded, as
  * a message on its way, with "From your phone" over it (hub copy spec 5.8).
+ * A message that the owner did not write is a notice, as in its turn.
  */
 function OtherWaitingMessage({
   waiting,
@@ -1229,7 +1261,46 @@ function OtherWaitingMessage({
   waiting: WaitingMessage
   takeBack: DeliveryAction
 }) {
-  const { draft } = waiting
+  const summaries = useSummaries()
+  const { draft, notice } = waiting
+  const parts = (
+    <>
+      {draft.attachments !== undefined && draft.attachments.length > 0 && (
+        <span className="block text-xs text-muted-foreground">
+          {draft.attachments.map((a) => a.name).join(", ")}
+        </span>
+      )}
+      {draft.notes !== undefined && draft.notes.length > 0 && (
+        <span className="block text-xs text-muted-foreground">
+          {notesLabel(draft.notes.length)}
+        </span>
+      )}
+    </>
+  )
+  if (notice !== null) {
+    return (
+      <div
+        data-slot="thread-pending-message"
+        data-state="held"
+        data-from={notice.kind}
+        className="flex flex-col gap-1"
+      >
+        <div className="opacity-60">
+          <NoticeRow
+            notice={{ from: notice, text: draft.text }}
+            summaries={summaries}
+          >
+            {parts}
+          </NoticeRow>
+        </div>
+        <DeliveryLine
+          className="self-start"
+          delivery={waiting.delivery}
+          action={takeBack}
+        />
+      </div>
+    )
+  }
   return (
     <div
       data-slot="thread-pending-message"
@@ -1250,16 +1321,7 @@ function OtherWaitingMessage({
         className="max-w-[84%] rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap opacity-60"
       >
         <ThreadMessage text={draft.text} />
-        {draft.attachments !== undefined && draft.attachments.length > 0 && (
-          <span className="block text-xs text-muted-foreground">
-            {draft.attachments.map((a) => a.name).join(", ")}
-          </span>
-        )}
-        {draft.notes !== undefined && draft.notes.length > 0 && (
-          <span className="block text-xs text-muted-foreground">
-            {notesLabel(draft.notes.length)}
-          </span>
-        )}
+        {parts}
       </p>
       <DeliveryLine delivery={waiting.delivery} action={takeBack} />
     </div>

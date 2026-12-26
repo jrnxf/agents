@@ -34,6 +34,7 @@ import {
 import { accessRoutes } from "./routes/access"
 import { agentRoutes } from "./routes/agents"
 import { attachmentRoutes, hubAttachmentRoutes } from "./routes/attachments"
+import { automationRoutes } from "./routes/automations"
 import { controlRoutes } from "./routes/controls"
 import { credentialRoutes } from "./routes/credentials"
 import { eventRoutes } from "./routes/events"
@@ -239,6 +240,7 @@ export function defaultRoutes(
     ...eventRoutes({ ...deps, ...streams }),
     ...scheduleRoutes(deps),
     ...reminderRoutes(deps),
+    ...automationRoutes({ db: deps.db }),
     ...findingRoutes(deps),
     ...outcomeRoutes(deps),
     ...repositoryRoutes(deps),

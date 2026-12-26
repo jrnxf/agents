@@ -1,6 +1,12 @@
 # The service as a sender
 
-Status: planned.
+Status: built in PR 1045. Changed from the plan:
+
+- The function is `storeFromService` of `platform/hub/mailbox.ts`. It checks the schema and the size first, because a runner closes its line on a bad command, and the hub sends that command again on each new line.
+- The same command again, as after a restart of the service, is held once.
+- A command that the owner takes back stays as refused with `mailbox_taken_back`, until the service removes it. Without that, the service cannot tell it from a command that the runner took.
+- A refused command of the service sends no push that says "The Mac refused your message".
+- The thread view names the automation too: in the turn, on a message that waits at the hub, and in the queue. The queue now names each sender that is not the owner.
 
 Wave 2. Spec: [automations](../spec.md), section 5.4.
 
@@ -24,6 +30,11 @@ No service code sends a command today, and no sender kind names the service. Eac
 
 1. "a message of an automation reads as a message of the owner"
 2. "an older hub drops the sender of an automation message"
+3. "a run that the service sends again after a restart starts twice"
+4. "a run that the owner took back still runs"
+5. "a bad command of an automation keeps the Mac off the hub"
+6. "a refused run says that the Mac refused the owner's message"
+7. "a waiting message of an automation shows as a message of the owner"
 
 ## Dependencies
 

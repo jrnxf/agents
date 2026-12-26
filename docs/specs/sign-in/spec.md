@@ -24,7 +24,7 @@ The spec is a success when all of these are true:
 1. Each request to the hub, other than the few public paths of section 5.9, fails with 401 when it carries no valid credential. This holds for each peer, loopback too.
 2. The owner pairs a browser, the Mac app with its runner, and the installed web app on the phone, each from a one-time link or code, with no account.
 3. The owner sees each paired device and runner with its last use, and a removal cuts its open streams and its line within 1s.
-4. A runner takes commands only from the hub that it paired with, and a runner credential can do nothing but hold the line of its own runner.
+4. A runner takes commands only from the hub that it paired with, and a runner credential can do nothing but hold the line, the files and the automations of its own runner.
 
 ## 2. Facts
 
@@ -272,7 +272,7 @@ A stream (SSE) carries the same proof as a request: the cookie, or the bearer he
 
 1. The peer rule of today, unchanged (`TRUSTED_PEERS`).
 2. The `Host` check, unchanged.
-3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential as a bearer on a runner path (section 5.10). Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
+3. The proof: a public path, a token of today on a route that takes it, a device credential, or a runner credential as a bearer on a path that takes it (section 5.10). Else 401 with `signin_required`. A credential of the wrong kind gets 403 with `credential_kind`.
 4. The `Origin` check on a request that changes state and carries a cookie. A request with a bearer skips it, as a token request does today: a page of another site cannot set that header.
 5. The size cap and the JSON check, unchanged.
 
@@ -298,7 +298,7 @@ The hub checks the proof on each peer, loopback too. The reverse proxy connects 
 | `DELETE /v1/devices/:id` | Removes a device. `current` names the device that asks: that is sign out |
 | `GET /v1/runners/access` | The paired runners: runner id, name, paired, last use, last address, line open |
 | `DELETE /v1/runners/:id/access` | Removes a runner |
-| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. A runner credential reaches this path, the line and the two file paths of the hub copy spec (`/v1/runner/files/:sha256`), and no other |
+| `DELETE /v1/runners/current` | A runner removes itself, with its own credential. A runner credential reaches this path, the line, the two file paths of the hub copy spec (`/v1/runner/files/:sha256`) and the automation paths (`/v1/automations`, [automations spec](../automations/spec.md) section 5.14), and no other. The automation paths take a device credential too |
 
 The schemas of these paths join `chat/protocol` as an addition (protocol rule 7), in a file of their own, `chat/protocol/access.ts`. So each app uses one client code.
 

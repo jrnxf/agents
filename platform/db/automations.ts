@@ -18,6 +18,8 @@ import { inTransaction, ormOf } from "./runs"
 import { automations } from "./schema"
 
 import type {
+  AutomationMaker,
+  AutomationResult,
   AutomationTrigger,
   ThreadPlace,
 } from "@jrnxf/tiller/chat/protocol"
@@ -26,7 +28,7 @@ import type {
 export const AUTOMATION_TASK = "automation"
 
 // The same count as a reminder: ten tries cover about 3h35m.
-const AUTOMATION_MAX_ATTEMPTS = 10
+export const AUTOMATION_MAX_ATTEMPTS = 10
 
 const RESTORE_WINDOW_MS = 30 * 86_400_000
 
@@ -37,11 +39,6 @@ export function automationJobKey(id: string): string {
 
 export type AutomationKind = "reminder" | "run"
 export type AutomationState = "active" | "paused" | "ended"
-/** Where the output of a run goes. */
-export type AutomationResult = "new_thread" | "continue" | "fresh_session"
-export type AutomationMaker =
-  | { kind: "thread"; thread: string }
-  | { kind: "page" | "palette" | "suggestion" }
 
 export type AutomationRecord = {
   id: string
@@ -126,13 +123,20 @@ export type AutomationWriteOptions = {
   now?: Date
   /** The limits of the owner. */
   limits?: AutomationLimits
+  /**
+   * Refuses the caller with a throw. It gets the locked row, before any rule
+   * reads it, so no other refusal tells about the row. A make has no row.
+   */
+  reach?: (before: AutomationRecord) => void
+  /** Refuses the row as the write leaves it, with a throw. */
+  check?: (after: AutomationRecord) => void
 }
 
 type Row = typeof automations.$inferSelect
 type Fields = Partial<typeof automations.$inferInsert>
 
 // The CHECKs of the table hold each text to its type.
-function toRecord(row: Row): AutomationRecord {
+export function toRecord(row: Row): AutomationRecord {
   return {
     ...row,
     kind: row.kind as AutomationKind,
@@ -144,9 +148,15 @@ function toRecord(row: Row): AutomationRecord {
   }
 }
 
-// Makes the job agree with `next_at` of the row. The `replace` mode of the
-// job key moves a job that waits.
-async function syncJob(tx: Orm, row: Row): Promise<void> {
+/**
+ * Makes the job agree with `next_at` of the row. The `replace` mode of the
+ * job key moves a job that waits. A job that runs now loses its key and its
+ * tries, so the queue does not run it again.
+ */
+export async function syncJob(
+  tx: Orm,
+  row: Pick<Row, "id" | "nextAt">,
+): Promise<void> {
   const key = automationJobKey(row.id)
   await run(
     tx.execute(
@@ -316,7 +326,7 @@ export async function makeAutomation(
 async function write(
   db: Db,
   id: string,
-  now: Date,
+  { now, reach, check }: AutomationWriteOptions & { now: Date },
   fieldsOf: (row: Row, tx: Orm) => Fields | null | Promise<Fields | null>,
   found = isNull(automations.deletedAt),
 ): Promise<AutomationRecord | null> {
@@ -330,7 +340,11 @@ async function write(
         .for("update"),
     )
     if (!row) return null
+    reach?.(toRecord(row))
     const fields = await fieldsOf(row, tx)
+    // As the update does, it takes an undefined field for an absent one.
+    const set = Object.entries(fields ?? {}).filter(([, v]) => v !== undefined)
+    check?.(toRecord({ ...row, ...Object.fromEntries(set) }))
     if (fields === null) return toRecord(row)
     const [written] = await refuseTwin(
       run(
@@ -360,7 +374,7 @@ export async function changeAutomation(
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
   const { now = new Date(), limits = defaultLimits } = options
-  return write(db, id, now, async (row, tx) => {
+  return write(db, id, { ...options, now }, async (row, tx) => {
     // A form sends each field, also the ones that stay. A cap from before a
     // lower limit, or a "once" time that has passed, must not refuse a new
     // name.
@@ -396,7 +410,8 @@ export async function pauseAutomation(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  return write(db, id, options.now ?? new Date(), (row) => {
+  const { now = new Date() } = options
+  return write(db, id, { ...options, now }, (row) => {
     refuseEnded(row)
     return row.state === "paused" ? null : { state: "paused", nextAt: null }
   })
@@ -412,7 +427,7 @@ export async function resumeAutomation(
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
   const { now = new Date(), limits = defaultLimits } = options
-  return write(db, id, now, async (row, tx) => {
+  return write(db, id, { ...options, now }, async (row, tx) => {
     refuseEnded(row)
     if (row.state === "active") return null
     const nextAt = dueAfter(row.trigger as AutomationTrigger, now)
@@ -431,7 +446,10 @@ export async function deleteAutomation(
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
   const { now = new Date() } = options
-  return write(db, id, now, () => ({ deletedAt: now, nextAt: null }))
+  return write(db, id, { ...options, now }, () => ({
+    deletedAt: now,
+    nextAt: null,
+  }))
 }
 
 /**
@@ -449,7 +467,7 @@ export async function restoreAutomation(
   return write(
     db,
     id,
-    now,
+    { ...options, now },
     async (row, tx) => {
       if (row.deletedAt === null) return null
       if (row.state !== "active") return { deletedAt: null }
@@ -459,6 +477,18 @@ export async function restoreAutomation(
       return { deletedAt: null, nextAt: new Date(due.at) }
     },
     or(isNull(automations.deletedAt), gte(automations.deletedAt, since)),
+  )
+}
+
+/** Clears the note that a run wrote for the next one. Null for an unknown id. */
+export async function clearAutomationNote(
+  db: Db,
+  id: string,
+  options: AutomationWriteOptions = {},
+): Promise<AutomationRecord | null> {
+  const { now = new Date() } = options
+  return write(db, id, { ...options, now }, (row) =>
+    row.note === null ? null : { note: null, noteAt: null },
   )
 }
 
@@ -472,6 +502,31 @@ export async function getAutomation(
       .select()
       .from(automations)
       .where(and(eq(automations.id, id), isNull(automations.deletedAt))),
+  )
+  return row ? toRecord(row) : null
+}
+
+/** The automation that a new one of this thread would be a twin of, or null. */
+export async function findTwin(
+  db: Db,
+  {
+    thread,
+    kind,
+    name,
+  }: { thread: string; kind: AutomationKind; name: string },
+): Promise<AutomationRecord | null> {
+  const [row] = await run(
+    db.orm
+      .select()
+      .from(automations)
+      .where(
+        and(
+          eq(sql`${automations.madeBy}->>'thread'`, thread),
+          eq(automations.kind, kind),
+          eq(automations.name, name),
+          isNull(automations.deletedAt),
+        ),
+      ),
   )
   return row ? toRecord(row) : null
 }

@@ -1,3 +1,5 @@
+import { codexModeRanks, defaultModeOf } from "@jrnxf/tiller/chat/protocol"
+
 import { startCodex } from "../drivers/codex/rpc"
 import {
   MIN_CODEX_VERSION,
@@ -9,7 +11,6 @@ import {
 import { codexWindows, planLimits } from "../limits"
 import { findOwnerTool } from "../system/tools"
 import { runnerVersion } from "../version"
-import { access } from "./modes"
 
 import type { ProviderInfo } from "@jrnxf/tiller/chat/protocol"
 import type { z } from "zod"
@@ -22,12 +23,8 @@ export const codexModes: DriverModes = {
     { value: "auto", label: "Default" },
     { value: "full-access", label: "Full Access" },
   ],
-  default: "auto",
-  ranks: {
-    "read-only": access.readOnly,
-    auto: access.sandboxed,
-    "full-access": access.full,
-  },
+  default: defaultModeOf("codex"),
+  ranks: codexModeRanks,
 }
 
 type Limits = z.infer<typeof rateLimitSnapshot>["rateLimits"]

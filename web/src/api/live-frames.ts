@@ -53,6 +53,9 @@ export function reduceLiveRuns(
     case "profiles":
       // No run changed. The hook reads the sidebar and the profiles again.
       return runs
+    case "automations":
+      // No run changed. The hook reads the automations again.
+      return runs
   }
 }
 
@@ -69,6 +72,7 @@ const liveFrames = {
   credentials: true,
   marks: true,
   profiles: true,
+  automations: true,
 } as const satisfies Record<ApiLiveFrame["type"], true>
 
 const liveFrameTypes = new Set<string>(Object.keys(liveFrames))

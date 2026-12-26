@@ -66,3 +66,7 @@ export * from "./file-list"
 
 // Automations issue 01: the trigger of an automation.
 export * from "./automation"
+
+// Automations issue 03: the ranks of the modes, and the API.
+export * from "./modes"
+export * from "./automation-api"

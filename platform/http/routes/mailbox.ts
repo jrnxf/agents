@@ -18,22 +18,24 @@
 // Paseo keeps the author in its queue rows (spec 2.5).
 
 import {
-  canonical,
   type Command,
   commandErrorMessage,
   commandSchema,
   type DeviceFrom,
   MAILBOX_REFUSAL,
   type Receipt,
-  REFUSAL,
   refuseUnknownCommand,
 } from "@jrnxf/tiller/chat/protocol"
 
 import { readDevice } from "../../db/access"
 import { readCopyRow } from "../../db/copy-reads"
 import { readRunnerRemoval, RUNNER_REMOVED } from "../../db/hub-line"
-import { MAILBOX_FULL, readHeldCommand, readHeldCreate } from "../../db/mailbox"
-import { RECEIPT_WAIT_MS } from "../../hub/mailbox"
+import { MAILBOX_FULL, readHeldCreate } from "../../db/mailbox"
+import {
+  COMMAND_BODY_MAX_BYTES,
+  RECEIPT_WAIT_MS,
+  withFrom,
+} from "../../hub/mailbox"
 import { HttpError, type Route, type RouteContext } from "../router"
 import { readBody, uuidPattern } from "./runs"
 import {
@@ -45,12 +47,6 @@ import {
 
 import type { Db } from "../../db/pool"
 import type { LineServer } from "../../hub/line"
-
-/**
- * The largest body of a command. A draft holds at most one entry of 64 KiB
- * (protocol 5.15) with its attachment references, so 128 KiB leaves room.
- */
-export const COMMAND_BODY_MAX_BYTES = 128 * 1024
 
 /**
  * The most requests of one credential that wait for a receipt at once.
@@ -77,18 +73,6 @@ function deviceOf(context: RouteContext): string | Response {
     )
   }
   return credential.id
-}
-
-// Only the commands whose schema has `from` get it.
-function withFrom(command: Command, from: DeviceFrom): Command {
-  switch (command.type) {
-    case "thread.create":
-    case "message.send":
-    case "pr.fix":
-      return { ...command, from }
-    default:
-      return command
-  }
 }
 
 export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
@@ -144,29 +128,18 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
    * that the runner gave. Another body gets `id_reused`.
    */
   async function repeat(device: string, command: Command): Promise<Response> {
-    const stored = await readHeldCommand(db, command.id)
+    const again = await mailbox.repeat(command)
     // The runner took it between the store and this read.
-    if (stored === null) return held(command.id)
-    if (canonical(stored.command) !== canonical(command)) {
-      const reused: Receipt = {
-        command: command.id,
-        state: "refused",
-        reason: {
-          code: REFUSAL.idReused,
-          message: "This command id was sent before with another body.",
-        },
-      }
-      return answer(reused)
-    }
-    if (stored.state === "refused" && stored.reason !== null) {
+    if (again.kind === "gone") return held(command.id)
+    if (again.kind === "refused") {
       const refused: Receipt = {
         command: command.id,
         state: "refused",
-        reason: stored.reason,
+        reason: again.reason,
       }
       return answer(refused)
     }
-    return receiptOf(device, stored.runner, command.id)
+    return receiptOf(device, again.runner, command.id)
   }
 
   async function post(context: RouteContext): Promise<Response> {
@@ -284,7 +257,7 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
         "The mailbox does not hold this command.",
       )
     }
-    const result = await mailbox.takeBack(thread, command)
+    const result = await mailbox.takeBack(thread, command, "owner")
     if (result.kind === "moved") {
       return answer({ command, state: "taken_back" })
     }

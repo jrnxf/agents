@@ -568,7 +568,7 @@ function ShellBody() {
               <aside
                 data-slot="sidebar-aside"
                 className={cn(
-                  "hidden w-58 shrink-0 border-r",
+                  "hidden w-64 shrink-0 border-r",
                   !sidebar.hidden && "md:flex",
                 )}
               >

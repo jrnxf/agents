@@ -25,6 +25,7 @@ import {
 import { isOverBudget } from "./budget/enforce"
 import { loadConfig, type Env } from "./config"
 import { createCanceller } from "./controls/cancel"
+import { readAutomationLimits } from "./db/automation-settings"
 import { migrate } from "./db/migrate"
 import { createDb, ping, type Db } from "./db/pool"
 import { listProfileHashesInUse } from "./db/profile-images"
@@ -41,7 +42,7 @@ import {
   startHubFileSweeper,
   type HubFileSweeper,
 } from "./hub/files"
-import { createLineServer } from "./hub/line"
+import { createLineServer, type LineServer } from "./hub/line"
 import { startMachineSampler, type MachineSampler } from "./machine/health"
 import { createModelPicker } from "./model-pick/router"
 import { createSdkRouterCall } from "./model-pick/sdk-call"
@@ -397,6 +398,9 @@ export async function startService(options: ServiceOptions): Promise<Service> {
       )
     }
     const recovery: { report?: RecoverReport } = {}
+    // The queue starts before the line of the runners. A command that a fire
+    // stores before then goes out when the line of its runner opens.
+    let line: LineServer | undefined
     triggers = await startTriggers({
       databaseUrl: config.databaseUrl,
       db,
@@ -407,6 +411,13 @@ export async function startService(options: ServiceOptions): Promise<Service> {
         ? {}
         : { pullReader: pullReaderOf(ticketReader) }),
       channel,
+      automations: {
+        limits: () => readAutomationLimits(db),
+        onMailboxChange: (runner, thread) => {
+          line?.bus.publish(thread)
+          line?.mailbox.kick(runner)
+        },
+      },
       log,
       beforeSlots: async () => {
         await health.recover()
@@ -495,7 +506,7 @@ export async function startService(options: ServiceOptions): Promise<Service> {
     })
     // The line of each runner (hub copy spec 5.2). The service makes it, so
     // the push of runner threads hears the writes of its copy.
-    const line = createLineServer({
+    line = createLineServer({
       db,
       log: (message) => log(`line: ${message}`),
     })
