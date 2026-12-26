@@ -416,8 +416,22 @@ describe("the server on the Unix socket", () => {
     const failed = "stdout failed (EPIPE)"
     const ready = () =>
       text().includes("The runner serves") && text().includes(failed)
-    while (!ready() && child.exitCode === null) await Bun.sleep(20)
-    expect(child.exitCode).toBeNull()
+    // A deadline under the test limit, so that a Bun that stops giving EPIPE
+    // fails with the missing line, not with a plain timeout.
+    const end = performance.now() + 10_000
+    while (!ready() && child.exitCode === null) {
+      if (performance.now() > end) {
+        throw new Error(
+          `The log has no "${failed}" line, or no "The runner serves" line, after 10s:\n${text()}`,
+        )
+      }
+      await Bun.sleep(20)
+    }
+    if (child.exitCode !== null) {
+      throw new Error(
+        `The runner exited with code ${child.exitCode} after its stdout closed:\n${text()}`,
+      )
+    }
     expect(text()).toContain(failed)
     const info = await fetch("http://runner/v1/info", {
       unix: socket,
