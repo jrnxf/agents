@@ -59,6 +59,7 @@ import type {
   Command,
   Entry,
   Note,
+  Receipt,
   ResultEvent,
   SendHow,
   SessionState,
@@ -2013,6 +2014,62 @@ describe("the runner core", () => {
     )
     // The new host recovers: still no Stop.
     expect(cancels).toEqual([false])
+  })
+
+  // Bug: a message sent during the reopen hold is refused with HostStopped.
+  // The state keeps Send on, so the owner loses the message. Claude Code
+  // keeps a queued message and sends it when it can.
+  test("a message sent during the reopen hold runs after the thread opens again", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await h.runner.stop()
+    // Only the first message fails its step: the queued one must not.
+    const side = new Database(join(h.folder, STORE_FILE))
+    side.exec(
+      `CREATE TRIGGER crash BEFORE INSERT ON receipts WHEN NEW.body LIKE '%break-me%' BEGIN SELECT RAISE(ABORT, 'crash'); END`,
+    )
+    side.close()
+    let stopped = (): void => undefined
+    const hang = new Promise<void>((resolve) => (stopped = resolve))
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () => undefined),
+      async stop(turn) {
+        await hang
+        await fake.stop(turn)
+      },
+    })
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const first = driver(h)
+    let queued: Promise<Receipt> | undefined
+    try {
+      await expect(runner.command(send(h, "break-me"))).rejects.toThrow("crash")
+      // The app offers Send: the state keeps it on.
+      expect(runner.state(h.thread)?.can.send).not.toBe(false)
+      queued = runner.command(send(h, "c"))
+      // A refusal would reject before the old host stops.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    } finally {
+      stopped()
+    }
+    const receipt = await queued
+    expect(receipt.state).toBe("accepted")
+    // The resumed turn ends, and the queued message starts the next one.
+    await waitFor(() => driver(h) !== first, "the thread opens again")
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(
+      () =>
+        driver(h) !== first &&
+        driver(h).requests.some(
+          (one) =>
+            one.kind !== "stop" &&
+            one.kind !== "resume" &&
+            one.message.text === "c",
+        ),
+      "the queued message reaches the new host",
+    )
   })
 
   // Bug: the hold hides a failure of the resumed turn, so the owner gets
