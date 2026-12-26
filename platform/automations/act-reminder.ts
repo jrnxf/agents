@@ -10,13 +10,11 @@ import { inSavepoint } from "../db/runs"
 import { storeFromServiceIn } from "../hub/mailbox"
 import { automationUrl, threadUrl } from "../notify/urls"
 import { lateWords } from "../triggers/reminder"
+import { LATE_AFTER_MS } from "./track"
 
 import type { AutomationRecord } from "../db/automations"
 import type { Orm } from "../db/pool"
 import type { AutomationAct, AutomationFire } from "../triggers/automation"
-
-// A push that is later than this says how late it is.
-const LATE_AFTER_MS = 60_000
 
 export const actReminder: AutomationAct = async (tx, fire, log) => {
   const { automation, dueAt, now } = fire

@@ -228,15 +228,17 @@ async function checkTarget(
 }
 
 /**
- * The patch of an automation that moves to another runner. The thread of a
- * run stays on the old one, so the next run starts a new thread.
+ * The patch of an automation that moves to another runner or folder. The
+ * thread of a run stays in the old one, so the next run starts a new thread.
  */
 function movedPatch(
   before: AutomationRecord,
   patch: AutomationPatch,
 ): AutomationPatch {
-  const { runner, thread } = patch
-  const moves = runner !== undefined && runner !== before.runner
+  const { runner, place, thread } = patch
+  const moves =
+    (runner !== undefined && runner !== before.runner) ||
+    (place !== undefined && !Bun.deepEquals(place, before.place))
   // A form sends each field, also the thread that stays.
   const names = thread !== undefined && thread !== before.thread
   if (!moves || names || before.thread === null) return patch

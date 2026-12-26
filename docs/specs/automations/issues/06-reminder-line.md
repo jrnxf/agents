@@ -1,8 +1,8 @@
 # The reminder line
 
-Status: built in PR PRNUM. Changed from the plan:
+Status: built in PR 1053. Changed from the plan:
 
-- A runner names the command types that it knows in `hello.commands`. The hub holds a `reminder.post` back from an older runner, which would close its line on it. The command goes out after the update.
+- A runner names `reminder.post` in the `features` of its `hello` (issue 05). The hub holds a `reminder.post` back from an older runner, which would close its line on it. The command goes out after the update.
 - A refused `reminder.post` leaves the mailbox at once. Nobody waits for it.
 - The hub refuses a take back of a `reminder.post` with `mailbox_kept`. The command routes refuse one from a device or an app, and the counts of waiting messages leave it out.
 - The hub takes the line only while the mailbox of the runner holds fewer than 500 commands, so frequent reminders cannot fill it. The push goes out all the same.

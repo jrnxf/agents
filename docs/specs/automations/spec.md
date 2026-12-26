@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store, the fire task, the API, the service as a sender and the reminder line are built.
+Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner and the reminder line are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -183,11 +183,17 @@ The service sends one command through the mailbox, with no device. Its `from` is
 | One thread that continues | `message.send` with `how: "auto"` to the thread of the automation. The first run sends `thread.create` and stores the thread id |
 | One thread, a fresh session each run | The same, with the new field `session: "fresh"` on `message.send`. The runner starts a new session of the provider for that turn. The log of the thread goes on |
 
+A `message.send` of a run also carries `options`: the model, the effort and the mode of the automation, for this turn only. The thread can be one that the owner uses, with options of its own, and those stay.
+
+**An older runner.** It drops `session` and `options` in silence. The turn would then see the runs before it, or run in a wider mode. So the service sends `message.send` only to a runner that names the feature `turn.setup` in its `hello` (hub copy spec 5.4). Without it, the run fails as `runner_too_old`, and the reason asks the owner to update tiller on that Mac. A new thread needs no such feature.
+
 The first message of a run is the prompt, then the note block (section 5.8), then one line for a quiet automation: "When you have nothing to report, call the quiet tool and stop."
 
 **The run tracker.** The service learns what a run did from the copy of its thread, as the thread push does: after each write of the copy, one check reads the turn that the command started. It sets the start time from the receipt, and the outcome from the end of the turn (section 5.11). No new frame on the line is needed.
 
-**A thread that is gone.** When the thread of an automation was deleted, the next run starts a new one. When it is archived, the run still goes to it and removes the archive mark, because the owner asked for the result.
+A run that the service missed gets the same check at the next start of the service, and at the next fire of its automation.
+
+**A thread that is gone.** When the thread of an automation was deleted, the next run starts a new one. The same holds when the owner changed the Mac, the folder or the provider of the automation, because a thread cannot move to another one. When it is archived, the run still goes to it and removes the archive mark, because the owner asked for the result.
 
 ### 5.5 The clock and the work
 
@@ -239,9 +245,9 @@ The tool text tells the agent to write pointers (a pull request number, a commit
 
 ### 5.9 Unattended rules
 
-**The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and the runner checks it again when the command comes, because a default can change between the two.
+**The mode.** The permission mode of an automation is never wider than the owner's default mode, by the ranks of the driver (`runner/tools/modes.ts`). An automation that a thread makes is also never wider than the mode of that thread. The service checks it at each save, and again at the start of each run, because the default can change between the two. The runner does not check it against the default, because it holds no copy of that setting. It refuses a mode that its driver does not have.
 
-The default mode of the owner is a setting of the service, by provider (`modes` of section 5.14). With none set, it is the default mode of the provider: `auto` for Claude and for Codex. The ranks are in `chat/protocol/modes.ts`, which the service, the runner and the app share. A mode with no rank counts as the widest, so an ACP agent takes only the default mode that the owner set for it, or its own default. The service reads the mode of a thread from its copy, and only for a save that the runner sends. With no copy yet, the check of the runner alone holds.
+The default mode of the owner is a setting of the service, by provider (`modes` of section 5.14). With none set, it is the default mode of the provider: `auto` for Claude and for Codex. The ranks are in `chat/protocol/modes.ts`, which the service, the runner and the app share. A mode with no rank counts as the widest, so an ACP agent takes only the default mode that the owner set for it, or its own default. The service reads the mode of a thread from its copy, and only for a save that the runner sends. With no copy yet, only the check against the default holds.
 
 **An ask.** When a turn of a run opens an approval or a question:
 
@@ -281,6 +287,8 @@ Four of eight comparable products use a floor of one hour. No data on the owner'
 | `started_at`, `ended_at`, `late_ms`, `waited_ms` | |
 | `thread`, `command` | The thread of the run, and the id of its command |
 | `by` | `trigger`, or `owner` for each "Run now". A runner that asks for one acts for the owner |
+
+**Which end is a failure.** A run that an error, a limit or a restart cut has `failed`: nothing starts it again. A turn that the runner resumes after a restart goes on as the same run. A run that the owner stopped has `ran`. A deny does not end a turn, so a run that ends in an error after a deny has `failed`. A run also fails with `never_started` (its command left the hub, and no turn came), `thread_gone`, `runner_removed` or `runner_too_old`.
 
 The outcome words in the UI are exactly `Ran`, `Quiet`, `Failed`, `Skipped`, `Missed` and `Waits on you`. A late start is a mark on a run, not an outcome. Only `Waits on you` and `Failed` get color. Due times that are skipped or missed one after the other, with the same reason, share one row: "Missed, 4 times".
 

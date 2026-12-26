@@ -10,6 +10,7 @@ import {
   type Command,
   type HubFrame,
   PROTOCOL_VERSION,
+  RUNNER_FEATURES,
   PROTOCOL_VERSION_HEADER,
 } from "@jrnxf/tiller/chat/protocol"
 import { afterAll, beforeAll, expect, test } from "bun:test"
@@ -122,7 +123,7 @@ function post(as: SignedIn, command: { thread: string }): Promise<Response> {
 async function connect(
   credential: SignedIn,
   runner: string,
-  commands?: string[],
+  features?: string[],
 ): Promise<FakeLineRunner> {
   const line = await connectFakeRunner(lineUrl, {
     authorization: credential.authorization,
@@ -131,7 +132,7 @@ async function connect(
       version: PROTOCOL_VERSION,
       runner,
       name: `Mac ${runner}`,
-      ...(commands === undefined ? {} : { commands }),
+      ...(features === undefined ? {} : { features }),
     },
   })
   await line.next("welcome")
@@ -322,7 +323,11 @@ test("a runner settles a command of another runner", async () => {
 /** A runner whose mailbox holds `held` commands in `state` already. */
 async function filled(held: number, state: string): Promise<string> {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const rows = Array.from({ length: held }, () => {
     const command = create(runner)
     return {
@@ -444,7 +449,11 @@ test("a command that the hub sent before its restart cannot be taken back", asyn
   const device = await signIn(db)
   const command = create(runner) as unknown as Command
   // The hub of before stored the command and sent it, then stopped.
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   await moveMailboxRows(db, { type: "store", command, runner, at: 1 })
   await moveMailboxRows(db, { type: "send", command: command.id })
 
@@ -525,7 +534,11 @@ test("a run that the service sends again after a restart starts twice", async ()
 // worked for good, and a second try of the service sent the message again.
 test("a run that the owner took back still runs", async () => {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const device = await signIn(db)
   const sent = automated(runner)
   const { id, thread } = sent.command
@@ -552,7 +565,11 @@ test("a run that the owner took back still runs", async () => {
 // automation kept the Mac off the hub.
 test("a bad command of an automation keeps the Mac off the hub", async () => {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const sent = automated(runner)
 
   const answer = await hub.mailbox.storeFromService({
@@ -624,7 +641,7 @@ test("a reminder keeps an older Mac off the hub", async () => {
   const message = create(runner)
   await post(device, message)
 
-  const older = await connect(credential, runner)
+  const older = await connect(credential, runner, [RUNNER_FEATURES.turnSetup])
   await commandOn(older, message.id)
   await heard(older)
   expect(commandsOf(older)).toEqual([message.id])
@@ -637,7 +654,9 @@ test("a reminder keeps an older Mac off the hub", async () => {
   await closed(older, runner)
 
   // The Mac got its update.
-  const newer = await connect(credential, runner, ["reminder.post"])
+  const newer = await connect(credential, runner, [
+    RUNNER_FEATURES.reminderPost,
+  ])
   expect(await commandOn(newer, reminder.id)).toEqual(reminder)
   // The thread is gone on the Mac: no refused command stays behind.
   newer.send({

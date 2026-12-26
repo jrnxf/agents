@@ -14,6 +14,7 @@ import {
   type Refusal,
   type RunCancelCause,
   sendHow,
+  type TurnSetup,
 } from "@jrnxf/tiller/chat/protocol"
 
 import { agentText, promptTitle, referenceBlock } from "../tools/references"
@@ -38,11 +39,12 @@ import type {
  * when it began to wait, on the clock of the queue: "Take new runs" starts
  * the oldest one first, across threads (runner spec 5.14). `logSeq` is the
  * last `seq` of the log when it joined, so the host tells it from a later
- * entry by the log, not by the clock.
+ * entry by the log, not by the clock. `setup` says how its turn starts.
  */
 type Waiting = {
   command: string
   draft: Draft
+  setup: TurnSetup
   from?: MessageFrom
   at: number
   logSeq?: number
@@ -76,6 +78,14 @@ async function request(doing: Doing, call: () => Promise<void>) {
     await call()
   } catch (error) {
     throw new DriverFailed(error)
+  }
+}
+
+/** The setup of a command, a queued message or an entry, and nothing else. */
+export function setupOf({ session, options }: TurnSetup): TurnSetup {
+  return {
+    ...(session === undefined ? {} : { session }),
+    ...(options === undefined ? {} : { options }),
   }
 }
 
@@ -127,8 +137,11 @@ function receiptOf(
 /** The driver as the queue uses it. The thread host ends the tasks. */
 export type QueueDriver = Omit<
   Driver,
-  "endTasks" | "stopTask" | "optionsChanged"
->
+  "endTasks" | "stopTask" | "optionsChanged" | "start"
+> & {
+  /** The host applies the options of the setup, and the driver its session. */
+  start(turn: string, message: Draft, setup: TurnSetup): Promise<void>
+}
 
 export function makeQueue(options: {
   driver: QueueDriver
@@ -175,6 +188,7 @@ export function makeQueue(options: {
       ...(queued.attachments ? { attachments: queued.attachments } : {}),
       ...(queued.notes ? { notes: queued.notes } : {}),
     },
+    setup: setupOf(queued),
     ...(queued.from === undefined ? {} : { from: queued.from }),
   }))
   let last: Promise<unknown> = Promise.resolve()
@@ -190,7 +204,7 @@ export function makeQueue(options: {
   function state(): QueueState {
     return {
       turn,
-      queued: waiting.map(({ command, draft, from, at, logSeq }) => ({
+      queued: waiting.map(({ command, draft, setup, from, at, logSeq }) => ({
         id: command,
         text: draft.text,
         at,
@@ -198,6 +212,7 @@ export function makeQueue(options: {
         draftId: draft.id,
         ...(draft.attachments ? { attachments: draft.attachments } : {}),
         ...(draft.notes ? { notes: draft.notes } : {}),
+        ...setup,
         ...(from === undefined ? {} : { from }),
       })),
     }
@@ -239,10 +254,10 @@ export function makeQueue(options: {
   async function start(doing: Doing, next: Waiting, queued: boolean) {
     const id = crypto.randomUUID()
     const sent = forDriver(next.draft, next.from)
-    await request(doing, () => options.driver.start(id, sent))
+    await request(doing, () => options.driver.start(id, sent, next.setup))
     turn = id
     waiting = waiting.filter((w) => w !== next)
-    const { draft, command, from } = next
+    const { draft, command, setup, from } = next
     const event: QueueEvent = {
       type: "user.message",
       text: draft.text,
@@ -250,6 +265,7 @@ export function makeQueue(options: {
       ...(queued ? { queuedId: command } : {}),
       ...(draft.attachments ? { attachments: draft.attachments } : {}),
       ...(draft.notes ? { notes: draft.notes } : {}),
+      ...setup,
       ...(from === undefined ? {} : { from }),
       command,
     }
@@ -275,7 +291,7 @@ export function makeQueue(options: {
   function refuseWaiting(doing: Doing, result: ResultEvent) {
     for (const next of waiting) {
       const id = crypto.randomUUID()
-      const { draft, command, from } = next
+      const { draft, command, setup, from } = next
       write(
         doing,
         id,
@@ -286,6 +302,7 @@ export function makeQueue(options: {
           queuedId: command,
           ...(draft.attachments ? { attachments: draft.attachments } : {}),
           ...(draft.notes ? { notes: draft.notes } : {}),
+          ...setup,
           ...(from === undefined ? {} : { from }),
           command,
         },
@@ -329,14 +346,18 @@ export function makeQueue(options: {
           ...(logSeq === undefined ? {} : { logSeq: logSeq() }),
           command: command.id,
           draft: command.draft,
+          setup: setupOf(command),
           ...(command.from === undefined ? {} : { from: command.from }),
         }
         // A steer has no `from` in the log, so a message of an agent or of
         // the runner never steers: it waits as `auto` does, and reads as
         // a notice when its turn starts. A message from a device of the
-        // owner steers, as the owner's words do.
+        // owner steers, as the owner's words do. A message with its own
+        // session or options never steers: it needs a turn of its own.
+        const own =
+          command.session !== undefined || command.options !== undefined
         const how =
-          !ownerOf(command.from) && command.how === "steer"
+          (own || !ownerOf(command.from)) && command.how === "steer"
             ? "auto"
             : sendHow(command.how, turn !== null)
         if (turn === null) {

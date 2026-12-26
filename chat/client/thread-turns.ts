@@ -964,6 +964,8 @@ function tasksEndedWhy(event: TasksEndedEvent): string {
       return "You took back the trust of the folder, so the agent needed a new process."
     case "resume":
       return "A resume of another session needed a new process."
+    case "session":
+      return "A message started a fresh session, so the agent needed a new process."
     default:
       return "The agent needed a new process."
   }
