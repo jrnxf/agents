@@ -1045,8 +1045,15 @@ export function openHubLine(options: HubLineOptions): HubLine {
     if (store === undefined) return { kind: "ready" }
     const hub = { url: line.paired.url, credential: line.paired.credential }
     // The close of the line aborts this signal, so a fetch stops in the
-    // same tick, and a new line that replaces this one stops it too.
-    const closing = line.closing.signal
+    // same tick, and a new line that replaces this one stops it too. Each
+    // command has a signal of its own, so the signal of the line, which
+    // lives as long as the line, keeps one listener per command at most,
+    // and the `finally` removes it.
+    const commandAbort = new AbortController()
+    const onClose = () => commandAbort.abort()
+    if (line.closing.signal.aborted) commandAbort.abort()
+    else line.closing.signal.addEventListener("abort", onClose, { once: true })
+    const closing = commandAbort.signal
     // The idle limit starts again with each chunk of a file, so a large file
     // on a slow link gets through, and a hub that stops sending does not.
     const idleMs = 60_000
@@ -1105,6 +1112,10 @@ export function openHubLine(options: HubLineOptions): HubLine {
         }
         // The close of the line ends the wait at once.
         await new Promise<void>((resolve) => {
+          if (closing.aborted) {
+            resolve()
+            return
+          }
           const timer = timers.setTimeout(done, delay)
           closing.addEventListener("abort", done, { once: true })
           function done() {
@@ -1116,6 +1127,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         delay = Math.min(delay * 2, FILE_RETRY.maxMs)
       }
     } finally {
+      line.closing.signal.removeEventListener("abort", onClose)
       if (idle !== null) timers.clearTimeout(idle)
     }
   }

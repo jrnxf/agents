@@ -859,19 +859,29 @@ test("a file that the hub never sends stops its thread after the line closes", a
 test("a file fetch stops at once when its line closes", async () => {
   const asked = Promise.withResolvers<void>()
   const aborted = Promise.withResolvers<void>()
-  const files = startFileLine((request) => {
-    request.signal.addEventListener("abort", () => aborted.resolve())
-    asked.resolve()
-    return new Promise<Response>(() => {})
-  })
+  const files = startFileLine(
+    (request) => {
+      request.signal.addEventListener("abort", () => aborted.resolve())
+      asked.resolve()
+      return new Promise<Response>(() => {})
+    },
+    { other: () => new Response("", { status: 404 }) },
+  )
   try {
+    const other = files.other
+    if (other === null) throw new Error("No second hub.")
     await settle()
     await files.welcome()
-    files.command(crypto.randomUUID(), [{ id: "a".repeat(64), bytes: 10 }])
+    const thread = crypto.randomUUID()
+    files.command(thread, [{ id: "a".repeat(64), bytes: 10 }])
     await asked.promise
-    files.sockets.at(-1)?.on.close(1006, true)
-    // Less than the 1s of the check of before.
-    await files.clock.advance(FILE_RETRY.firstMs - 1)
+    // A pairing with another hub closes the line and opens a new one with
+    // no wait of the backoff. The fake clock does not move: the check of
+    // before ran each 1s of it.
+    await files.line.pair({ url: other.url.origin, code: "123456" })
+    await settle()
+    await files.welcome()
+    const next = files.command(thread, [])
 
     expect(
       await Promise.race([
@@ -879,6 +889,13 @@ test("a file fetch stops at once when its line closes", async () => {
         Bun.sleep(2_000).then(() => "running"),
       ]),
     ).toBe("aborted")
+    // The fetch of the old line ended as closed, so the next command of
+    // the thread runs on the new line.
+    expect(await files.receipt(next)).toEqual({
+      type: "receipt",
+      thread,
+      receipt: { command: next, state: "accepted" },
+    })
   } finally {
     await files.stop()
   }
