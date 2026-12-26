@@ -896,9 +896,10 @@ export async function submodulePaths(
   const refused: string[] = []
   // A longer output is cut, as `gitOnce` cuts one, so it counts as a fail.
   if (done?.code !== 0 || size > OUTPUT_TAIL_BYTES) return { paths, refused }
-  // A path on disk is bytes. Each entry decodes on its own, and one that is
+  // A path on disk is bytes. Each value decodes on its own, and one that is
   // not UTF-8 goes to `refused`: decoded with loss, it would name another
-  // folder.
+  // folder. The key (`submodule.<name>.path`) only labels the entry, so a
+  // name that is not UTF-8 keeps a good path.
   const strict = new TextDecoder("utf-8", { fatal: true })
   const loose = new TextDecoder()
   const bytes = Buffer.concat(chunks)
@@ -906,18 +907,16 @@ export async function submodulePaths(
     const nul = bytes.indexOf(0, at)
     const raw = bytes.subarray(at, nul === -1 ? bytes.length : nul)
     at = nul === -1 ? bytes.length : nul + 1
-    let entry: string
+    // Each entry is `key\nvalue`, or only `key` for a key with no value.
+    const end = raw.indexOf(0x0a)
+    if (end === -1 || end === raw.length - 1) continue
+    let value: string
     try {
-      entry = strict.decode(raw)
+      value = strict.decode(raw.subarray(end + 1))
     } catch {
-      const text = loose.decode(raw)
-      const end = text.indexOf("\n")
-      refused.push(end === -1 ? text : text.slice(end + 1))
+      refused.push(loose.decode(raw.subarray(end + 1)))
       continue
     }
-    const end = entry.indexOf("\n")
-    const value = end === -1 ? "" : entry.slice(end + 1)
-    if (value === "") continue
     const parts: string[] = []
     for (const part of value.split("/")) {
       if (part === "" || part === ".") continue

@@ -585,7 +585,8 @@ describe("the deny rules that the driver reads as it starts", () => {
 
   test("a .gitmodules path that is not UTF-8 names no other folder", async () => {
     // Bug: the path was decoded with loss, so `sub\xff` got the rule of
-    // `sub\uFFFD`, a folder that it does not name, and no warning.
+    // `sub\uFFFD`, a folder that it does not name, and no warning. A name
+    // that is not UTF-8 still keeps the rule of its good path.
     const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-bytes-")))
     const warn = spyOn(console, "warn").mockImplementation(() => undefined)
     try {
@@ -594,13 +595,19 @@ describe("the deny rules that the driver reads as it starts", () => {
       git(repo, "init", "-q")
       writeFileSync(
         join(repo, ".gitmodules"),
-        Buffer.from('[submodule "s"]\n\tpath = sub\xff\n', "latin1"),
+        Buffer.from(
+          '[submodule "s"]\n\tpath = sub\xff\n[submodule "caf\xe9"]\n\tpath = vendor/lib\n',
+          "latin1",
+        ),
       )
 
       const rules = await readCheckoutDeny(repo, join(root, "home"), {})
 
       expect(rules.filter((rule) => rule.includes("\uFFFD"))).toEqual([])
-      expect(String(warn.mock.calls.at(-1)?.[0])).toContain("sub\uFFFD")
+      expect(rules).toContain(`Edit(/${join(repo, "vendor/lib/.git")})`)
+      expect(
+        warn.mock.calls.some(([text]) => String(text).includes("sub\uFFFD")),
+      ).toBe(true)
     } finally {
       warn.mockRestore()
       rmSync(root, { recursive: true, force: true })

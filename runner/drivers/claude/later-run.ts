@@ -452,7 +452,7 @@ export async function readCheckoutDeny(
     }
     if (refused.length > 0) {
       console.warn(
-        `The .gitmodules of ${top} names a submodule path that is not a folder inside the work tree, so it gets no exact rule: ${refused.join(", ")}`,
+        `The .gitmodules of ${top} names a submodule path that is not a folder inside the work tree, or is not UTF-8, so it gets no exact rule: ${refused.join(", ")}`,
       )
     }
   }
