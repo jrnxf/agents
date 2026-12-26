@@ -99,6 +99,24 @@ export function playReply(
   // 2026-12-26): about 3.6s before the first event, a call that opens
   // before its input, a gap of about 2.9s after the call, a short thought,
   // then the answer in a few large pieces.
+  // A message that asks for a fix gets an Edit call in place of the Bash
+  // call, so the page shows a turn that changes a file.
+  const edits = /\b(fix|edit|change)\b/i.test(text)
+  const tool = edits
+    ? {
+        toolName: "Edit",
+        input: {
+          file_path: "src/timer.ts",
+          old_string: "clock.stop()",
+          new_string: "clock.handOff()",
+        },
+        output: "The file src/timer.ts has been updated.",
+      }
+    : {
+        toolName: "Bash",
+        input: { command: "git rev-list --count HEAD" },
+        output: "2944",
+      }
   if (plain) ms += 1200
   else playWork()
   function playWork() {
@@ -107,7 +125,7 @@ export function playReply(
         type: "step.start",
         step: call,
         kind: "tool",
-        toolName: "Bash",
+        toolName: tool.toolName,
         toolUseId,
       }),
     )
@@ -115,9 +133,9 @@ export function playReply(
       write({
         type: "tool.input",
         step: call,
-        toolName: "Bash",
+        toolName: tool.toolName,
         toolUseId,
-        input: { command: "git rev-list --count HEAD" },
+        input: tool.input,
       }),
     )
     at(300, () =>
@@ -125,7 +143,7 @@ export function playReply(
         type: "tool.output",
         step: call,
         toolUseId,
-        text: "2944\n",
+        text: `${tool.output}\n`,
         stored: false,
       }),
     )
@@ -135,7 +153,7 @@ export function playReply(
         step: call,
         toolUseId,
         isError: false,
-        output: "2944",
+        output: tool.output,
       })
       write({
         type: "step.end",

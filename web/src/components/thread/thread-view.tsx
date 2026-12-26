@@ -1560,7 +1560,18 @@ export function ThreadView({
     () => threadTurns({ log, now, placeFolder }, turnsCache),
     [log, now, placeFolder, turnsCache],
   )
-  const [panelOpen, togglePanel] = usePanelOpen(threadId)
+  // With no pick of the owner, the panel opens once a turn has ended with
+  // something to show: a file it changed or a pull request. Never while the
+  // turn runs, so the reply does not get narrower as it streams.
+  const panelHasWork = turns.some(
+    (turn) =>
+      !turn.running &&
+      (turn.pullRequests.length > 0 ||
+        turn.steps.some(
+          (step) => step.verb === "Edit" || step.verb === "Delete",
+        )),
+  )
+  const [panelOpen, togglePanel] = usePanelOpen(threadId, panelHasWork)
   // The phone has no panel: the more menu opens it as a sheet (spec 5.12).
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)

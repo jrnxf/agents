@@ -275,7 +275,7 @@ A sent message shows as pending under the conversation until the stream returns 
 
 ### 5.7 The thread panel
 
-The right column. The toggle in the top bar shows or hides it. From top to bottom:
+The right column. The toggle in the top bar shows or hides it. The owner's pick of each thread wins. With no pick, the panel stays closed until a turn ends with a file it changed or a pull request, then it opens once. It never opens while a turn runs, so the reply does not get narrower as it streams. A new thread opens with no panel, as T3 Code, Cursor and Zed open with no changes view, and as Claude.ai and ChatGPT open a side panel only for an artifact or a canvas. The app stores that a thread has such work, so the skeleton of a later visit opens the panel at once. From top to bottom:
 
 **Pull requests (n).** Round 12 answers "what if there are many PRs in the thread" with a list:
 
