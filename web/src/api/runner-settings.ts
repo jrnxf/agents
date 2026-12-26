@@ -24,7 +24,6 @@ import {
 import * as React from "react"
 
 import { FAKE_BASE, fakeSource, toBridge } from "./thread-sources"
-import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
 /**
@@ -93,13 +92,18 @@ export type RunnerSettingsView = {
   failed: boolean
   /** Reads the settings again. */
   retry(): void
-  change(patch: RunnerSettingsPatch): void
+  /**
+   * Sends a change. It rejects when the runner does not save it, so a
+   * screen takes `useSavedRunnerSettings` of `mac-settings.tsx`, which
+   * shows the toast.
+   */
+  change(patch: RunnerSettingsPatch): Promise<void>
 }
 
 /** The settings of the runner of the app, for the screens. */
 export function useRunnerSettings(): RunnerSettingsView {
   const client = useQueryClient()
-  const { data, isError, refetch } = useQuery({
+  const { data, errorUpdatedAt, refetch } = useQuery({
     ...runnerSettingsQuery(appRunnerSettingsPath),
     enabled: readsMacRunner,
   })
@@ -107,16 +111,17 @@ export function useRunnerSettings(): RunnerSettingsView {
     void refetch()
   }, [refetch])
   const change = React.useCallback(
-    (patch: RunnerSettingsPatch) => {
-      changeRunnerSettings(client, appRunnerSettingsPath, patch).catch(() => {
-        toast.add({
-          title: "The runner did not save the setting.",
-          description: "Try again.",
-          timeout: 8_000,
-        })
-      })
-    },
+    (patch: RunnerSettingsPatch) =>
+      changeRunnerSettings(client, appRunnerSettingsPath, patch),
     [client],
   )
-  return { values: data, failed: isError && data === undefined, retry, change }
+  // A refetch with no data sets the status back to pending, so `isError`
+  // goes false while a retry runs, and the rows would swap the error line
+  // for a skeleton and back. `errorUpdatedAt` stays set.
+  return {
+    values: data,
+    failed: data === undefined && errorUpdatedAt > 0,
+    retry,
+    change,
+  }
 }
