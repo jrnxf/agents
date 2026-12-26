@@ -407,7 +407,10 @@ export function CommitDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-slot="git-commit-dialog" className="sm:max-w-lg">
+      <DialogContent
+        data-slot="git-commit-dialog"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
         <CommitForm
           {...form}
           onDone={(state, command) => {
@@ -571,7 +574,10 @@ export function PullRequestDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-slot="git-pr-dialog" className="sm:max-w-lg">
+      <DialogContent
+        data-slot="git-pr-dialog"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      >
         <PullRequestForm
           {...form}
           onDone={(state, command) => {
