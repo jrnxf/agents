@@ -68,6 +68,9 @@ export const hubRunnersQuery = queryOptions({
   queryKey: hubRunnersKey,
   queryFn: async ({ signal }): Promise<HubRunner[]> =>
     hubRunnerListSchema.parse(await api.get("/v1/runners", signal)).runners,
+  // A removal or a pairing from the host command line sends the page no
+  // event, so the list reads again each time the window comes back.
+  refetchOnWindowFocus: "always",
 })
 
 const devicePath = (id: string) => `/v1/devices/${encodeURIComponent(id)}`
@@ -212,9 +215,21 @@ export function removalWarning(
   return others.length === 0 ? "last" : "current"
 }
 
-/** After a pairing is used, the lists read again to show the new row. */
+/**
+ * After a pairing is used, the lists read again to show the new row. A
+ * runner that paired again is no longer removed, so the runners of the hub
+ * read again with the paired ones.
+ */
 export function refreshAccess(client: QueryClient, kind: AccessKind): void {
-  void client.invalidateQueries({
-    queryKey: kind === "device" ? devicesKey : runnersAccessKey,
-  })
+  if (kind === "device") {
+    void client.invalidateQueries({ queryKey: devicesKey })
+    return
+  }
+  refreshRunners(client)
+}
+
+/** Reads the paired runners and the runners of the hub again, together. */
+export function refreshRunners(client: QueryClient): void {
+  void client.invalidateQueries({ queryKey: runnersAccessKey })
+  void client.invalidateQueries({ queryKey: hubRunnersKey })
 }

@@ -322,13 +322,15 @@ export function listenCredentialRemovals(
 /**
  * A removed credential. `threads` holds each thread whose copy or mailbox
  * the removal of a runner changed (hub copy spec 5.9), for the wake of the
- * copy streams. A device has none.
+ * copy streams, and `refused` each command that it refused, for the receipt
+ * waits. A device has none.
  */
 export type RemovedCredential = {
   id: string
   name: string
   kind: AccessKind
   threads: string[]
+  refused: string[]
 }
 
 /** What a removal does inside its transaction. */
@@ -361,22 +363,24 @@ async function removeWhere(
       }),
     )
     if (!removed) return null
-    options.close?.(removed.id)
     await run(
       tx
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.deviceId, removed.id)),
     )
-    const threads =
+    const removal =
       removed.kind === "runner" && removed.runnerId !== null
         ? await removeRunnerIn(tx, removed.runnerId, new Date())
-        : []
+        : { threads: [], refused: [] }
     await notifyRemovalIn(client, removed.id)
+    // Last, so a statement that fails above leaves the line open.
+    options.close?.(removed.id)
     return {
       id: removed.id,
       name: removed.name,
       kind: removed.kind,
-      threads,
+      threads: removal.threads,
+      refused: removal.refused,
     }
   })
 }

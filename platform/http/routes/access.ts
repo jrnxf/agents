@@ -41,6 +41,7 @@ import {
   type PairingRow,
   type RemovedCredential,
 } from "../../db/access"
+import { RUNNER_REMOVED } from "../../db/hub-line"
 import { pairingPush } from "../../notify/pairing-push"
 import { SESSION_COOKIE, sessionOf } from "../guards"
 import { HttpError, json, type Route, type RouteContext } from "../router"
@@ -84,7 +85,7 @@ export type AccessRouteDeps = {
    * of its threads, so each shows the mark "Removed" and its refused
    * commands at once (hub copy spec 5.9).
    */
-  line?: Pick<LineServer, "bus">
+  line?: Pick<LineServer, "bus" | "mailbox">
   /** The channel of the push of a new pairing. With none, no push goes. */
   channel?: NotificationChannel
   log?: (line: string) => void
@@ -151,16 +152,18 @@ function stateOf(pairing: PairingRow, now: Date): PairingState {
 /**
  * Removes a credential, then closes each open connection of it at once. The
  * removal also tells each other service through Postgres. The removal of a
- * runner wakes the copy streams of the threads that it changed.
+ * runner wakes the copy streams of the threads that it changed, and answers
+ * each POST that waits for a receipt of a command that it refused.
  */
 async function removeAndClose(
   remove: () => Promise<RemovedCredential | null>,
-  line?: Pick<LineServer, "bus">,
+  line?: Pick<LineServer, "bus" | "mailbox">,
 ): Promise<boolean> {
   const removed = await remove()
   if (removed === null) return false
   connections.close(removed.id)
   for (const thread of removed.threads) line?.bus.publish(thread)
+  line?.mailbox.settleRefused(removed.refused, RUNNER_REMOVED)
   return true
 }
 

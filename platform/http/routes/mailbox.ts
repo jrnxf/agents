@@ -235,7 +235,7 @@ export function mailboxRoutes(deps: { db: Db; line: LineServer }): Route[] {
     if (runner === null) return threadUnknown()
     const removal = await readRunnerRemoval(db, runner)
     if (removal === null) return threadUnknown()
-    if (removal.removedAt !== null) {
+    if (removal.removed) {
       return problem(409, RUNNER_REMOVED.code, RUNNER_REMOVED.message)
     }
     const row = await readDevice(db, device)

@@ -1125,7 +1125,8 @@ test("a removal refuses the waiting commands of the runner and keeps its copy re
 })
 
 // Bug: a delete of the copy deletes the threads of a Mac that is still
-// paired, or of a Mac that paired again but has no line yet.
+// paired, or of a Mac that paired again but has no line yet. Bug: that Mac
+// shows as not removed, but each send to it gets 409.
 test("a delete of the copy answers 409 while the runner is paired, and deletes only the copy of a removed runner", async () => {
   const device = await signIn(db)
   const kept = logOf("mac-kept", 1, 1)
@@ -1148,6 +1149,12 @@ test("a delete of the copy answers 409 while the runner is paired, and deletes o
     ),
   ).toBe("409 runner_not_removed")
   expect(await listed(device, gone.summary.id)).toBeDefined()
+  // The same rule takes its commands: a send waits, with no 409.
+  const repaired = createOn("mac-deleted")
+  expect(await (await postCommand(device, repaired)).json()).toEqual({
+    command: repaired.id,
+    state: "waiting",
+  })
 
   expect((await remove()).status).toBe(204)
   const deleted = await send("DELETE", "/v1/runners/mac-deleted/copy", device)

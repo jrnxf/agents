@@ -69,16 +69,16 @@ export async function storeMachine(
 }
 
 /**
- * The removal mark of a runner that opened a line, or null for a runner
- * that never did (hub copy spec 5.9).
+ * Whether a runner that opened a line is removed (`runnerRemoved`), or null
+ * for a runner that never did (hub copy spec 5.9).
  */
 export async function readRunnerRemoval(
   db: Db,
   runner: string,
-): Promise<{ removedAt: Date | null } | null> {
+): Promise<{ removed: boolean } | null> {
   const [row] = await run(
     db.orm
-      .select({ removedAt: hubRunners.removedAt })
+      .select({ removed: runnerRemoved })
       .from(hubRunners)
       .where(eq(hubRunners.id, runner)),
   )
@@ -88,22 +88,61 @@ export async function readRunnerRemoval(
 /**
  * Locks the row of a runner until the end of the transaction of `tx`, so
  * that the stores of its mailbox run in line (hub copy spec 5.8). Gives
- * `RUNNER_REMOVED` for a runner that the owner removed: a removal waits for
- * this lock, so a store that checked the runner before a removal cannot
- * leave a command that waits for good (spec 5.9).
+ * `RUNNER_REMOVED` for a runner that is removed (`runnerRemoved`): a removal
+ * waits for this lock, so a store that checked the runner before a removal
+ * cannot leave a command that waits for good (spec 5.9).
  */
 export async function lockRunner(
   tx: Db["orm"],
   runner: string,
 ): Promise<Refusal | null> {
-  const [row] = await run(
+  const [locked] = await run(
     tx
-      .select({ removedAt: hubRunners.removedAt })
+      .select({ id: hubRunners.id })
       .from(hubRunners)
       .where(eq(hubRunners.id, runner))
       .for("no key update"),
   )
-  return row === undefined || row.removedAt === null ? null : RUNNER_REMOVED
+  if (locked === undefined) return null
+  // A second statement, so it reads after the lock: a removal that held the
+  // row deleted the credential too, and the first statement would read the
+  // credential from before the wait.
+  const [row] = await run(
+    tx
+      .select({ removed: runnerRemoved })
+      .from(hubRunners)
+      .where(eq(hubRunners.id, runner)),
+  )
+  return row?.removed === true ? RUNNER_REMOVED : null
+}
+
+/** The refusal of a receipt of a line whose credential was removed. */
+const LINE_REMOVED: Refusal = {
+  code: "line_removed",
+  message: "The credential of this line was removed.",
+}
+
+/**
+ * Locks the credential of a line until the end of the transaction of `tx`,
+ * so a receipt and the removal of its runner run in line (hub copy spec
+ * 5.9). Gives a refusal when the credential is gone: a removal committed
+ * first and refused the commands of the runner, so no receipt of that line
+ * moves them. The removal from the app and from the host command line both
+ * delete the credential in the transaction of the refusals, so both get
+ * this order, also before the line closes.
+ */
+export async function lockLineCredential(
+  tx: Db["orm"],
+  credential: string,
+): Promise<Refusal | null> {
+  const [row] = await run(
+    tx
+      .select({ id: accessCredentials.id })
+      .from(accessCredentials)
+      .where(eq(accessCredentials.id, credential))
+      .for("key share"),
+  )
+  return row === undefined ? LINE_REMOVED : null
 }
 
 /** The seen mark of the hub for each of these threads that has one. */

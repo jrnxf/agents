@@ -443,13 +443,14 @@ export async function copyGone(
  * `runner_removed`, and bumps `change` of each live copy of the runner, so
  * the list streams send its rows again with the mark "Removed". The copy
  * stays readable. Gives each thread whose copy or mailbox changed, for the
- * wake of the streams.
+ * wake of the streams, and each command that it refused, for the receipt
+ * waits of the hub.
  */
 export async function removeRunnerIn(
   tx: Orm,
   runner: string,
   at: Date,
-): Promise<string[]> {
+): Promise<{ threads: string[]; refused: string[] }> {
   // The row lock first: a store of the mailbox of the runner holds it while
   // it checks the mark (`lockRunner`), so no store slips past the removal.
   await run(
@@ -467,7 +468,9 @@ export async function removeRunnerIn(
     moved.kind === "moved" ? moved.changes.map((change) => change.thread) : [],
   )
   for (const thread of await touchRunnerCopies(tx, runner)) threads.add(thread)
-  return [...threads]
+  const refused =
+    moved.kind === "moved" ? moved.changes.map((change) => change.command) : []
+  return { threads: [...threads], refused }
 }
 
 // Gives each live copy of a runner a new `change`, so the list streams send
@@ -551,7 +554,10 @@ export async function openRunner(
   })
 }
 
-/** What `deleteRunnerCopy` did. */
+/**
+ * What `deleteRunnerCopy` did. `threads` holds each thread whose copy or
+ * mailbox the delete changed, for the wake of the streams.
+ */
 export type CopyDelete =
   | { kind: "deleted"; threads: string[] }
   | { kind: "unknown" }
@@ -614,14 +620,22 @@ export async function deleteRunnerCopy(
         .orderBy(asc(threadCopies.threadId))
         .for("update"),
     )
-    await run(
-      tx.delete(mailboxCommands).where(eq(mailboxCommands.runnerId, runner)),
+    // The thread of each deleted command wakes too: its mailbox changed,
+    // also when its copy is gone already.
+    const commands = await run(
+      tx
+        .delete(mailboxCommands)
+        .where(eq(mailboxCommands.runnerId, runner))
+        .returning({ threadId: mailboxCommands.threadId }),
     )
     // Before the change lock: this delete takes the row locks of other
     // copies.
     await purgeGone(tx, now)
     const threads = copies.map((copy) => copy.threadId)
-    if (threads.length === 0) return { kind: "deleted", threads }
+    const woken = [
+      ...new Set([...threads, ...commands.map((row) => row.threadId)]),
+    ]
+    if (threads.length === 0) return { kind: "deleted", threads: woken }
     await run(
       tx.delete(threadEntries).where(inArray(threadEntries.threadId, threads)),
     )
@@ -646,7 +660,7 @@ export async function deleteRunnerCopy(
         })
         .where(live),
     )
-    return { kind: "deleted", threads }
+    return { kind: "deleted", threads: woken }
   })
 }
 

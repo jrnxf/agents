@@ -617,7 +617,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
         return
       case "receipt":
         // Only a command of this runner settles (spec 5.8).
-        await mailbox.receipt(runner, each.thread, each.receipt)
+        await mailbox.receipt(
+          runner,
+          each.thread,
+          each.receipt,
+          line.credential.id,
+        )
         return
       default:
         // Only a second `hello` is left: one `hello` for each line.

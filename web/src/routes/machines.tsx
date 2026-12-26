@@ -10,7 +10,11 @@
 // wait for the tunnel to its runner (spec 5.24). "Pause new runs" is hidden:
 // no source carries it yet (spec 5.24).
 import { shortAge, type ListThread } from "@jrnxf/tiller/chat/client"
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import {
+  useQuery,
+  useQueryClient,
+  useSuspenseQuery,
+} from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
   ChevronRightIcon,
@@ -25,6 +29,7 @@ import * as React from "react"
 import {
   hubRunnersQuery,
   readsHub,
+  refreshRunners,
   runnersAccessQuery,
   useDeleteRunnerCopy,
   useRemoveRunner,
@@ -952,7 +957,8 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
  * cards above, so a late answer moves nothing that shows.
  */
 function PairedRunnerCards() {
-  const { data, isError, refetch } = useQuery(runnersAccessQuery)
+  const { data, isError } = useQuery(runnersAccessQuery)
+  const client = useQueryClient()
   const now = useNow()
   if (data === undefined && isError) {
     return (
@@ -966,7 +972,11 @@ function PairedRunnerCards() {
         >
           The paired machines did not load.
         </p>
-        <Button variant="outline" size="sm" onClick={() => void refetch()}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => refreshRunners(client)}
+        >
           Try again
         </Button>
       </section>
