@@ -319,10 +319,11 @@ type Live = {
   tasks: readonly ThreadTask[]
   /**
    * The tasks whose stop by the owner is out, by id, with their
-   * description. The first sign that the stop took effect tells the sink
-   * once: the answer of Claude Code or its `stopped` notice, however late.
+   * description and the count of stop requests that wait for an answer.
+   * The first sign that a stop took effect tells the sink once: an answer
+   * of Claude Code or its `stopped` notice, however late.
    */
-  stops: Map<string, string>
+  stops: Map<string, { description: string; out: number }>
   /** The tasks whose stop the sink got and that the list still holds. */
   stopped: Set<string>
   /** The total cost of the last result of the query. */
@@ -1126,13 +1127,18 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     end(q)
   }
 
-  // One stop line for each stop of the owner that took effect.
+  // One stop line for each stop of the owner that took effect. A task that
+  // got its line and stays in the list gets no second one when the owner
+  // sends the stop again. A query that ends, or that a new one replaced,
+  // tells no stop: the end of its tasks has its own `tasks.ended` entry,
+  // and a task that left its list may have ended by itself.
   function tellStopped(q: Live, task: string) {
-    const description = q.stops.get(task)
-    if (description === undefined) return
+    const stop = q.stops.get(task)
+    if (stop === undefined) return
     q.stops.delete(task)
+    if (q.over || q.ending || q !== current || q.stopped.has(task)) return
     if (q.tasks.some((one) => one.id === task)) q.stopped.add(task)
-    sink.taskStopped({ task, description })
+    sink.taskStopped({ task, description: stop.description })
   }
 
   // The owner sees why a task went away (thread screens issue 13): the
@@ -2006,23 +2012,31 @@ export function makeClaudeDriver(config: ClaudeDriverOptions): Driver {
     // notice, whichever comes first, tells the sink of the stop, with no
     // deadline: a stop that takes effect late still gets its line. It gives
     // false when the task was gone or Claude Code refused the stop, so the
-    // owner can stop it again. A second stop of the task reaches Claude Code
-    // no second time.
+    // owner can stop it again. Each call reaches Claude Code and gives its
+    // own answer, so a stop sent again after one that hangs still goes. The
+    // guard is on the line: a task gets one, however many stops took.
     async stopTask(task) {
       const q = current
       const running = q?.query
       if (q === null || running == null || q.over) return false
       const known = q.tasks.find((one) => one.id === task)
       if (known === undefined) return false
-      if (q.stops.has(task) || q.stopped.has(task)) return true
-      q.stops.set(task, known.description)
+      const stop = q.stops.get(task) ?? {
+        description: known.description,
+        out: 0,
+      }
+      stop.out += 1
+      q.stops.set(task, stop)
       return running.stopTask(task).then(
         () => {
+          stop.out -= 1
           tellStopped(q, task)
           return true
         },
         () => {
-          q.stops.delete(task)
+          stop.out -= 1
+          // A refusal leaves a stop that is still out to give the line.
+          if (stop.out === 0 && q.stops.get(task) === stop) q.stops.delete(task)
           return false
         },
       )

@@ -159,6 +159,8 @@ export function makeFakeDriver(options: {
   let tasksEnded = 0
   const stoppedTasks: string[] = []
   let reported: readonly ThreadTask[] = []
+  /** The listed tasks that got their stop line, as the Claude driver keeps. */
+  const told = new Set<string>()
   let stopHold: {
     promise: Promise<boolean>
     resolve: (took: boolean) => void
@@ -275,7 +277,10 @@ export function makeFakeDriver(options: {
       if (known === undefined) return false
       stoppedTasks.push(task)
       const took = await (stopHold === null ? true : stopHold.promise)
-      if (took) sink.taskStopped({ task, description: known.description })
+      if (took && !told.has(task)) {
+        told.add(task)
+        sink.taskStopped({ task, description: known.description })
+      }
       return took
     },
     holdStops() {
@@ -294,6 +299,9 @@ export function makeFakeDriver(options: {
     },
     reportTasks(list) {
       reported = list
+      for (const id of told) {
+        if (!list.some((task) => task.id === id)) told.delete(id)
+      }
       sink.tasks(list)
     },
     reportPending(list) {

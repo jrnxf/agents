@@ -3,7 +3,12 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import {
+  firstGap,
+  NOTE_REFUSAL,
+  REFUSAL,
+  TASK_STOP_WAIT_MS,
+} from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
@@ -3587,6 +3592,8 @@ describe("the task turn", () => {
   // summary must show which tasks live (runner issue 16).
   test("a stop of one task ends that task alone, and the turn runs on", async () => {
     const h = harness()
+    let clock = 1_000
+    h.now = () => clock
     const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
@@ -3610,24 +3617,31 @@ describe("the task turn", () => {
     expect((await stop("t2")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual([])
     const seq = runner.threads()[0]?.seq ?? 0
-    // A second stop while the first one is out reaches the agent once
-    // (review of PR 929).
+    // A double click reaches the agent once (review of PR 929).
     const answer = driver(h).holdStops()
     expect((await stop("t1")).state).toBe("accepted")
     expect((await stop("t1")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual(["t1"])
+    // A stop that hangs past the wait of the panel can be sent again
+    // (re-review of PR 929).
+    clock += TASK_STOP_WAIT_MS
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
     // A stop that did not take effect writes no stop entry: the log must
     // not say "You stopped" while the task runs on. Once it is answered, a
-    // new stop goes out again, and this one takes effect.
+    // new stop goes out again, and this one takes effect. The answer
+    // reaches the host in a few microtasks.
     answer(false)
-    // The refusal reaches the host in a few microtasks.
-    await Bun.sleep(1)
-    await stop("t1")
-    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
-    // The task stays listed until the next list of the agent. A retry in
-    // that gap reaches the agent no second time (re-review of PR 929).
-    await stop("t1")
-    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
+    for (let i = 0; i < 20 && driver(h).stoppedTasks.length < 3; i += 1) {
+      await stop("t1")
+    }
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1"])
+    // The task stays listed until the next list of the agent. A stop in
+    // that gap still goes, and the agent writes no second entry.
+    for (let i = 0; i < 20 && driver(h).stoppedTasks.length < 4; i += 1) {
+      await stop("t1")
+    }
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1", "t1"])
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
     expect(runner.threads()[0]?.state).toBe("running")
 

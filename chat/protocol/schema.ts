@@ -1222,6 +1222,14 @@ export const taskStoppedEventSchema = z.looseObject({
 })
 export type TaskStoppedEvent = z.infer<typeof taskStoppedEventSchema>
 
+/**
+ * How long a reader waits for a `task.stop` to take effect before it lets
+ * the owner stop the task again. The thread host sends a second stop of the
+ * task to the agent only after this time, so a stop that hangs can be sent
+ * again, and a double click sends one.
+ */
+export const TASK_STOP_WAIT_MS = 15_000
+
 /** A task that `tasks.ended` names: the fields of a summary task but its start. */
 export const endedTaskSchema = z.looseObject({
   id: z.string(),

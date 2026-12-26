@@ -59,6 +59,7 @@ import {
   summaryFacts,
   type SummaryFacts,
   type SummaryFold,
+  TASK_STOP_WAIT_MS,
 } from "@jrnxf/tiller/chat/protocol"
 
 import { attachmentLimits, MIB, nameIsValid } from "../attachments/limits"
@@ -1017,10 +1018,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   /** The last list of tasks of the driver. Not in the store. */
   let tasks: readonly ThreadTask[] = []
   /**
-   * The ids of the tasks whose stop went to the driver, until the task
-   * leaves the list or the driver refused the stop. Not in the store.
+   * The tasks whose stop is out at the driver, by id, with the time it
+   * went, until the driver answers or the task leaves the list. Not in the
+   * store.
    */
-  const stopping = new Set<string>()
+  const stopping = new Map<string, number>()
   /** The options that wait for a new agent process. Not in the store. */
   let pending: readonly string[] = []
   /** The last slash commands of the driver. Not in the store. */
@@ -1117,7 +1119,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       if (closed) return
       tasks = [...list]
       // A task that left the list can take no second stop.
-      for (const id of stopping) {
+      for (const id of stopping.keys()) {
         if (!tasks.some((task) => task.id === id)) stopping.delete(id)
       }
       options.onChange?.()
@@ -2310,23 +2312,25 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // When the stop takes effect, the driver tells `taskStopped`, and
         // one `task.stopped` entry names the task: Claude Code starts no
         // turn for it, so the log shows the stop of the owner only by this
-        // entry (thread screens issue 13). The guard holds until the task
-        // leaves the list, so a second `task.stop` reaches the driver no
-        // second time and writes no second entry. A refused stop lets the
-        // owner stop the task again.
+        // entry (thread screens issue 13). The driver writes one entry for
+        // a task, however many stops took. A second `task.stop` while one
+        // is out reaches the driver only after `TASK_STOP_WAIT_MS`, when the
+        // panel lets the owner stop the task again: a double click sends
+        // one stop, and a stop that hangs can be sent again.
         const known = tasks.find((task) => task.id === command.task)
+        const at = (options.now ?? Date.now)()
+        const went = known === undefined ? undefined : stopping.get(known.id)
         if (
           known !== undefined &&
           driver?.stopTask !== undefined &&
-          !stopping.has(known.id)
+          (went === undefined || at - went >= TASK_STOP_WAIT_MS || at < went)
         ) {
-          stopping.add(known.id)
-          void driver
-            .stopTask(command.task)
-            .then((took) => {
-              if (!took) stopping.delete(known.id)
-            })
-            .catch(() => stopping.delete(known.id))
+          const id = known.id
+          stopping.set(id, at)
+          const done = () => {
+            if (stopping.get(id) === at) stopping.delete(id)
+          }
+          void driver.stopTask(command.task).then(done, done)
         }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         keepReceipt(command, receipt)

@@ -646,17 +646,26 @@ describe("the Claude driver", () => {
   })
 
   // Bug: a stop that Claude Code took after the stop grace wrote no stop
-  // line, so the log showed the task as ended by itself, and a retry in the
-  // gap before the next task list could write a second line (re-review of
-  // PR 929).
-  test("a stop that Claude Code takes late tells the sink once", async () => {
+  // line, and a stop sent again after one that hung never reached Claude
+  // Code, so the owner could not stop the task (re-reviews of PR 929). Each
+  // stop goes, gives its own answer, and the task gets one line.
+  test("a stop sent again reaches Claude Code and writes no second line", async () => {
     const record = recordingSink()
-    const answer = Promise.withResolvers<void>()
+    const answers = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ]
+    let asked = 0
     const fake = fakeQuery([
       {
         messages: taskTurn,
         holdAt: taskTurnFirstEnd + 1,
-        stopTask: () => answer.promise,
+        stopTask: () => {
+          const answer = answers[asked]
+          asked += 1
+          return answer?.promise ?? Promise.resolve()
+        },
       },
     ])
     const driver = makeClaudeDriver({
@@ -669,18 +678,25 @@ describe("the Claude driver", () => {
       now: () => 0,
       exitGraceMs: 20,
       readBackGraceMs: 50,
-      stopGraceMs: 1,
     })
     await driver.start("turn-1", { id: "d1", text: "Run sleep." })
     await record.ended("turn-1")
     await fake.held()
-    const first = driver.stopTask?.(taskTurnShell)
+    const hung = driver.stopTask?.(taskTurnShell)
+    const refused = driver.stopTask?.(taskTurnShell)
+    const again = driver.stopTask?.(taskTurnShell)
+    expect(fake.calls[0]?.stoppedTasks).toEqual([
+      taskTurnShell,
+      taskTurnShell,
+      taskTurnShell,
+    ])
+    answers[1]?.reject(new Error("refused"))
+    expect(await refused).toBe(false)
+    answers[2]?.resolve()
+    expect(await again).toBe(true)
+    answers[0]?.resolve()
+    expect(await hung).toBe(true)
     expect(await driver.stopTask?.(taskTurnShell)).toBe(true)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    answer.resolve()
-    expect(await first).toBe(true)
-    expect(await driver.stopTask?.(taskTurnShell)).toBe(true)
-    expect(fake.calls[0]?.stoppedTasks).toEqual([taskTurnShell])
     expect(record.calls.filter((c) => c.kind === "taskStopped")).toEqual([
       {
         kind: "taskStopped",
