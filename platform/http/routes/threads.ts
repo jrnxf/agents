@@ -13,6 +13,7 @@ import {
   NO_SUMMARY_FACTS,
   parseCursor as parseLogCursor,
   readArchived,
+  wantsHostThreads,
   readRequestVersion,
   RENAME_MAX,
   seenBodySchema,
@@ -75,6 +76,7 @@ import {
   pullStream,
   sseText,
 } from "../../hub/bus"
+import { type ProfileHeads, subscribeProfileChanges } from "../../profile/heads"
 import { missedReason, queuedReason } from "../../runs/feed"
 import { pullKey, type PullStates } from "../../runs/pull-states"
 import {
@@ -87,7 +89,16 @@ import {
   type Place,
   type StatusFilter,
 } from "../../runs/thread-feed"
-import { publishThreadChange } from "../../threads/changes"
+import {
+  publishThreadChange,
+  subscribeThreadChanges,
+} from "../../threads/changes"
+import {
+  createHostFeed,
+  type HostFeed,
+  type HostProfileWait,
+  readHostSummaries,
+} from "../../threads/host-summaries"
 import { TitleCallError, type Titler } from "../../threads/titles"
 import { HttpError, json, type Route, type RouteContext } from "../router"
 import {
@@ -100,10 +111,10 @@ import {
 } from "./runs"
 
 import type { Db } from "../../db/pool"
+import type { WaitingProfile } from "../../db/profile-heads"
 import type { TriggerKind } from "../../db/runs"
 import type { HandoffDefinition } from "../../define/agent"
 import type { LineServer } from "../../hub/line"
-import type { ProfileHeads } from "../../profile/heads"
 import type { Registry } from "../../registry"
 import type { Executor } from "../../runs/executor"
 import type {
@@ -254,6 +265,16 @@ function withMissed(
   )
 }
 
+/** A waiting run profile as the API gives it (`ApiProfileNeed`). */
+function profileNeedOf(profile: WaitingProfile): HostProfileWait {
+  return {
+    repository: profile.repository,
+    state: profile.state,
+    changed: profile.changed,
+    since: profile.since.toISOString(),
+  }
+}
+
 // The button of an offer and the agent that takes it, from the handoff of
 // the agent of the offering run.
 function offerOf(
@@ -373,10 +394,39 @@ export function threadRoutes(deps: {
     }
   }
 
+  // The host threads ride in the list of the hub (hub copy spec 5.14). A
+  // run that changes state, a workspace row that changes (a pull request
+  // number), and a write of a thread (a snooze, a seen mark, a settle, a
+  // title, a title call) change the list.
+  // The run profiles that wait for the owner ride beside them, so the
+  // browser build counts them in Needs you (desktop shell spec 5.10).
+  const host = createHostFeed({
+    read: async () => {
+      const [threads, waits] = await Promise.all([
+        readHostSummaries(deps.db),
+        deps.profiles?.waiting() ?? [],
+      ])
+      return { threads, profiles: waits.map(profileNeedOf) }
+    },
+    follow: (changed) => {
+      const offRuns = deps.executor.subscribeAll((notice) => {
+        if (notice.type === "state" || notice.type === "workspace") changed()
+      })
+      const offThreads = subscribeThreadChanges(() => changed())
+      // A run profile that starts or stops waiting moves a thread in or
+      // out of the waiting set of the sidebar.
+      const offProfiles = subscribeProfileChanges(() => changed())
+      return () => {
+        offRuns()
+        offThreads()
+        offProfiles()
+      }
+    },
+  })
   const copy =
     deps.line === undefined
       ? []
-      : copyRoutes({ db: deps.db, line: deps.line, ...deps.copyStreams })
+      : copyRoutes({ db: deps.db, line: deps.line, host, ...deps.copyStreams })
   return [
     ...copy,
     {
@@ -395,12 +445,7 @@ export function threadRoutes(deps: {
           openThreads.filter((thread) => thread.section === section)
         const body: ThreadSidebarResponse = {
           needsYou: of("needs-you"),
-          profiles: profiles.map((profile) => ({
-            repository: profile.repository,
-            state: profile.state,
-            changed: profile.changed,
-            since: profile.since.toISOString(),
-          })),
+          profiles: profiles.map(profileNeedOf),
           working: of("working"),
           snoozed: of("snoozed"),
           settled: settledThreads,
@@ -947,9 +992,11 @@ function copyRoutes(
   deps: {
     db: Db
     line: LineServer
+    /** The host threads, which the list gives after the copies. */
+    host: HostFeed
   } & CopyStreamTiming,
 ): Route[] {
-  const { db, line } = deps
+  const { db, line, host } = deps
   const { bus } = line
   const keepaliveMs = deps.keepaliveMs ?? COPY_KEEPALIVE_MS
   const maxAgeMs = deps.maxAgeMs ?? defaultMaxAgeMs
@@ -1022,7 +1069,7 @@ function copyRoutes(
    */
   async function* listFrames(
     signal: AbortSignal,
-    start: { cursor: number | null; archived: ArchivedFilter },
+    start: { cursor: number | null; archived: ArchivedFilter; host: boolean },
   ): AsyncGenerator<string, void> {
     const endsAt = Date.now() + maxAgeMs()
     const wake = createWake()
@@ -1035,10 +1082,64 @@ function copyRoutes(
       lineRunners.add(runner)
       wake.wake()
     })
+    // The host threads are never archived, so only the default list holds
+    // them. They have no change of the copy, so their frames carry no id:
+    // each connect sends each one again before `live`, also after a cursor,
+    // and a change sends what differs from what this stream sent. At `live`
+    // the reader drops each host row that the connect did not send: it left
+    // while the reader was away (list-stream.ts of the client). Only a
+    // reader that asks gets them, so a shell's stream wakes on no host tick.
+    const hosts = start.host && start.archived !== "only"
+    const offHost = hosts ? host.onChange(() => wake.wake()) : null
+    /** The host summaries that this stream sent, as their JSON, by id. */
+    let hostSent = new Map<string, string>()
+    let hostVersion: number | null = null
+    /** The profile waits that this stream sent, as their JSON. */
+    let profilesSent: string | null = null
+    /** The stream sent `live`: the reader shows its changes as they come. */
+    let live = false
+    async function* hostFrames(): AsyncGenerator<string, void> {
+      if (!hosts || hostVersion === host.version) return
+      hostVersion = host.version
+      let read: Awaited<ReturnType<HostFeed["read"]>>
+      try {
+        read = await host.read()
+      } catch (error) {
+        // The copies still come, and so does `live`. The stream sends no
+        // host frame, so a reader keeps the host rows it has: it drops a
+        // host row at `live` only after a `profiles` frame, which ends each
+        // host read (list-stream.ts of the client). The stream reads again
+        // at the next change or tick.
+        console.error(`The host threads of the list stream: ${String(error)}`)
+        hostVersion = null
+        return
+      }
+      const next = new Map<string, string>()
+      for (const summary of read.threads) {
+        const text = JSON.stringify(summary)
+        next.set(summary.id, text)
+        if (hostSent.get(summary.id) !== text) {
+          yield sseText("thread", { type: "thread", summary })
+        }
+      }
+      for (const id of hostSent.keys()) {
+        if (!next.has(id)) {
+          yield sseText("thread.gone", { type: "thread.gone", thread: id })
+        }
+      }
+      hostSent = next
+      // The waits come whole, each connect before `live` and at a change.
+      // Each connect sends them, so the frame also marks the end of a host
+      // read that worked.
+      const profiles = JSON.stringify(read.profiles)
+      if (profiles !== profilesSent) {
+        yield sseText("profiles", { type: "profiles", profiles: read.profiles })
+        profilesSent = profiles
+      }
+    }
     try {
       let fresh = start.cursor === null
       let position = start.cursor ?? 0
-      let live = false
       // A cursor past each change is not one of this hub.
       if (!fresh && position > (await readLastChange(db))) {
         yield resetText()
@@ -1063,6 +1164,9 @@ function copyRoutes(
           fresh = true
           position = 0
           live = false
+          hostSent = new Map()
+          profilesSent = null
+          hostVersion = null
           continue
         }
         for (const [index, row] of rows.entries()) {
@@ -1085,6 +1189,7 @@ function copyRoutes(
           }
         }
         if (rows.length === COPY_CHANGE_PAGE) continue
+        yield* hostFrames()
         if (!live) {
           yield liveText()
           live = true
@@ -1122,6 +1227,7 @@ function copyRoutes(
     } finally {
       off()
       offLine()
+      offHost?.()
     }
   }
 
@@ -1431,8 +1537,30 @@ function copyRoutes(
           rows.length > COPY_LIST_PAGE && last !== undefined
             ? formatListKey(listKeyOf(last))
             : null
+        // The host threads come once, on the first page of the default
+        // list: they are never archived, and the cursor pages the copies.
+        const [copies, hostRead] = await Promise.all([
+          summariesOf(page),
+          wantsHostThreads(url.searchParams) &&
+          archived !== "only" &&
+          after === null
+            ? host.read().catch((error: unknown) => {
+                // The copies still come: a failed read of the host leaves
+                // out the host threads and profile waits, and the list
+                // stream sends them.
+                console.error(`The host threads of the list: ${String(error)}`)
+                return null
+              })
+            : null,
+        ])
         return Response.json(
-          { threads: await summariesOf(page), next },
+          {
+            threads: [...copies, ...(hostRead?.threads ?? [])],
+            next,
+            // The host's profile waits (hub copy spec 5.14). A page with no
+            // host read leaves them out, so the reader keeps its own.
+            ...(hostRead === null ? {} : { profiles: hostRead.profiles }),
+          },
           { headers: noStoreHeaders },
         )
       },
@@ -1461,7 +1589,11 @@ function copyRoutes(
           )
         }
         return open(context, held, "copy list stream", (signal) =>
-          listFrames(signal, { cursor, archived }),
+          listFrames(signal, {
+            cursor,
+            archived,
+            host: wantsHostThreads(context.url.searchParams),
+          }),
         )
       },
     },

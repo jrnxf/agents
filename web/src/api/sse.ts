@@ -344,8 +344,6 @@ const LIVE_READY_CEILING_MS = 3000
 export function useLiveRuns(
   onRunChange?: (run: ApiLiveRun) => void,
   onResync?: () => void,
-  /** A thread write or a profile change: the host thread lists read again. */
-  onThreadChange?: () => void,
   /** False where the app reads no host: no stream opens. */
   enabled = true,
 ): {
@@ -371,11 +369,9 @@ export function useLiveRuns(
   const client = useQueryClient()
   const callback = React.useRef(onRunChange)
   const resyncCallback = React.useRef(onResync)
-  const threadCallback = React.useRef(onThreadChange)
   React.useEffect(() => {
     callback.current = onRunChange
     resyncCallback.current = onResync
-    threadCallback.current = onThreadChange
   })
 
   React.useEffect(() => {
@@ -408,7 +404,6 @@ export function useLiveRuns(
         // A snooze, a settle or a new title in any tab.
         if (frame.type === "thread") {
           threadChanged(client, frame.chain)
-          threadCallback.current?.()
         }
         // An upload, a removal or a new file of a repository: the marks of
         // the sidebar and of Settings load again.
@@ -420,7 +415,6 @@ export function useLiveRuns(
           void refresh(client, keys.sidebar)
           void refresh(client, keys.allProfiles)
           void refresh(client, keys.repositoryMarks)
-          threadCallback.current?.()
         }
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"

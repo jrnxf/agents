@@ -126,6 +126,12 @@ export function acpThreadOptions({
 export type AcpData = {
   sessionId: string
   nextStep: number
+  /**
+   * The folder that the session started in. An agent keeps its sessions by
+   * folder, so a resume needs the same one. Absent in data saved before
+   * runner issue 24.
+   */
+  cwd?: string
   modes?: DriverChoice[]
   models?: DriverChoice[]
 }
@@ -148,6 +154,7 @@ export function isAcpData(data: DriverData): data is AcpData {
     typeof data["sessionId"] === "string" &&
     data["sessionId"] !== "" &&
     typeof data["nextStep"] === "number" &&
+    (data["cwd"] === undefined || typeof data["cwd"] === "string") &&
     (data["modes"] === undefined || isChoices(data["modes"])) &&
     (data["models"] === undefined || isChoices(data["models"]))
   )
@@ -169,6 +176,11 @@ export type AcpDriverOptions = {
   agent: AcpAgent
   /** The place of the thread. */
   cwd: string
+  /**
+   * Runs before each start of the agent process, such as the call that makes
+   * `cwd`. A throw ends the turn with its cause.
+   */
+  beforeStart?: () => void
   /** The picks of the thread, read at the start of each turn. */
   options: () => AcpOptions
   /** The saved data of the thread, for a driver made after a restart. */
@@ -438,6 +450,7 @@ export function makeAcpDriver(
     sink.saved({
       sessionId,
       nextStep: map.nextStep(),
+      cwd: config.cwd,
       ...(modes.length > 0 ? { modes } : {}),
       ...(models.length > 0 ? { models } : {}),
     })
@@ -838,6 +851,7 @@ export function makeAcpDriver(
     // A refused command says why, as the check of the agent does.
     let argv: string[]
     try {
+      config.beforeStart?.()
       argv = agentCommand(agent.command, { ...process.env, ...agent.env }.PATH)
     } catch (error) {
       throw new Error(`${agent.name} did not start: ${messageOf(error)}`, {

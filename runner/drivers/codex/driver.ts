@@ -35,6 +35,7 @@ import {
   type ToolServerAccess,
 } from "../../queue/types"
 import { findRepository } from "../../repositories/git-config"
+import { covers, realFolder } from "../../repositories/path"
 import { TOOL_SERVERS } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
@@ -147,12 +148,15 @@ export type CodexDriverOptions = {
    */
   inside?: () => boolean
   /**
-   * True when the thread has no folder, so Codex runs in the home folder.
-   * The auto mode then takes the read-only sandbox: workspace-write would let
-   * its agent write each file in the home folder but the `.git`, `.codex` and
-   * `.agents` at its top (runner issue 29, case 2). Absent: false.
+   * True when the working folder of the thread holds the data folder: the
+   * thread has no folder and runs in the home folder, or its folder is the
+   * data folder or one above it (`holdsDataFolder`). The auto mode then takes
+   * the read-only sandbox: workspace-write would let its agent write each
+   * file there but the `.git`, `.codex` and `.agents` at its top, the store
+   * of the runner too (runner issues 24 and 29). Read at each start and
+   * resume, as a link on the way can change. Absent: false.
    */
-  folderless?: boolean
+  holdsData?: () => boolean
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -304,12 +308,32 @@ const presets: Partial<Record<string, Preset>> = {
 }
 
 /**
- * A thread with no folder runs in the home folder, so the auto mode gives it
- * the read-only sandbox (runner issue 29, case 2).
+ * A thread whose working folder holds the data folder gets the read-only
+ * sandbox in the auto mode (runner issues 24 and 29).
  */
-function presetOf(mode: string, folderless: boolean) {
+function presetOf(mode: string, holdsData: boolean) {
   const preset = presets[mode] ?? autoPreset
-  return folderless && preset === autoPreset ? readOnlyPreset : preset
+  return holdsData && preset === autoPreset ? readOnlyPreset : preset
+}
+
+/**
+ * True when Codex would run in a folder that holds the real data folder: a
+ * thread with no folder runs in the home folder, and a folder of a thread
+ * counts by its real path. The workspace-write sandbox of Codex 0.180 has no
+ * path that it keeps closed inside a writable folder, so only the read-only
+ * sandbox keeps the data folder out of reach (runner spec 5.9).
+ */
+export function holdsDataFolder(
+  folder: string | undefined,
+  dataFolder: string,
+): boolean {
+  if (folder === undefined) return true
+  // Both sides as the disk spells them: a macOS disk takes a name in another
+  // case or Unicode form, and `realpathSync` keeps the spelling it gets.
+  return covers(
+    realFolder(folder) ?? resolve(folder),
+    realFolder(dataFolder) ?? resolve(dataFolder),
+  )
 }
 
 /** The time limit of a tool call, above the longest `thread.wait` of 60m. */
@@ -1063,7 +1087,7 @@ export function makeCodexDriver(
       const refused = await checkCodex(rpc)
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
-      const preset = presetOf(mode, config.folderless === true)
+      const preset = presetOf(mode, config.holdsData?.() === true)
       // Both are read at each process start, as Codex reads its config.
       const untrusted =
         (config.inside?.() ?? true) || ownerUntrusts(config.cwd, env)
@@ -1125,7 +1149,7 @@ export function makeCodexDriver(
       }
       const { model, effort, mode } = turn.options
       const applied = p.applied
-      const preset = presetOf(mode, config.folderless === true)
+      const preset = presetOf(mode, config.holdsData?.() === true)
       turn.requested = true
       const answer = await p.rpc.read(
         "turn/start",
