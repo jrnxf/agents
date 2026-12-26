@@ -1,6 +1,6 @@
 # A failed reset after an owner commit does not say that the commit landed
 
-Status: open. Found in a review of `runner/github/commit.ts` after PR 850.
+Status: done. Fixed in the PR of branch `fix/commit-reset-throw`. Measured before the fix: a config that broke between `update-ref` and the reset gave "git cannot read the config of this folder.", and the commit had landed.
 
 Spec: [the owner's git buttons](../spec.md), section 5.2, "The commit".
 

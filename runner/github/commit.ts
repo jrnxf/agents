@@ -379,6 +379,8 @@ async function commit(
     }
     // The index takes the committed files, as `git commit --only` does.
     // The names go by their bytes on stdin, as `update-index` takes them.
+    // The branch moved already, so each failure of this step, a throw too
+    // (a time limit, a config that an agent broke), says the commit landed.
     const reset = await git(
       top,
       [
@@ -395,8 +397,8 @@ async function commit(
           "latin1",
         ),
       },
-    )
-    if (reset.code !== 0) {
+    ).catch(() => null)
+    if (reset === null || reset.code !== 0) {
       return failed(
         "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
       )

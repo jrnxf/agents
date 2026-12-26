@@ -472,6 +472,40 @@ describe("the owner commit", () => {
     expect(git(clone, "rev-parse", "feat", "work")).toBe(`${before}\n${before}`)
   })
 
+  // The bug: a reset that throws after `update-ref`, here on a config that
+  // an agent broke in between, gave the text of the throw. The commit had
+  // landed, and the text did not say so.
+  test("a reset that throws after an owner commit hides that the commit landed", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
+    const before = head(folder)
+    const config = readFileSync(join(folder, ".git", "config"))
+    const real = { ...gitModule }
+    mock.module("./git", () => ({
+      ...real,
+      git: async (...args: Parameters<typeof real.git>) => {
+        const done = await real.git(...args)
+        if (args[1][0] === "update-ref") {
+          writeFileSync(join(folder, ".git", "config"), "[bad\n", {
+            flag: "a",
+          })
+        }
+        return done
+      },
+    }))
+    try {
+      expect(await commit(folder, ["b.txt"], before)).toEqual({
+        code: "git_failed",
+        message:
+          "The commit landed, but git could not update the index afterward. Run git status in a terminal.",
+      })
+    } finally {
+      mock.module("./git", () => real)
+      writeFileSync(join(folder, ".git", "config"), config)
+    }
+    expect(git(folder, "rev-parse", "HEAD~1")).toBe(before)
+  })
+
   test("a message at the cap commits, and one over it is refused", async () => {
     const folder = repository()
     writeFileSync(join(folder, "b.txt"), "b.txt\nowner\n")
