@@ -71,12 +71,11 @@ function CardHead({ children }: { children: React.ReactNode }) {
 function CardText({
   className,
   children,
-}: {
-  className?: string
-  children: React.ReactNode
-}) {
+  ...props
+}: React.ComponentProps<"p">) {
   return (
     <p
+      {...props}
       className={cn(
         // oxlint-disable-next-line shadcn/no-arbitrary-values -- round 12 of the mocks sets this size, between two steps of the scale
         "text-[13.5px]/5 wrap-break-word whitespace-pre-wrap text-soft-foreground",
@@ -271,6 +270,65 @@ export function approvalButtons(card: OpenApprovalCard): AnswerButton[] {
   })
 }
 
+/**
+ * What the call does, as the agent wrote it. A long text stops at 8 lines
+ * with a "Show more" toggle, so the facts under it (the command itself)
+ * show above Approve when the card comes: 8 lines kept them in view at
+ * 195x640.
+ */
+function ApprovalEffect({
+  text,
+  parts,
+}: {
+  text: string
+  parts: readonly TextPart[] | undefined
+}) {
+  const id = React.useId()
+  const ref = React.useRef<HTMLParagraphElement>(null)
+  const [open, setOpen] = React.useState(false)
+  // A toggle only when the clamp hides text: a short effect shows as it is.
+  const [folds, setFolds] = React.useState(false)
+  React.useLayoutEffect(() => {
+    const element = ref.current
+    if (element === null || open) return
+    const measure = () =>
+      setFolds(element.scrollHeight > element.clientHeight + 1)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [open])
+  return (
+    <>
+      <CardText
+        ref={ref}
+        id={id}
+        data-slot="approval-effect"
+        // text-ui takes the place of the 20px line of CardText (thread-screens
+        // 24), so the line height comes back here.
+        className={cn(
+          "text-ui leading-5 text-muted-foreground",
+          !open && "line-clamp-8",
+        )}
+      >
+        <ShownText text={text} parts={parts} />
+      </CardText>
+      {(folds || open) && (
+        <button
+          type="button"
+          data-slot="approval-effect-toggle"
+          aria-controls={id}
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="-mt-1 self-start rounded-sm text-xs leading-5 text-muted-foreground underline underline-offset-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </>
+  )
+}
+
 /** The note field that opens from a card. */
 function NoteField({
   value,
@@ -395,11 +453,7 @@ export function ApprovalCardView({
             </CardText>
           )}
           {effect !== "" && (
-            // text-ui takes the place of the 20px line of CardText (thread-screens
-            // 24), so the line height comes back here.
-            <CardText className="text-ui leading-5 text-muted-foreground">
-              <ShownText text={effect} parts={card.parts?.effect} />
-            </CardText>
+            <ApprovalEffect text={effect} parts={card.parts?.effect} />
           )}
           <ApprovalFacts card={card} />
           {noteOpen && (
