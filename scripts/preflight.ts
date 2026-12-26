@@ -128,18 +128,21 @@ async function stop(root: number) {
   )
 }
 
+// The temp folders of the JUnit reports of the gates that run now.
+const reports = new Set<string>()
+
 let stopping = false
 for (const name of ["SIGTERM", "SIGHUP"] as const) {
   process.on(name, () => {
     if (stopping) return
     stopping = true
-    void Promise.all([...live].map(stop)).then(() => process.exit(1))
+    void Promise.all([...live].map(stop)).then(() => {
+      for (const folder of reports)
+        rmSync(folder, { recursive: true, force: true })
+      process.exit(1)
+    })
   })
 }
-
-// A test gate prints its counts on its result line. Each counter reads only
-// the summary block at the end of the stream that its tool writes it to. When
-// no block shows (a crash, or a new format), the line says so.
 
 // The counts in a summary block. Both tools leave out the line of a count that
 // is 0 (bun keeps pass and fail), so a missing count reads as 0.
@@ -161,15 +164,17 @@ function tally(
 // bun test writes its summary to stderr, after a blank line and above the line
 // "Ran 87 tests across 9 files.": " 87 pass", " 1 skip", " 0 fail", " 1 error"
 // (" 2 errors"). A run that crashes or calls process.exit prints no "Ran" line.
+const NO_COUNTS = "no test counts found"
+
 function bunCounts(stderr: string) {
   const out = Bun.stripANSI(stderr)
   const end = [...out.matchAll(/^Ran \d+ tests? across /gm)].at(-1)?.index
-  if (end === undefined) return "no test counts found"
+  if (end === undefined) return NO_COUNTS
   // Bun prints the pass line first. A test's own stderr can end in count lines
   // with no final newline, so the block starts at the last pass line.
   const head = out.slice(0, end)
   const start = [...head.matchAll(/^ \d+ pass$/gm)].at(-1)?.index
-  if (start === undefined) return "no test counts found"
+  if (start === undefined) return NO_COUNTS
   const pattern = /^ (\d+) (pass|skip|fail|todo|error)s?$/gm
   const words = ["pass", "skip", "fail"]
   return tally(head.slice(start), pattern, words, ["todo", "error"])
@@ -177,15 +182,23 @@ function bunCounts(stderr: string) {
 
 // A run of bun test that reached its end. A test can write the summary lines
 // to stderr itself and then call process.exit(0), so the gate does not trust
-// the stream. It asks bun for a JUnit report in a new folder: bun writes it
-// only at the end of the run, and a run that a test ends writes none. The
-// path is not in the process.argv of a test (Bun 1.4.5).
-function bunReport(folder: string) {
+// the stream alone. It asks bun for a JUnit report in a new folder: bun writes
+// it only at the end of the run, and a run that a test ends writes none. The
+// path is not in the process.argv of a test (Bun 1.4.5). This stops a test
+// that ends the run by mistake, not one that sets out to fool the gate: such
+// a test can read the path from the command line of its parent with ps.
+function bunReport() {
+  const folder = mkdtempSync(join(tmpdir(), "preflight-"))
+  reports.add(folder)
   const file = join(folder, "junit.xml")
   return {
     args: ["--reporter=junit", `--reporter-outfile=${file}`],
     ran: () =>
       existsSync(file) && readFileSync(file, "utf8").includes("<testsuites"),
+    remove: () => {
+      rmSync(folder, { recursive: true, force: true })
+      reports.delete(folder)
+    },
   }
 }
 
@@ -201,9 +214,22 @@ function playwrightCounts(stdout: string) {
   return tally(block, pattern, ["passed", "skipped", "failed"], extra)
 }
 
-async function run({ label, cmd, summary }: Check) {
-  const folder = mkdtempSync(join(tmpdir(), "preflight-"))
-  const report = summary === "bun" ? bunReport(folder) : null
+async function run(check: Check) {
+  const report = check.summary === "bun" ? bunReport() : null
+  try {
+    return await runWith(check, report)
+  } finally {
+    report?.remove()
+  }
+}
+
+// A test gate prints its counts on its result line. Each counter reads only
+// the summary block at the end of the stream that its tool writes it to. When
+// no block shows (a crash, or a new format), the line says so.
+async function runWith(
+  { label, cmd, summary }: Check,
+  report: ReturnType<typeof bunReport> | null,
+) {
   const proc = Bun.spawn([...cmd, ...(report?.args ?? [])], {
     stdout: "pipe",
     stderr: "pipe",
@@ -221,16 +247,17 @@ async function run({ label, cmd, summary }: Check) {
   const code = await proc.exited
   clearTimeout(timer)
   live.delete(proc.pid)
-  // A test that calls process.exit(0) ends bun test with exit 0 and no report.
-  const silent = report !== null && code === 0 && !report.ran()
-  rmSync(folder, { recursive: true, force: true })
-  const pass = code === 0 && !silent && !hung
   const count =
     summary === "bun"
       ? bunCounts(stderr)
       : summary === "playwright"
         ? playwrightCounts(stdout)
         : null
+  // A test that calls process.exit(0) ends bun test with exit 0 and no
+  // report. A run with no summary fails too, as a new format of bun would.
+  const silent =
+    report !== null && code === 0 && (!report.ran() || count === NO_COUNTS)
+  const pass = code === 0 && !silent && !hung
   const note = hung
     ? ` (stopped after ${GATE_LIMIT_MS / 60_000}m: it hung)`
     : count === null
@@ -241,7 +268,7 @@ async function run({ label, cmd, summary }: Check) {
   const why = hung
     ? `preflight stopped this gate after ${GATE_LIMIT_MS / 60_000}m, because no passing run takes that long`
     : silent
-      ? "bun test wrote no JUnit report, so it did not reach its end: a test may have called process.exit"
+      ? "bun test wrote no JUnit report or no summary, so it did not reach its end: a test may have called process.exit"
       : ""
   return { label, pass, output: `${output}\n${why}`.trim() }
 }
