@@ -55,14 +55,11 @@ import {
 } from "@/api/remote-machines"
 import { useLive, useLiveReady } from "@/app/live-runs"
 import { useHasHub, useThreadListSnapshot } from "@/app/thread-list"
-import { PairingSheet } from "@/components/access/pairing-sheet"
-import {
-  machineNotices,
-  SshMachineSheet,
-} from "@/components/machines/ssh-machine-sheet"
+import { machineNotices } from "@/components/machines/ssh-machine-sheet"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { useRunnerView } from "@/components/runner-state"
+import { useSettings } from "@/components/settings/use-settings"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -103,6 +100,9 @@ import type { RemoteMachine } from "../../../desktop/contract"
 /** The ids of the details of This Mac and the host in the dialog. */
 export const MAC_DETAIL = "this-mac"
 export const HOST_DETAIL = "host"
+/** The ids of the steps of Machines in the dialog (settings dialog 5.3). */
+export const PAIR_DETAIL = "pair-machine"
+export const ADD_SSH_DETAIL = "add-over-ssh"
 
 /** The parts of a machine card. The skeleton uses them too. */
 export const machineBox = {
@@ -722,21 +722,24 @@ function RemoteMachineCards() {
   )
 }
 
-/** "Add over SSH" in the header: the sheet of spec 5.26. */
+/** "Add over SSH" in the header: the step of spec 5.26, in the pane. */
 function AddSshMachine() {
-  const [open, setOpen] = React.useState(false)
+  const settings = useSettings()
   return (
-    <>
-      <Button
-        variant="outline"
-        size="sm"
-        data-slot="add-ssh-machine"
-        onClick={() => setOpen(true)}
-      >
-        Add over SSH
-      </Button>
-      <SshMachineSheet open={open} onOpenChange={setOpen} />
-    </>
+    <Button
+      variant="outline"
+      size="sm"
+      data-slot="add-ssh-machine"
+      onClick={() =>
+        settings.go({
+          kind: "section",
+          section: "machines",
+          detail: ADD_SSH_DETAIL,
+        })
+      }
+    >
+      Add over SSH
+    </Button>
   )
 }
 
@@ -1298,21 +1301,24 @@ function RemovedRunnerCards() {
   )
 }
 
-/** "Pair a machine" in the header: the pairing sheet for a runner. */
+/** "Pair a machine" in the header: the pairing of a runner, in the pane. */
 function PairMachine() {
-  const [open, setOpen] = React.useState(false)
+  const settings = useSettings()
   return (
-    <>
-      <Button
-        variant="outline"
-        size="sm"
-        data-slot="pair-machine"
-        onClick={() => setOpen(true)}
-      >
-        Pair a machine
-      </Button>
-      <PairingSheet kind="runner" open={open} onOpenChange={setOpen} />
-    </>
+    <Button
+      variant="outline"
+      size="sm"
+      data-slot="pair-machine"
+      onClick={() =>
+        settings.go({
+          kind: "section",
+          section: "machines",
+          detail: PAIR_DETAIL,
+        })
+      }
+    >
+      Pair a machine
+    </Button>
   )
 }
 

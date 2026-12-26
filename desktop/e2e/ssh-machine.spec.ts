@@ -1,5 +1,5 @@
 // The hidden Electron check of "Add a machine over SSH" (desktop shell spec
-// 5.26, issue 19). Value score: 70. The add crosses the sheet, the calls and
+// 5.26, issue 19). Value score: 70. The add crosses the step, the calls and
 // the step events of the preload, the main process, ssh with its askpass,
 // the scripts on the host and the real `start --json` of the runner. Each
 // unit test sees one of them. The bugs: a trust that does not reach
@@ -90,19 +90,20 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   await stubTrustDialog(hidden.app, [0, 1])
   await page.goto("app://app/?settings=machines")
   await page.locator('[data-slot="add-ssh-machine"]').click()
-  const sheet = page.locator('[data-slot="ssh-machine-sheet"]')
-  await sheet.getByRole("textbox", { name: "Host" }).fill("dev@build-box")
-  await sheet.getByRole("button", { name: "Connect" }).click()
+  // The add opens as a step in the pane of the settings dialog.
+  const step = page.locator('[data-slot="ssh-machine-step"]')
+  await step.getByRole("textbox", { name: "Host" }).fill("dev@build-box")
+  await step.getByRole("button", { name: "Connect" }).click()
 
-  // ssh does not know the host: the sheet shows the fingerprint and waits.
-  const trust = sheet.locator('[data-slot="ssh-trust"]')
+  // ssh does not know the host: the step shows the fingerprint and waits.
+  const trust = step.locator('[data-slot="ssh-trust"]')
   await expect(trust.locator('[data-slot="ssh-fingerprint"]')).toHaveText(
     FAKE_FINGERPRINT,
   )
   expect(fake.knownHosts()).toEqual([])
   await trust.getByRole("button", { name: "Trust and connect" }).click()
   // Cancel in the dialog: ssh stores nothing.
-  const refused = sheet.locator('[data-slot="ssh-fault"]')
+  const refused = step.locator('[data-slot="ssh-fault"]')
   await expect(refused).toContainText(
     "You did not trust the host key, so ssh did not store it.",
   )
@@ -113,13 +114,13 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
   )
   await trust.getByRole("button", { name: "Trust and connect" }).click()
 
-  await expect(sheet.locator('[data-slot="ssh-done"]')).toContainText(
+  await expect(step.locator('[data-slot="ssh-done"]')).toContainText(
     "build-box is ready",
     { timeout: 60_000 },
   )
-  await expect(sheet.locator('li[data-state="done"]')).toHaveCount(4)
+  await expect(step.locator('li[data-state="done"]')).toHaveCount(4)
   // Only the step event of the check carries what the host has.
-  await expect(sheet.locator('li[data-step="check"]')).toContainText(
+  await expect(step.locator('li[data-step="check"]')).toContainText(
     /(macOS|Linux) \S+ · /,
   )
   expect(fake.knownHosts()).toEqual(["dev@build-box"])
@@ -135,7 +136,9 @@ test("a new host is trusted, gets a runner, and keeps its card after a restart",
     expect(dialog.detail).toContain(FAKE_FINGERPRINT)
   }
   expect(fake.runnerPid()).not.toBeNull()
-  await sheet.getByRole("button", { name: "Done" }).click()
+  await step.getByRole("button", { name: "Done" }).click()
+  // Done returns to Machines.
+  await page.waitForURL("app://app/?settings=machines")
 
   const card = page.locator(
     '[data-machine="remote"][data-host="dev@build-box"]',
