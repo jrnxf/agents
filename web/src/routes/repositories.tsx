@@ -6,18 +6,26 @@ import {
   placeDefault,
   repositoryMode,
   shortAge,
+  trustFolder,
   type AppSettings,
   type RunsOn,
 } from "@jrnxf/tiller/chat/client"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
 import {
   HOST_SPEAKS,
   RUNS_ON_LABELS,
+  appChooseFolder,
   useAppSettings,
+  type ChooseFolder,
 } from "@/api/new-thread-ports"
+import {
+  protocolClient,
+  protocolRepositoriesQuery,
+  useRunnerFolders,
+} from "@/api/protocol-source"
 import {
   repositoryImagesQuery,
   repositoryMarksQuery,
@@ -27,6 +35,7 @@ import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
+import { TrustDialog } from "@/components/trust-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { OpenGroupContext, WorkspaceColumn } from "@/components/workspace/parts"
@@ -243,6 +252,81 @@ function useProfileWaits() {
   return React.useMemo(() => new Set(data), [data])
 }
 
+/**
+ * "Add a repository" (thread screens issue 12, item 4): the folder dialog,
+ * then "Trust this folder?", then the runner's mark. The new row comes from
+ * the list read again. A source with no list hides the button.
+ */
+function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
+  const queries = useQueryClient()
+  const [folder, setFolder] = React.useState<string | null>(null)
+  const [pending, setPending] = React.useState(false)
+  const [error, setError] = React.useState<string | null>(null)
+  const [line, setLine] = React.useState<string | null>(null)
+
+  async function choose() {
+    setLine(null)
+    try {
+      const picked = await chooseFolder()
+      if (picked === null) return
+      setError(null)
+      setFolder(picked)
+    } catch (failure) {
+      setLine(failure instanceof Error ? failure.message : String(failure))
+    }
+  }
+
+  async function trust(path: string) {
+    if (pending) return
+    setPending(true)
+    setError(null)
+    const client = await protocolClient()
+    const outcome =
+      client === null
+        ? ({ kind: "start" } as const)
+        : await trustFolder(path, (one) => client.addRepository(one, true))
+    setPending(false)
+    void queries.invalidateQueries(protocolRepositoriesQuery)
+    if (outcome.kind === "stay") {
+      setError(outcome.message)
+      return
+    }
+    setFolder(null)
+    if (outcome.kind === "close") setLine(outcome.message)
+  }
+
+  return (
+    <>
+      {line !== null && (
+        <span
+          role="alert"
+          data-slot="add-repository-error"
+          className="truncate text-xs text-destructive"
+        >
+          {line}
+        </span>
+      )}
+      <Button
+        variant="outline"
+        size="sm"
+        data-slot="add-repository"
+        onClick={() => void choose()}
+      >
+        Add a repository
+      </Button>
+      <TrustDialog
+        folder={folder}
+        action="Trust and add"
+        slot="add-repository-trust"
+        pending={pending}
+        error={error}
+        onCancel={() => setFolder(null)}
+        onTrust={(path) => void trust(path)}
+      />
+    </>
+  )
+}
+
 export function RepositoriesScreen() {
   const waits = useProfileWaits()
   const snapshot = useThreadListSnapshot()
@@ -251,18 +335,23 @@ export function RepositoriesScreen() {
     enabled: readsHost,
   })
   const settings = useAppSettings()
+  const runnerFolders = useRunnerFolders()
   const { data: images, isError } = useQuery({
     ...repositoryImagesQuery,
     enabled: readsHost,
   })
   const rows = React.useMemo(
     () =>
-      repositoryRows(snapshot.groups, [
-        ...(marks ?? []).map((mark) => mark.repository),
-        ...Object.keys(images ?? {}),
-        ...waits,
-      ]),
-    [snapshot.groups, marks, images, waits],
+      repositoryRows(
+        snapshot.groups,
+        [
+          ...(marks ?? []).map((mark) => mark.repository),
+          ...Object.keys(images ?? {}),
+          ...waits,
+        ],
+        runnerFolders ?? [],
+      ),
+    [snapshot.groups, marks, images, waits, runnerFolders],
   )
   function imageFor(row: RepositoryRow): ImageStatus {
     const key = row.repository?.toLowerCase()
@@ -271,11 +360,19 @@ export function RepositoriesScreen() {
     if (isError) return null
     return images === undefined ? undefined : (images[key] ?? { state: "none" })
   }
-  if (!snapshot.loaded || (readsHost && marksPending))
+  if (
+    !snapshot.loaded ||
+    (readsHost && marksPending) ||
+    runnerFolders === undefined
+  )
     return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Repositories" />
+      <PageHeader title="Repositories">
+        {runnerFolders !== null && appChooseFolder !== null && (
+          <AddRepository chooseFolder={appChooseFolder} />
+        )}
+      </PageHeader>
       <WorkspaceColumn>
         {rows.length === 0 ? (
           <p

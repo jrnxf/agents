@@ -3,11 +3,13 @@
 // fake source in the page (`./thread-sources.ts` picks, for the list too). A
 // production build in the browser has none yet. Without a source, each
 // thread opens on the run page (thread screens spec 6.3, item 8).
-import { queryOptions, type QueryClient } from "@tanstack/react-query"
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { shell } from "../lib/shell"
 import { makeProtocolClient, type ProtocolClient } from "./protocol-client"
 import { fakeSource, toBridge } from "./thread-sources"
+
+import type { RunnerFolder } from "./workspace-view"
 
 let loading: Promise<ProtocolClient | null> | null = null
 
@@ -83,6 +85,27 @@ export const protocolRepositoriesQuery = queryOptions({
     return client === null ? null : client.repositories()
   },
 })
+
+/**
+ * The folders of the runner's list that are on the Mac. Null: the source
+ * has no list (a browser app, or a runner older than runner issue 12), or
+ * the read failed. The list only adds rows, so a failed read shows the
+ * screen without them at once, with no retry, instead of a skeleton.
+ */
+export function useRunnerFolders(): RunnerFolder[] | null | undefined {
+  const { data, isError } = useQuery({
+    ...protocolRepositoriesQuery,
+    enabled: hasProtocolSource(),
+    retry: false,
+    select: (rows) =>
+      rows === null
+        ? null
+        : rows
+            .filter((row) => row.exists)
+            .map((row) => ({ folder: row.folder, repository: row.repository })),
+  })
+  return hasProtocolSource() && !isError ? data : null
+}
 
 /** The archived threads of the protocol source (`archived=only`). */
 export const protocolArchivedThreadsQuery = queryOptions({
