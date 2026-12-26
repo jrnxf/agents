@@ -132,7 +132,10 @@ test("each menu item shows the key of the key list, and a click does its action"
     Menu.getApplicationMenu()?.getMenuItemById("key-list")?.click()
   })
   await expect(list).toBeVisible()
+  // Wait for the list to go. A press on a row menu while the list fades out
+  // leaves the menu shut, and the next test waits for it until its timeout.
   await page.keyboard.press("Escape")
+  await expect(list).toBeHidden()
 })
 
 test("Snooze sends nothing, and the thread leaves the Needs you count", async () => {

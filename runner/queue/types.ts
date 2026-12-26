@@ -21,6 +21,8 @@ import type {
   SlashCommand,
   SteerEvent,
   StoredEventBody,
+  EndedTask,
+  TasksEndedEvent,
   ThreadTask,
   UserMessageEvent,
 } from "@jrnxf/tiller/chat/protocol"
@@ -129,9 +131,12 @@ export type Driver = {
   /**
    * Stop one task in the background, by its id in the list of `tasks` of
    * the sink (runner spec 5.13). The process and the other tasks live on.
-   * A driver with no tasks leaves it out.
+   * A driver with no tasks leaves it out. It resolves false when the task
+   * was gone or the agent refused the stop, and true when the agent took
+   * it. A stop that took effect reaches `taskStopped` of the sink once,
+   * also when the agent takes it late.
    */
-  stopTask?(task: string): Promise<void>
+  stopTask?(task: string): Promise<boolean>
   /**
    * The owner changed an option of the thread (`option.set`). A driver
    * whose agent process lives after a turn gives it the new options now, so
@@ -246,6 +251,26 @@ export type DriverSink = {
    */
   tasks(list: readonly ThreadTask[]): void
   /**
+   * A new agent process ended the live query and its tasks (runner spec
+   * 5.13): the thread host writes one `tasks.ended` entry, so the owner sees
+   * why a task went away. The driver calls it only when a task lived. Not
+   * optional, as `mode`.
+   */
+  tasksEnded(ended: TasksEnded): void
+  /**
+   * The options whose change waits for a new agent process (`model`,
+   * `mode`, `effort`), the whole list, which replaces the last one (runner
+   * spec 5.13). Empty when the next message started that process. It lives
+   * in memory only. Not optional, as `mode`.
+   */
+  pending(list: readonly string[]): void
+  /**
+   * A stop of the owner took effect (runner spec 5.13): the thread host
+   * writes one `task.stopped` entry. The driver tells each stop once. Not
+   * optional, as `mode`.
+   */
+  taskStopped(stopped: TaskStopped): void
+  /**
    * The permission mode that the agent runs in now, as the agent reports
    * it. Claude Code changes its own mode in a turn (EnterPlanMode and an
    * approved ExitPlanMode), so the mode that the turn started in can be
@@ -266,6 +291,16 @@ export type DriverSink = {
    * driver whose agent lists none never calls it. Not optional, as `mode`.
    */
   commands(list: readonly SlashCommand[]): void
+}
+
+/** What `taskStopped` tells: the fields of a `task.stopped` entry. */
+export type TaskStopped = { task: string; description: string }
+
+/** What `tasksEnded` tells: the fields of a `tasks.ended` entry. */
+export type TasksEnded = {
+  reason: TasksEndedEvent["reason"]
+  options?: string[]
+  tasks: EndedTask[]
 }
 
 /** The saved data of a driver. Its shape belongs to each driver. */

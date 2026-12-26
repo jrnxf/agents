@@ -66,7 +66,7 @@ function failed(message: string): Refusal {
  * the work tree, as the changes list it: never absolute, never an option,
  * and with no `..`, `.` or empty part.
  */
-function pathProblem(path: string): string | null {
+export function pathProblem(path: string): string | null {
   const outside = path.startsWith("/") || path.includes("\0")
   const parts = path.split("/")
   if (
