@@ -583,7 +583,7 @@ describe("the deny rules that the driver reads as it starts", () => {
     }
   })
 
-  test("a .gitmodules path that is not UTF-8 names no other folder", async () => {
+  test("a .gitmodules path that is not UTF-8 names another folder", async () => {
     // Bug: the path was decoded with loss, so `sub\xff` got the rule of
     // `sub\uFFFD`, a folder that it does not name, and no warning. A name
     // that is not UTF-8 still keeps the rule of its good path.
@@ -596,7 +596,7 @@ describe("the deny rules that the driver reads as it starts", () => {
       writeFileSync(
         join(repo, ".gitmodules"),
         Buffer.from(
-          '[submodule "s"]\n\tpath = sub\xff\n[submodule "caf\xe9"]\n\tpath = vendor/lib\n',
+          '[submodule "s"]\n\tpath = sub\xff\n[submodule "caf\xe9"]\n\tpath = vendor/lib\n[submodule "b"]\n\tpath = \xef\xbb\xbfbom\n',
           "latin1",
         ),
       )
@@ -605,6 +605,8 @@ describe("the deny rules that the driver reads as it starts", () => {
 
       expect(rules.filter((rule) => rule.includes("\uFFFD"))).toEqual([])
       expect(rules).toContain(`Edit(/${join(repo, "vendor/lib/.git")})`)
+      // A leading U+FEFF stays: dropped, the rule would name `bom`.
+      expect(rules).toContain(`Edit(/${join(repo, "\uFEFFbom/.git")})`)
       expect(
         warn.mock.calls.some(([text]) => String(text).includes("sub\uFFFD")),
       ).toBe(true)

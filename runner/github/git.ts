@@ -900,8 +900,10 @@ export async function submodulePaths(
   // not UTF-8 goes to `refused`: decoded with loss, it would name another
   // folder. The key (`submodule.<name>.path`) only labels the entry, so a
   // name that is not UTF-8 keeps a good path.
-  const strict = new TextDecoder("utf-8", { fatal: true })
-  const loose = new TextDecoder()
+  // `ignoreBOM` keeps a leading U+FEFF: dropped, the path would name
+  // another folder.
+  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  const loose = new TextDecoder("utf-8", { ignoreBOM: true })
   const bytes = Buffer.concat(chunks)
   for (let at = 0; at < bytes.length;) {
     const nul = bytes.indexOf(0, at)

@@ -275,7 +275,9 @@ async function lsFiles(
   // A path on disk is bytes. Each path decodes on its own, and one that is
   // not UTF-8 is dropped: decoded with loss, its row would show another name,
   // or the name of another file that holds U+FFFD.
-  const strict = new TextDecoder("utf-8", { fatal: true })
+  // `ignoreBOM` keeps a leading U+FEFF, so the format character check
+  // drops the path, where a dropped U+FEFF would name another file.
+  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
   const all = Buffer.concat(chunks)
   const paths: string[] = []
   // The rest after the last NUL is a cut path, so it is not read.
