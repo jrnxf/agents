@@ -25,6 +25,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 
+import { LongText } from "./long-text"
 import { MarkdownText } from "@/components/ai/markdown"
 import {
   CodeBlock,
@@ -134,7 +135,7 @@ export function IoBlock({
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent wrap className="max-h-56">
-        {value}
+        <LongText text={value} />
       </CodeBlockContent>
     </CodeBlock>
   )

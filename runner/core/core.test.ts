@@ -3,9 +3,14 @@
 // crash is `stop()` of the core: it writes nothing more, and a new core
 // starts on the same folder. No test waits on real time: each one waits on
 // a state.
-import { firstGap, NOTE_REFUSAL, REFUSAL } from "@jrnxf/tiller/chat/protocol"
+import {
+  firstGap,
+  NOTE_REFUSAL,
+  REFUSAL,
+  TASK_STOP_RESEND_MS,
+} from "@jrnxf/tiller/chat/protocol"
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { spawn, type ChildProcess } from "node:child_process"
 import {
   copyFileSync,
@@ -3587,6 +3592,12 @@ describe("the task turn", () => {
   // summary must show which tasks live (runner issue 16).
   test("a stop of one task ends that task alone, and the turn runs on", async () => {
     const h = harness()
+    // The host measures its wait on the monotonic clock: the test moves it.
+    const real = performance.now.bind(performance)
+    let skew = 0
+    const clock = spyOn(performance, "now").mockImplementation(
+      () => real() + skew,
+    )
     const runner = await h.start()
     await runner.command(create(h, "a"))
     await driver(h).held()
@@ -3609,13 +3620,53 @@ describe("the task turn", () => {
     // A task that ended already: no effect.
     expect((await stop("t2")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual([])
+    const seq = runner.threads()[0]?.seq ?? 0
+    // A double click reaches the agent once (review of PR 929).
+    const answer = driver(h).holdStops()
+    expect((await stop("t1")).state).toBe("accepted")
     expect((await stop("t1")).state).toBe("accepted")
     expect(driver(h).stoppedTasks).toEqual(["t1"])
+    // A stop that hangs can be sent again before the wait of the panel
+    // ends, so a retry of the owner always goes (re-reviews of PR 929).
+    skew += TASK_STOP_RESEND_MS
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1"])
+    clock.mockRestore()
+    // A stop that did not take effect writes no stop entry: the log must
+    // not say "You stopped" while the task runs on. Once it is answered, a
+    // new stop goes out again, and this one takes effect.
+    answer(false)
+    await waitFor(() => driver(h).stopsAnswered === 2, "the refusals")
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1"])
+    // The task stays listed until the next list of the agent. A stop in
+    // that gap still goes, and the agent writes no second entry.
+    await waitFor(() => driver(h).stopsAnswered === 3, "the stop")
+    await stop("t1")
+    expect(driver(h).stoppedTasks).toEqual(["t1", "t1", "t1", "t1"])
     expect(driver(h).requests.some((r) => r.kind === "stop")).toBe(false)
     expect(runner.threads()[0]?.state).toBe("running")
 
     driver(h).reportTasks([])
     expect(runner.threads()[0]).not.toHaveProperty("tasks")
+    // A change that waits for a new process shows in the summary.
+    driver(h).reportPending(["model"])
+    expect(runner.threads()[0]?.pending).toEqual(["model"])
+    driver(h).reportPending([])
+    expect(runner.threads()[0]).not.toHaveProperty("pending")
+
+    // Claude Code starts no turn for a stopped task, so only this entry
+    // tells the stop of the owner (thread screens issue 13).
+    await waitFor(() => (runner.threads()[0]?.seq ?? 0) > seq, "the stop entry")
+    const stops = (await storedLog(h)).filter(
+      (e) => e.event.type === "task.stopped",
+    )
+    expect(stops).toHaveLength(1)
+    expect(stops[0]?.turn).toBeUndefined()
+    expect(stops[0]?.event).toMatchObject({
+      task: "t1",
+      description: "sleep 3",
+    })
   })
 
   // The slash menu (thread screens issue 14): a new list of the driver

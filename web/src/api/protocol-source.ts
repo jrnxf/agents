@@ -6,7 +6,7 @@
 // own origin with the cookie, the shell through `app://app/hub` once it is
 // paired. Without a source that holds the id, a thread opens on the run page
 // (thread screens spec 6.3, item 8).
-import { queryOptions, type QueryClient } from "@tanstack/react-query"
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query"
 
 import { APP_ORIGIN, HUB_BRIDGE_PATH } from "../../../desktop/contract"
 import { shell } from "../lib/shell"
@@ -15,6 +15,8 @@ import { appThreadList, fakeSource, sendTo, toBridge } from "./thread-sources"
 
 import type { SourceKind } from "@jrnxf/tiller/chat/client"
 import type { ThreadSummary } from "@jrnxf/tiller/chat/protocol"
+
+import type { RunnerFolder } from "./workspace-view"
 
 let loading: Promise<ProtocolClient | null> | null = null
 
@@ -91,6 +93,30 @@ export const protocolRepositoriesQuery = queryOptions({
   },
 })
 
+/**
+ * The folders of the runner's list that are on the Mac. Null: the source
+ * has no list (a browser app, or a runner older than runner issue 12), or
+ * the first read failed. The list only adds rows, so a failed first read
+ * shows the screen without them at once, with no retry, instead of a
+ * skeleton. A failed read again (after "Trust and add") keeps the last
+ * rows: the caller shows the failure.
+ */
+export function useRunnerFolders(): RunnerFolder[] | null | undefined {
+  const { data, isError } = useQuery({
+    ...protocolRepositoriesQuery,
+    enabled: hasProtocolSource(),
+    retry: false,
+    select: (rows) =>
+      rows === null
+        ? null
+        : rows
+            .filter((row) => row.exists)
+            .map((row) => ({ folder: row.folder, repository: row.repository })),
+  })
+  if (!hasProtocolSource()) return null
+  return isError && data === undefined ? null : data
+}
+
 /** The archived threads of the protocol source (`archived=only`). */
 export const protocolArchivedThreadsQuery = queryOptions({
   queryKey: ["protocol", "threads", "archived"],
@@ -108,6 +134,17 @@ async function runnerHolds(
   queries: QueryClient,
   threadId: string,
 ): Promise<"held" | "missing" | "down"> {
+  // The thread list of the window follows the runner, so it holds each
+  // thread of the source that it has read. A thread that it holds needs no
+  // read: with 10,000 threads, the whole list is 6 MB, and its read and
+  // parse held each thread open for about 1s at 4x CPU slowdown.
+  const listed = appThreadList()
+    .snapshot()
+    .all.some(
+      (thread) =>
+        thread.sourceKind === "runner" && thread.summary.id === threadId,
+    )
+  if (listed) return "held"
   try {
     // A fresh list, so a thread that started since the last list counts.
     // In the browser, a source that fails does not hold the thread: the run

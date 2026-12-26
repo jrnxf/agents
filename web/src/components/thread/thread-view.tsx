@@ -63,6 +63,7 @@ import {
   ConversationItem,
   ConversationProvider,
   END_SLACK_PX,
+  useConversationFollow,
   useConversationScroller,
   useEndInFrame,
 } from "@/components/ai/conversation"
@@ -78,6 +79,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { useClockValue } from "@/lib/clock"
 import { OpenPathContext, type OpenTarget, useOpenInEditor } from "@/lib/editor"
 import { shell } from "@/lib/shell"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
@@ -86,6 +88,7 @@ import { cn } from "@/lib/utils"
 import type {
   SessionSource,
   SourceInfo,
+  ThreadSetup,
   ThreadSummary,
 } from "@jrnxf/tiller/chat/protocol"
 
@@ -121,8 +124,10 @@ export type ThreadViewState = {
   /**
    * Scrolls the conversation to its end, where it follows the newest entry
    * again. The composer calls it at each send, and the panel at "Ask to fix".
+   * It returns a call that puts the place before it back, for a send that
+   * the runner refused.
    */
-  toEnd: () => void
+  toEnd: () => () => void
   /**
    * The provider of the thread, from its `thread.start` or else from its
    * summary, or null when the view has neither.
@@ -142,47 +147,38 @@ export function useThreadView(): ThreadViewState {
   return state
 }
 
-/** The longest delay of `setTimeout`: a longer one fires at once. */
-const MAX_TIMEOUT_MS = 2_147_483_647
-
 /**
  * The time now on the clock of the runner. It ticks while `live`, and at
- * each time of `wakes` (on the clock of the runner) after now.
+ * each reset time of `wakes`. A reset passes by the page clock, the clock
+ * that the status of a list row reads (`useClockValue`), with no clock
+ * offset, as the row compares `resetsAt`. So after a clock jump, the limit
+ * line of the view and the row of the list change in one frame
+ * (thread-screens 30). The page clock reads the time each second, also
+ * after the computer sleeps.
  */
 function useRunnerNow(
   live: boolean,
   offsetMs: number,
   wakes: readonly number[],
 ): number {
-  const [now, setNow] = React.useState(() => Date.now())
+  const [tick, setTick] = React.useState(() => Date.now())
   React.useEffect(() => {
     if (!live) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
+    const timer = setInterval(() => setTick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  const wake = wakes.find((at) => at > now + offsetMs)
-  React.useEffect(() => {
-    if (wake === undefined) return
-    // A timer can fire before the wake: past the longest delay, or after the
-    // clock steps back. It then arms again for the time that is left.
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const arm = () => {
-      const left = wake - offsetMs - Date.now()
-      if (left < 0) setNow(Date.now())
-      else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
-    }
-    arm()
-    // A timer can also fire late: its delay may not count the time that the
-    // computer sleeps. A check each second sets the time once the wake passed.
-    const check = setInterval(() => {
-      if (Date.now() + offsetMs >= wake) setNow(Date.now())
-    }, 1000)
-    return () => {
-      clearTimeout(timer)
-      clearInterval(check)
-    }
-  }, [wake, offsetMs])
-  return now + offsetMs
+  // The resets that passed. The view draws again only when the count
+  // changes, and it reads the clock only while the thread has a reset.
+  const passed = useClockValue(
+    (now) => wakes.filter((at) => at <= now).length,
+    wakes.length > 0,
+  )
+  const next = wakes[passed]
+  // The clock of a live view stops short of the next reset, and a passed
+  // reset is the least time.
+  const runner = tick + offsetMs
+  const held = next === undefined ? runner : Math.min(runner, next - 1)
+  return Math.max(held, wakes[passed - 1] ?? -Infinity)
 }
 
 /** A pill of the top bar: 24px high, with a hairline border. */
@@ -387,6 +383,7 @@ function TopBar({
   repository,
   label,
   place,
+  setup = null,
   status,
   reconnecting,
   panel,
@@ -398,6 +395,8 @@ function TopBar({
   label: string | null
   /** The place pill, or null until the info of the source loads. */
   place: string | null
+  /** The setup script of the worktree of the thread (runner issue 30). */
+  setup?: ThreadSetup | null
   /**
    * The state pill. "unknown" holds its place with a skeleton: the thread
    * waits on a card that the view does not know yet.
@@ -428,9 +427,13 @@ function TopBar({
             This Mac
           </PillShape>
         ) : (
-          <Pill data-slot="thread-place">
+          <Pill
+            data-slot="thread-place"
+            className={cn(setup === "failed" && "text-attn [&_svg]:text-attn")}
+          >
             <LaptopIcon />
             {place}
+            {setupWords(setup)}
           </Pill>
         )}
         {/* While the stream is down, the state of the thread is old. */}
@@ -530,7 +533,32 @@ type TopBarHead = {
   repository: string | undefined
   label: string | null
   place: string | null
+  setup: ThreadSetup | null
   status: ThreadStatus | "unknown" | null
+}
+
+/**
+ * The words of the place pill for the setup script of a worktree: only
+ * while it runs and when it fails. A done or skipped setup says nothing,
+ * as the log has the rest.
+ */
+function setupWords(setup: ThreadSetup | null): string | null {
+  if (setup === "running") return " · Setting up"
+  if (setup === "failed") return " · Setup failed"
+  return null
+}
+
+/** The setup state from the worktree of a summary, if it has a known one. */
+function setupOf(
+  worktree: { setup?: string } | null | undefined,
+): ThreadSetup | null {
+  const setup = worktree?.setup
+  return setup === "running" ||
+    setup === "done" ||
+    setup === "failed" ||
+    setup === "skipped"
+    ? setup
+    : null
 }
 
 /**
@@ -599,6 +627,7 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     repository: summary.place.repository,
     label: repositoryLabel(summary.place),
     place: placeOf(summary.runner, info, summary.owner?.name),
+    setup: setupOf(summary.worktree),
     status:
       summaryStatus(
         shownState(summary, snapshot.now),
@@ -992,20 +1021,37 @@ function AfterComposer({
 function SendScroll({
   scrollRef,
   onSend,
+  viewport,
 }: {
-  scrollRef: React.RefObject<(() => void) | null>
+  scrollRef: React.RefObject<(() => () => void) | null>
   onSend: () => void
+  viewport: React.RefObject<HTMLDivElement | null>
 }) {
-  const { scrollToEnd } = useConversationScroller()
+  const { scrollToEnd, stopFollow } = useConversationScroller()
+  const follow = useConversationFollow()
   React.useLayoutEffect(() => {
     scrollRef.current = () => {
+      const view = viewport.current
+      const top = view?.scrollTop ?? 0
+      const was = follow?.current ?? "end"
       onSend()
       scrollToEnd({ behavior: "auto" })
+      // The way back of a refused send (thread-screens 31): the place the
+      // owner read, unless the view followed the end before, or the owner
+      // moved it since.
+      return () => {
+        if (view === null || follow === null) return
+        if (was === "end" || follow.current !== "end") return
+        // Before the move up: the scroller leaves the follow only by its
+        // own call while its follow scroll of the last entry runs.
+        stopFollow()
+        view.scrollTop = top
+      }
     }
     return () => {
       scrollRef.current = null
     }
-  }, [scrollRef, scrollToEnd, onSend])
+  }, [scrollRef, scrollToEnd, stopFollow, onSend, viewport, follow])
   return null
 }
 
@@ -1028,7 +1074,7 @@ function Turns({
   jump: { turn: string | undefined; key: string } | undefined
   endScrollRef: React.RefObject<(() => void) | null>
   /** Set to the scroll to the end of a send. */
-  sendScrollRef: React.RefObject<(() => void) | null>
+  sendScrollRef: React.RefObject<(() => () => void) | null>
 }) {
   // Read once: the view opens where the owner left it, or at the turn of a
   // hit of the log search.
@@ -1209,7 +1255,11 @@ function Turns({
           ))}
         </ConversationContent>
       </Conversation>
-      <SendScroll scrollRef={sendScrollRef} onSend={restored} />
+      <SendScroll
+        scrollRef={sendScrollRef}
+        onSend={restored}
+        viewport={viewport}
+      />
       {opensAt && restoring && (
         <RestoreScroll
           anchor={jump === undefined ? restore : jump.turn}
@@ -1302,8 +1352,11 @@ export function ThreadView({
   const phone = useIsPhone()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const moreButton = React.useRef<HTMLButtonElement>(null)
-  const sendScrollRef = React.useRef<(() => void) | null>(null)
-  const toEnd = React.useCallback(() => sendScrollRef.current?.(), [])
+  const sendScrollRef = React.useRef<(() => () => void) | null>(null)
+  const toEnd = React.useCallback(
+    () => sendScrollRef.current?.() ?? (() => {}),
+    [],
+  )
   const context = React.useMemo(
     () => ({ log, info, now, turns, toEnd }),
     [log, info, now, turns, toEnd],
@@ -1441,6 +1494,7 @@ export function ThreadView({
                 repository={threadPlace?.repository}
                 label={label}
                 place={place}
+                setup={setupOf(summary?.worktree)}
                 status={status}
                 reconnecting={reconnecting}
                 panel={
