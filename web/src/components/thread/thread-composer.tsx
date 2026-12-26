@@ -291,7 +291,8 @@ export function ThreadComposer({
   // The reason of each command that this tab last saw listed as refused,
   // so a Remove keeps the refused line until its `DELETE` answers. Set in
   // the render when the listed states change, as one string, so a new
-  // frame with the same states does not render again.
+  // frame with the same states does not render again. A command that left
+  // the mailbox keeps its reason only while its `DELETE` waits.
   const listedKey = JSON.stringify(
     mailbox.map((m) => [m.command.id, m.state === "refused" ? m.reason : null]),
   )
@@ -300,11 +301,12 @@ export function ThreadComposer({
     reasons: ReadonlyMap<string, Refusal>
   }>(() => ({ key: "", reasons: new Map() }))
   if (refused.key !== listedKey) {
-    const reasons = new Map(refused.reasons)
-    for (const [id, reason] of JSON.parse(listedKey) as [
-      string,
-      Refusal | null,
-    ][]) {
+    const listedNow = JSON.parse(listedKey) as [string, Refusal | null][]
+    const ids = new Set(listedNow.map(([id]) => id))
+    const reasons = new Map(
+      [...refused.reasons].filter(([id]) => ids.has(id) || takingBack.has(id)),
+    )
+    for (const [id, reason] of listedNow) {
       if (reason === null) reasons.delete(id)
       else reasons.set(id, reason)
     }
