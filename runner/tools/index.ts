@@ -15,6 +15,7 @@ export const threadTools: Record<ToolServerName, readonly ThreadTool[]> = {
   pr: prTools,
   chat: chatTools,
   automations: automationTools,
+  run: [],
 }
 
 export const toolInstructions: Partial<Record<ToolServerName, string>> = {

@@ -36,7 +36,7 @@ import {
 } from "../../queue/types"
 import { findRepository } from "../../repositories/git-config"
 import { covers, realFolder } from "../../repositories/path"
-import { servedTools } from "../../tools/tool"
+import { servedKey, servedTools } from "../../tools/tool"
 import { endProcessGroup } from "../claude/process"
 import {
   approvalAsk,
@@ -177,6 +177,8 @@ type Proc = {
   /** When it started, on the wall clock, for the end of its group. */
   since: number
   threadId: string | null
+  /** The tool servers that Codex got as it opened the thread (`servedKey`). */
+  served: string
   model: string
   /** The settings that Codex holds for the thread. */
   applied: CodexOptions
@@ -1075,6 +1077,7 @@ export function makeCodexDriver(
       pid: rpc.pid,
       since: Date.now(),
       threadId: null,
+      served: servedKey(config.threadTools),
       model: "",
       applied: { ...turn.options },
       owner: turn.id,
@@ -1142,10 +1145,21 @@ export function makeCodexDriver(
     sink.saved({ threadId: "", nextStep: map.nextStep() })
   }
 
+  // Codex takes its tool servers only as it opens a thread, so a turn with
+  // other tools goes on in the same thread in a new process (automations
+  // spec 5.7).
+  async function leaveOldTools() {
+    const p = proc
+    if (p === null || p.gone) return
+    if (p.served === servedKey(config.threadTools)) return
+    await p.rpc.close()
+    await p.handled
+  }
+
   async function run(turn: Turn, text: string, how: How) {
     const resumed = how === "resume"
     try {
-      if (how === "fresh") await leaveThread()
+      await (how === "fresh" ? leaveThread() : leaveOldTools())
       if (turn.stopped) return finish(turn, stoppedEnd())
       // The turn goes on in a Codex thread of an earlier turn.
       const known = threadId !== null

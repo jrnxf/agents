@@ -1437,6 +1437,7 @@ export function startRunner(options: RunnerOptions): Runner {
         modes: ranks,
         parent: host.facts().parent ?? null,
         asked: host.asked(),
+        automation: host.startedBy(),
       }
     },
     driver(thread) {
