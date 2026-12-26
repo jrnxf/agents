@@ -9,9 +9,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -43,6 +45,7 @@ printf '%s\\n' "$*" >> "$HOME/ran"
 case "$1" in
   start) printf '%s\\n' '{"ok":true,"action":"start","status":"up","managed":"plain","started":true,"socket":"/s","id":"r1","build":"b"}' ;;
   stop) printf '%s\\n' '{"ok":true,"action":"stop","status":"down","stopped":true}' ;;
+  serve) while :; do sleep 1; done ;;
 esac
 `
 
@@ -59,7 +62,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 file="$RELEASE/\${url##*/}"
-case "$url" in "https://github.com/jrnxf/tiller/releases/download/v${VERSION}/"*) ;; *) file=/nonexistent ;; esac
+case "$url" in "https://github.com/jrnxf/tiller/releases/download/v"*/*) ;; *) file=/nonexistent ;; esac
 if [ -f "$file" ]; then cp "$file" "$out"; printf 200; else printf 404; fi
 `
 
@@ -93,10 +96,8 @@ function setup(options: { sum: "good" | "bad" | "none" }) {
     })
     return { status: result.exitCode, stdout: result.stdout.toString() }
   }
-  const install = () =>
-    run(
-      installScript({ version: VERSION, asset: ASSET, download: "curl", sum }),
-    )
+  const install = (version = VERSION) =>
+    run(installScript({ version, asset: ASSET, download: "curl", sum }))
   const binary = join(home, REMOTE_FOLDER, "versions", VERSION, "tiller-runner")
   return { home, run, install, binary }
 }
@@ -125,6 +126,46 @@ test("a download that matches SHA256SUMS is kept with mode 700 and started, and 
   expect(install().status).toBe(0)
   expect(statSync(binary).mtimeMs).toBe(before)
   expect(existsSync(join(home, "ran"))).toBe(true)
+})
+
+// Bug: each install keeps every old runner version on the host (desktop
+// shell issue 23), about 200MB each.
+test("an install keeps the new runner version and the one before, and a folder whose runner still runs", async () => {
+  const { home, install } = setup({ sum: "good" })
+  const versions = join(home, REMOTE_FOLDER, "versions")
+  const folders = () => readdirSync(versions).toSorted()
+  // Each install is 100s after the one before: the time of a folder is the
+  // time of its last install.
+  const installed = (version: string, age: number) => {
+    expect(install(version).status).toBe(0)
+    const at = Date.now() / 1000 - age
+    utimesSync(join(versions, version), at, at)
+  }
+  installed("0.1.0-pre.1", 300)
+  installed("0.1.0-pre.2", 200)
+  installed("0.1.0-pre.3", 100)
+  expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.3"])
+
+  // A runner of pre.2 still runs: its folder stays until it stops.
+  const old = Bun.spawn(
+    [join(versions, "0.1.0-pre.2", "tiller-runner"), "serve"],
+    { env: { HOME: home }, stdout: "ignore", stderr: "ignore" },
+  )
+  try {
+    // Waits for the process list to show it.
+    const path = join(versions, "0.1.0-pre.2", "tiller-runner")
+    while (
+      !Bun.spawnSync(["ps", "-eo", "args="]).stdout.toString().includes(path)
+    )
+      await Bun.sleep(10)
+    installed("0.1.0-pre.4", 50)
+    expect(folders()).toEqual(["0.1.0-pre.2", "0.1.0-pre.3", "0.1.0-pre.4"])
+  } finally {
+    old.kill()
+    await old.exited
+  }
+  installed("0.1.0-pre.4", 0)
+  expect(folders()).toEqual(["0.1.0-pre.3", "0.1.0-pre.4"])
 })
 
 test("a download that does not match SHA256SUMS is removed and never runs", () => {

@@ -152,8 +152,49 @@ function binaryOf(version: string): string {
 }
 
 /**
+ * Removes the old runner versions after a start that answers `up` (issue
+ * 23). It keeps the folder of this version, the newest other folder (the
+ * version before, so a step back needs no download), and each folder whose
+ * binary a process still runs or that the start line names. Each install
+ * writes in its folder, so the time of a folder is the time of its last
+ * install. A folder name that is no version, and anything outside
+ * `versions/`, stays. With no process list the script removes nothing.
+ * The store is in the data folder of runner spec 5.2, so no thread goes.
+ */
+const PRUNE = `# Whether a process runs the binary $1: its path in the arguments (the
+# runner starts its server by its own executable path), or its executable
+# on Linux.
+runs() {
+  case "$PS" in *"$1"*) return 0 ;; esac
+  for exe in /proc/[0-9]*/exe; do
+    [ "$(readlink "$exe" 2>/dev/null)" = "$1" ] && return 0
+  done
+  return 1
+}
+prune() {
+  PS=$(ps -eo args= 2>/dev/null) || return 0
+  [ -n "$PS" ] || return 0
+  before=""
+  for name in $(ls -t "$HOME/${REMOTE_FOLDER}/versions" 2>/dev/null); do
+    case "$name" in
+      ''|*[!0-9A-Za-z.+-]*) continue ;;
+      "$VERSION") continue ;;
+    esac
+    old="$HOME/${REMOTE_FOLDER}/versions/$name"
+    [ -d "$old" ] && [ ! -L "$old" ] || continue
+    if [ -z "$before" ]; then before=$name; continue; fi
+    case "$START" in *"/versions/$name/tiller-runner"*) continue ;; esac
+    real="$(cd "$old" 2>/dev/null && pwd -P)/tiller-runner"
+    if runs "$old/tiller-runner" || runs "$real"; then continue; fi
+    rm -rf "$old" && printf 'pruned %s\\n' "$name"
+  done
+  return 0
+}`
+
+/**
  * Downloads the binary of `version` and SHA256SUMS, checks the line of the
- * asset, sets mode 700, puts it in place, then runs `start --json`. A file
+ * asset, sets mode 700, puts it in place, then runs `start --json`. After a
+ * start that answers `up`, it removes the old versions (PRUNE). A file
  * that passes the check is not downloaded again. Lines of the form
  * `step <name>` and `fail <kind> <text>` tell the app where it is. The last
  * line is the JSON line of `start`.
@@ -235,8 +276,16 @@ else
   mv -f "$DIR/tiller-runner.part" "$BIN"
 fi
 rm -f "$DIR/check.sum" "$DIR/fetch.err"
+${PRUNE}
 printf 'step start\\n'
-exec "$BIN" start --json
+# A file, not a pipe: the detached runner holds no end of it open.
+"$BIN" start --json > "$DIR/start.out"
+RC=$?
+START=$(cat "$DIR/start.out")
+rm -f "$DIR/start.out"
+printf '%s\\n' "$START"
+case "$START" in *'"status":"up"'*) prune ;; esac
+exit $RC
 `
 }
 
