@@ -1,6 +1,6 @@
 # The docs of `uncounted` say "a new text file", which is no longer true
 
-Status: done in the PR of branch `docs/uncounted-meaning`. The four texts now say "a file whose lines the runner did not count, new or not", with the causes read in `runner/thread/changes.ts` on main 28ed344b1: over 8MB, past the byte budget, a file or folder the runner cannot read, and a name that is not UTF-8.
+Status: done in the PR of branch `docs/uncounted-meaning`. The four texts now say "a file whose lines the runner did not count, new or not". The two longer texts give an example list of causes, read in `runner/thread/changes.ts` on main 28ed344b1: size (of the file or its old copy), the byte budget, a file or folder the runner cannot read, a name that is not UTF-8, the cap of 1000 names, and a committed change that the work tree diff does not show. Only a file past the budget is counted by a later read on its own.
 
 Spec: [the thread protocol](../spec.md), section 5.3, "The changes of the place".
 
