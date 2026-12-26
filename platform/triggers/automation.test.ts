@@ -366,12 +366,9 @@ test("one run that cannot start stops the automation for good", async () => {
     },
   })
   await automation.tick("11T11:00:00")
-  // The owner takes the command back in the thread.
-  const taken = (await automation.commands()).at(-1)
-  await moveMailboxRows(db, {
-    type: "take_back",
-    command: taken?.command.id ?? "",
-  })
+  // The command leaves the mailbox, and the run never starts.
+  await automation.take()
+  await automation.tick("11T12:00:00")
   // The service stops during the last try, so the job has no try left.
   await db.query(
     `UPDATE graphile_worker._private_jobs SET attempts = max_attempts
@@ -379,11 +376,13 @@ test("one run that cannot start stops the automation for good", async () => {
     [automation.id],
   )
   await repairAutomationJobs(db)
-  await automation.tick("11T12:00:00")
+  await automation.tick("11T23:00:00")
   expect(await automation.history()).toEqual([
     "trigger failed fire_failed 1 11T09:00 11T09:00",
     "trigger failed place_gone 1 11T10:00 11T10:00",
-    "trigger failed taken_back 1 11T11:00 11T11:00",
-    "trigger open  1 11T12:00 11T12:00",
+    "trigger failed never_started 1 11T11:00 11T11:00",
+    "trigger skipped still_working 1 11T12:00 11T12:00",
+    "trigger missed hub_away 10 11T13:00 11T22:00",
+    "trigger open  1 11T23:00 11T23:00",
   ])
 })

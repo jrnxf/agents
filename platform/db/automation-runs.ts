@@ -209,21 +209,26 @@ export async function readOpenRunIn(
 }
 
 /**
- * The runner that a command of an open run waits for, or null when the
- * runner took it. A refused command and one that was taken back have ended
- * their run already (`moveMailboxIn`).
+ * The command of a run in the mailbox, read in the transaction of the fire,
+ * with the refusal when it has one. Null when the mailbox does not hold it.
  */
-export async function readHeldRunnerIn(
+export async function readCommandIn(
   tx: Orm,
   command: string,
-): Promise<string | null> {
+): Promise<{ runner: string; refusal: Refusal | null } | null> {
   const [row] = await run(
     tx
-      .select({ runner: mailboxCommands.runnerId })
+      .select({
+        runner: mailboxCommands.runnerId,
+        state: mailboxCommands.state,
+        reason: mailboxCommands.reason,
+      })
       .from(mailboxCommands)
       .where(eq(mailboxCommands.id, command)),
   )
-  return row?.runner ?? null
+  if (row === undefined) return null
+  const refusal = row.state === "refused" ? (row.reason as Refusal) : null
+  return { runner: row.runner, refusal }
 }
 
 /**
@@ -486,7 +491,6 @@ export async function takeBackRunIn(
           detail: detailOf(detail),
           command: null,
           thread: null,
-          endedAt: null,
         })
         .where(eq(automationRuns.id, row.id)),
     )

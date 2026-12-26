@@ -15,11 +15,11 @@ import {
   moveMailbox,
   type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
-import { and, asc, count, eq, inArray, isNull, or, type SQL } from "drizzle-orm"
+import { and, asc, count, eq, inArray, or, type SQL } from "drizzle-orm"
 
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
-import { automationRuns, mailboxCommands } from "./schema"
+import { mailboxCommands } from "./schema"
 
 /** A command that changed state, with the thread of the command. */
 export type MailboxRowChange = MailboxChange & { thread: string }
@@ -143,7 +143,6 @@ export async function moveMailboxIn(
       }
     }
   }
-  await failRunsOf(tx, move)
   const threads = new Map(rows.map((row) => [row.id, row.threadId]))
   if (event.type === "store") {
     threads.set(event.command.id, event.command.thread)
@@ -296,51 +295,6 @@ export async function readSentRunners(db: Db): Promise<string[]> {
       .where(eq(mailboxCommands.state, "sent")),
   )
   return rows.map((row) => row.runner)
-}
-
-/**
- * Ends the run of an automation whose command will never start it: the
- * runner refused it, or its sender took it back (automations spec 5.3). A
- * run with no end would stop each later run of its automation.
- */
-async function failRunsOf(
-  tx: Orm,
-  move: { mailbox: Mailbox; changes: readonly MailboxChange[] },
-): Promise<void> {
-  // One event gives each command that it ends the same state and reason.
-  const ended = move.changes.filter(
-    ({ state }) => state === "refused" || state === "taken_back",
-  )
-  const [first] = ended
-  if (first === undefined) return
-  const held = move.mailbox.find((h) => h.command.id === first.command)
-  const reason =
-    held?.state === "refused"
-      ? held.reason
-      : {
-          code: "taken_back",
-          message: "The command was taken back before the runner took it.",
-        }
-  await run(
-    tx
-      .update(automationRuns)
-      .set({
-        outcome: "failed",
-        reason: reason.code,
-        detail: reason.message.slice(0, 200),
-        endedAt: new Date(),
-      })
-      .where(
-        and(
-          inArray(
-            automationRuns.command,
-            ended.map((change) => change.command),
-          ),
-          isNull(automationRuns.outcome),
-          isNull(automationRuns.startedAt),
-        ),
-      ),
-  )
 }
 
 // Writes one change. False when a stored command lost a race with another

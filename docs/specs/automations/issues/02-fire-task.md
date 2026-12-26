@@ -1,13 +1,13 @@
 # The fire task
 
-Status: built in PR NNNN. Changed from the plan:
+Status: built in PR 1046. Changed from the plan:
 
 - The act runs in the transaction of the claim, not after it. A stop during a fire then leaves nothing to repair, and a fire that committed never runs again.
 - The act is one function for a run and for a reminder (`AutomationAct` in `platform/triggers/automation.ts`). Until the run task and the reminder task build it, each fire goes in the history as `failed`, with the reason `not_built`.
 - After a stop of the service, the newest due time starts the catch-up run, and the earlier ones are one `missed` row with the reason `hub_away`.
 - "Run now" while a command waits is `skipped`, not folded. The payload of its job also holds the id of its history row and the time of the ask.
 - The 12h rule is a queue task of its own, `automation-expire`. The fire task applies the same rule first, so the order of the two jobs does not matter.
-- The mailbox ends the run of a command that the runner refused or that the owner took back. Otherwise the run has no end, and each later due time is skipped.
+- A refused command fails its run. A run whose command left the mailbox, and that has no `started_at` 12h after its due time, fails with `never_started`. Otherwise such a run has no end, and each later due time is skipped.
 - A run that failed before it started does not count for the daily cap. The run tracker sets `started_at`.
 - When the last try of a fire fails, the history says `failed` and the next due time is armed. The start of the service makes a job for each active automation that has none that can run. The seventh test guards both.
 

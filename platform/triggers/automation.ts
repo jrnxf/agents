@@ -21,7 +21,7 @@ import {
   endRunNowJobIn,
   failRunIn,
   lockAutomationIn,
-  readHeldRunnerIn,
+  readCommandIn,
   readOpenRunIn,
   readRunIn,
   readRunnerIn,
@@ -142,6 +142,11 @@ const notBuilt: AutomationAct = () =>
     code: "not_built",
     message: "This version of tiller cannot run an automation yet.",
   })
+
+const neverStarted = {
+  code: "never_started",
+  message: "The command left the hub, and the run did not start.",
+}
 
 /** What to do after the commit. */
 type Effects = {
@@ -425,8 +430,9 @@ async function stopOf(
 }
 
 /**
- * Finds where an open run is. A command that waited for more than 12h comes
- * back here, and its run becomes a missed due time.
+ * Finds where an open run is, and ends one that can no longer start. A
+ * command that waited for more than 12h comes back here, and its run becomes
+ * a missed due time. A refused command fails its run.
  * - held: the command waits for the runner still.
  * - works: the runner has it, or it waits on the owner.
  * - ended: the run has an end.
@@ -439,9 +445,22 @@ async function settleCommand(
   if (row.outcome !== null && row.outcome !== "waits") return "ended"
   if (row.outcome === "waits" || row.startedAt !== null) return "works"
   if (row.command === null) return "works"
-  const runner = await readHeldRunnerIn(tx, row.command)
-  if (runner === null) return "works"
-  if (now.getTime() - row.dueAt.getTime() < CATCH_UP_MS) return "held"
+  const command = await readCommandIn(tx, row.command)
+  const old = now.getTime() - row.dueAt.getTime() >= CATCH_UP_MS
+  if (command === null) {
+    // The runner took it, and the run tracker sets the start soon. A row can
+    // also go with no receipt, as with the copy of a removed runner. Such a
+    // run must not stop the automation for good.
+    if (!old) return "works"
+    await failRunIn(tx, row.id, neverStarted, now)
+    return "ended"
+  }
+  const { runner, refusal } = command
+  if (refusal !== null) {
+    await failRunIn(tx, row.id, refusal, now)
+    return "ended"
+  }
+  if (!old) return "held"
   const why = await awayWords(work, runner, row.dueAt)
   if (!(await takeBackRunIn(tx, row, why))) return "held"
   if (row.thread !== null) {

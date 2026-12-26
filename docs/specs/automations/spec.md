@@ -153,7 +153,7 @@ Each active automation has one job in the queue, for its next due time. The job 
 4. For a reminder: section 5.6.
 5. For a run, checks in this order. The first that holds decides:
    - A run of this automation still works, or waits on the owner: the due time is `skipped`.
-   - A command of this automation is still in the mailbox with no receipt: the due time folds (below). A command that the runner refused, or that the owner took back, has failed its run at that moment (`platform/db/mailbox.ts`).
+   - A command of this automation is still in the mailbox with no receipt: the due time folds (below). A refused command fails its run, and the next check decides. So does a run whose command left the mailbox and that has no start 12h after its due time.
    - The runs of today, in the zone of the automation, have reached the daily cap: `skipped`.
    - Else: send the run (section 5.4).
 
