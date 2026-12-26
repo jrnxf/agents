@@ -592,6 +592,19 @@ export function pushedHead(
   return pushed !== undefined && pushed.remote === remote ? pushed.sha : null
 }
 
+/** Each listener of a runner push, with the common git folder it pushed from. */
+const pushListeners = new Set<(commonDir: string) => void>()
+
+/**
+ * Calls `listener` after each runner push, with its common git folder. A
+ * push writes no ref, so no watcher of the git folder sees it, and the
+ * changes view reads its new ahead count through this. Returns the stop.
+ */
+export function onPush(listener: (commonDir: string) => void): () => void {
+  pushListeners.add(listener)
+  return () => pushListeners.delete(listener)
+}
+
 export async function pushBranch(request: Push) {
   const { folder, branch, signal } = request
   if (!isBranchName(branch)) {
@@ -655,7 +668,7 @@ export async function pushBranch(request: Push) {
       folder,
       [
         "for-each-ref",
-        "--format=%(objectname)",
+        "--format=%(refname)%09%(objectname)",
         `refs/remotes/origin/${branch}`,
       ],
       { signal },
@@ -663,10 +676,16 @@ export async function pushBranch(request: Push) {
     await push(bare, request, sha)
     const commonDir = paths.out.split("\n")[1] ?? ""
     if (tracking.code === 0 && commonDir !== "") {
+      // The pattern matches the refs below the name too, as the read of
+      // the changes does (`refsOf`): only the exact ref counts.
+      const exact = tracking.out
+        .split("\n")
+        .find((line) => line.startsWith(`refs/remotes/origin/${branch}\t`))
       pushedHeads.set(`${commonDir}\0${branch}`, {
         sha,
-        remote: tracking.out.trim() || null,
+        remote: exact?.split("\t")[1] ?? null,
       })
+      for (const listener of pushListeners) listener(commonDir)
     }
   } finally {
     // Cleanup must not hide a push error or strand a successful push.

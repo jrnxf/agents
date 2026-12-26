@@ -461,7 +461,7 @@ test("pr.open runs a config hook that the agent wrote", async () => {
 
 // Owner git issue 11: a push by URL writes no remote ref, so the changes
 // read counted the commits from the merge base until the next fetch.
-test("the ahead count after a runner push counts every commit since the base", async () => {
+test("a read after a runner push counts the ahead commits from the pushed head", async () => {
   const s = setup()
   const id = await thread(s)
   feature(s)

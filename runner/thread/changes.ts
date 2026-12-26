@@ -39,6 +39,7 @@ import {
   TOO_MANY_HOOKS,
   hooksOff,
   NO_TRACE,
+  onPush,
   pushedHead,
   SAFE_CONFIG,
 } from "../github/git"
@@ -545,25 +546,35 @@ export function ownBranch(
 
 /**
  * Where the count of the commits ahead starts: the last push of the runner
- * while the remote ref is still where it was at that push, else the remote
- * ref, else the merge base.
+ * while the remote ref is still where it was at that push, and while
+ * `HEAD` still holds the pushed commit, else the remote ref, else the merge
+ * base. A branch made again with the same name does not hold it.
  */
-function aheadSince(
+async function aheadSince(
   known: {
     place: GitPlace
     current: string | null
     remote: { ref: string; sha: string | null } | null
   },
   mergeBase: string | null,
-): string | null {
+  signal: AbortSignal,
+): Promise<string | null> {
   const { place, current, remote } = known
   if (current === null || remote === null) return mergeBase
+  const fallback = remote.sha === null ? mergeBase : remote.ref
   const pushed = pushedHead(
     place.commonDir,
     current.replace(/^refs\/heads\//, ""),
     remote.sha,
   )
-  return pushed ?? (remote.sha === null ? mergeBase : remote.ref)
+  if (pushed === null) return fallback
+  const holds = await git(
+    place.top,
+    ["merge-base", "--is-ancestor", pushed, "HEAD"],
+    signal,
+  )
+  // 1: not an ancestor. Above 1: git does not have the commit (pruned).
+  return holds.code === 0 ? pushed : fallback
 }
 
 /** The commits of `HEAD` that `since` lacks, or all of them with none. */
@@ -1358,7 +1369,11 @@ export async function readChanges(
       {},
       { bytes: true },
     ),
-    own ? aheadOf(top, aheadSince(known, mergeBase), signal) : null,
+    own
+      ? aheadSince(known, mergeBase, signal).then((since) =>
+          aheadOf(top, since, signal),
+        )
+      : null,
   ])
 
   // The untracked files are in the work tree of both views. A nested
@@ -1550,6 +1565,8 @@ export function makeChangesWatch(options: {
   /** Counts each start and stop, so work that one overtook does nothing. */
   let generation = 0
   let watchers: FSWatcher[] = []
+  /** The stops of the push listeners of the watch session (`onPush`). */
+  let pushStops: (() => void)[] = []
   let safety: ReturnType<typeof setTimeout> | null = null
   let safetyMs = timing.safetyMs
   /** A read was asked for, by other than the safety timer, since one began. */
@@ -1662,6 +1679,8 @@ export function makeChangesWatch(options: {
     const closed = watchers.length > 0
     for (const watcher of watchers) watcher.close()
     watchers = []
+    for (const stop of pushStops) stop()
+    pushStops = []
     clearTimers()
     memo = newChangesMemo()
     current = null
@@ -1845,6 +1864,12 @@ export function makeChangesWatch(options: {
       })
       data.on("error", ignoreError)
       watchers.push(data)
+      // A runner push writes no ref: it moves only the ahead count.
+      pushStops.push(
+        onPush((pushed) => {
+          if (pushed === commonDir) changedPath(top, null)
+        }),
+      )
       if (commonDir !== gitDir) {
         const shared = watch(commonDir, (_event, name) => {
           if (name === null || String(name) === "packed-refs") refsMoved(top)
