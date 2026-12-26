@@ -19,7 +19,6 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
-import { ownerCommit } from "../github/commit"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
 import { providerModes } from "../providers"
 import {
@@ -46,6 +45,7 @@ import { callerRank } from "../tools/modes"
 import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
+import { ownerGit } from "./owner-git"
 
 import type {
   ArchivedFilter,
@@ -714,7 +714,7 @@ export function startRunner(options: RunnerOptions): Runner {
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
-      git: ownerCommit,
+      git: ownerGit(thread, () => pulls),
       store,
       repositories,
       files: attachments,

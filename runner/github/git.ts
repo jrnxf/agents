@@ -307,7 +307,7 @@ export async function currentBranch(folder: string): Promise<string | null> {
   const branch = done.out.trim()
   if (!isBranchName(branch)) {
     throw new GitError(
-      "This branch name is not supported: use only letters, digits, `.`, `_`, `/`, `+` and `-`. Rename the branch with `git branch -m <name>`, then call open again.",
+      "This branch name is not supported: use only letters, digits, `.`, `_`, `/`, `+` and `-`. Rename the branch with `git branch -m <name>`, then try again.",
     )
   }
   return branch
@@ -358,7 +358,21 @@ type Push = {
   url: string
   branch: string
   checkedBase: () => Promise<string>
+  /**
+   * The full id of `HEAD` that the owner saw (owner git spec rule 3). The
+   * push throws `HeadMoved` when `HEAD` is another commit, and pushes the
+   * commit that it read, never a later one.
+   */
+  head?: string
   signal?: AbortSignal
+}
+
+/** `HEAD` is not the commit that the owner saw (owner git spec rule 3). */
+export class HeadMoved extends GitError {
+  constructor() {
+    super("The branch moved since you looked. Look at the changes again.")
+    this.name = "HeadMoved"
+  }
 }
 
 type Bare = {
@@ -451,7 +465,7 @@ async function checkRemoteBranch(
   )
   if (upstream.code === 0 && upstream.out.trim() === `origin\t${ref}`) return
   throw new GitError(
-    `The branch ${branch} exists on origin, and the branch of the folder does not track it, so a push would move a branch of someone else. Make a branch with another name with \`git switch -c <name>\`, then call open again.`,
+    `The branch ${branch} exists on origin, and the branch of the folder does not track it, so a push would move a branch of someone else. Make a branch with another name with \`git switch -c <name>\`, then try again.`,
   )
 }
 
@@ -472,7 +486,7 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
     /\[rejected\]|non-fast-forward|fetch first|\[remote rejected\]/i.test(said)
   ) {
     throw new GitError(
-      `The remote refused the push of ${branch}: it has commits that this branch lacks, or a rule of the repository blocks it. Pull or rebase, then call open again. The runner never forces a push.`,
+      `The remote refused the push of ${branch}: it has commits that this branch lacks, or a rule of the repository blocks it. Pull or rebase, then try again. The runner never forces a push.`,
     )
   }
   throw new GitError(
@@ -589,6 +603,7 @@ export async function pushBranch(request: Push) {
       "git could not read the commit and object directory of the folder.",
     )
   }
+  if (request.head !== undefined && sha !== request.head) throw new HeadMoved()
   const objects = await objectStore(folder, paths.out).catch(() => null)
   if (objects === null) {
     throw new GitError(
@@ -623,7 +638,7 @@ export async function pushBranch(request: Push) {
     await checkRemoteBranch(bare, request, sha)
     if (!(await hasChanges(bare, request.url, base, sha))) {
       throw new GitError(
-        `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
+        `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then try again.`,
       )
     }
     await push(bare, request, sha)

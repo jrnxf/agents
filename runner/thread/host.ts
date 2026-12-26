@@ -290,6 +290,13 @@ export type ThreadHost = {
   readonly deleting: boolean
 }
 
+/** What the owner can do when the turn ends, for a `turn_running` refusal. */
+const TURN_ENDS = {
+  "git.commit": "Commit when it ends.",
+  "git.push": "Push when it ends.",
+  "pr.create": "Create the pull request when it ends.",
+} as const
+
 export type HostOptions = {
   pullRequest?: (
     command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
@@ -300,7 +307,10 @@ export type HostOptions = {
    * `command_unknown`.
    */
   git?: (
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
     place: ThreadPlace,
   ) => Promise<Refusal | null>
   store: Store
@@ -985,6 +995,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const readers = new Set<HostReader>()
   const opened = trackOpen()
   const changes = watchChanges()
+  /** The owner pushes and pull requests that run, by command id. */
+  const remoteGit = new Map<string, Promise<Receipt>>()
   let closed = false
   let deleting = false
   let last: Promise<unknown> = Promise.resolve()
@@ -1960,13 +1972,23 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * A git command of the owner (owner git spec 5.2). It is refused while a
    * turn runs or waits for an answer, so no owner commit lands in the
    * middle of a turn, and in a folder that no mark covers, as a message is.
-   * The lane holds it, so no turn starts during it.
+   * The lane holds the commit, so no turn starts during it. A push and a
+   * pull request wait on the network for minutes, so only their checks run
+   * in the lane: the push sends the commit that it read, and a turn that
+   * starts later changes no part of it. Their receipt comes from
+   * `remoteGit`.
    */
   async function ownerGit(
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
   ): Promise<Receipt> {
+    const pending = remoteGit.get(command.id)
+    if (pending !== undefined) return pending
+    const git = options.git
     const reason: Refusal | null =
-      options.git === undefined
+      git === undefined
         ? {
             code: REFUSAL.commandUnknown,
             message: `This runner does not know the command ${command.type}.`,
@@ -1974,11 +1996,30 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         : queueState.turn !== null
           ? {
               code: REFUSAL.turnRunning,
-              message: "A turn runs. Commit when it ends.",
+              message: `A turn runs. ${TURN_ENDS[command.type]}`,
             }
-          : (untrusted() ?? (await options.git(command, facts.place)))
-    const receipt: Receipt = reason
-      ? refused(command, reason)
+          : untrusted()
+    if (reason === null && git !== undefined && command.type !== "git.commit") {
+      const place = facts.place
+      const done = (async (): Promise<Receipt> => {
+        const after = await git(command, place)
+        const receipt: Receipt = after
+          ? refused(command, after)
+          : { command: command.id, state: "accepted" }
+        return serial(async () => {
+          keepReceipt(command, receipt)
+          return receipt
+        }).catch(() => receipt)
+      })()
+      remoteGit.set(command.id, done)
+      // A stand-in: `command` gives the receipt of `done`. The lane must not
+      // wait for it, because `done` keeps its receipt in the lane.
+      return { command: command.id, state: "accepted" }
+    }
+    const final =
+      reason ?? (git === undefined ? null : await git(command, facts.place))
+    const receipt: Receipt = final
+      ? refused(command, final)
       : { command: command.id, state: "accepted" }
     keepReceipt(command, receipt)
     return receipt
@@ -2287,12 +2328,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "git.commit":
-        return ownerGit(command)
-      // The owner's git buttons (owner git issue 01): owner git issues 03
-      // and 04 add these handlers.
-      case "git.draft":
       case "git.push":
-      case "pr.create": {
+      case "pr.create":
+        return ownerGit(command)
+      // The owner's git buttons (owner git issue 01): owner git issue 04
+      // adds this handler.
+      case "git.draft": {
         const receipt = refused(command, {
           code: REFUSAL.commandUnknown,
           message: `This runner does not know the command ${command.type}.`,
@@ -2685,7 +2726,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   return {
     thread,
-    command: (command) => serial(() => run(command)),
+    command: async (command) => {
+      // A push or a pull request of the owner that still runs: its receipt
+      // comes when it ends, outside the lane.
+      const pending = remoteGit.get(command.id)
+      if (pending !== undefined) return pending
+      const receipt = await serial(() => run(command))
+      const later = remoteGit.get(command.id)
+      if (later === undefined) return receipt
+      try {
+        return await later
+      } finally {
+        // The receipt is kept now, so a retry reads it from `kept`.
+        remoteGit.delete(command.id)
+      }
+    },
     recover: (input) =>
       serial(async () => {
         recovering = true
