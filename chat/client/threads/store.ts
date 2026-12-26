@@ -4,6 +4,7 @@
 // and holds the local marks. A screen reads `snapshot()` and listens with
 // `subscribe()`, so React can use it through `useSyncExternalStore`. No DOM
 // and no `EventSource` (desktop shell rule 5).
+import { nextTask } from "../next-task"
 import { sleep } from "../sleep"
 import { isGoneStatus } from "../status"
 import { bandOf, type Band } from "./band"
@@ -14,6 +15,7 @@ import {
   writeHostSettle,
   writeHostSnooze,
   writeHostTitle,
+  type ProfileWait,
 } from "./host"
 import { archivedThreads, isVisible, joinLists, type ListThread } from "./join"
 import { listStream, pageRows } from "./list-stream"
@@ -77,6 +79,12 @@ export type ThreadListSnapshot = {
   groups: readonly ThreadGroup[]
   /** The ids of the threads that need you. */
   needsYou: ReadonlySet<string>
+  /**
+   * The run profiles that wait for your approval, newest wait first. Only
+   * the host source has them. They need you too, so `counts.needYou` and
+   * the "Needs you" filter hold them (spec 5.10).
+   */
+  profileWaits: readonly ProfileWait[]
   counts: ThreadCounts
   marks: LocalMarks
   /** The open card of each thread with a tail stream (spec 5.10). */
@@ -213,6 +221,14 @@ export function bandIn(
 /** The least time between two seen writes of a thread to its source (protocol 5.16). */
 export const SEEN_WRITE_MS = 2000
 
+/**
+ * The least time between two writes of the local seen marks to the storage
+ * port. An open thread that streams moves its mark at each entry, and each
+ * write reads, parses and writes the mark of every thread that the device
+ * has seen.
+ */
+export const MARKS_SAVE_MS = 1000
+
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
 /**
@@ -269,6 +285,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
 
   const states = new Map<string, SourceState>()
   const lists = new Map<string, Map<string, ThreadRow>>()
+  /** The waiting run profiles of each host source, by its key. */
+  const profileLists = new Map<string, readonly ProfileWait[]>()
   /** The sources of now, in their order. */
   let configs: readonly SourceConfig[] = options.sources
   /** Adds the state and the rows of a source that is new to the list. */
@@ -367,6 +385,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       ...pageCards,
     ])
     const needsYou = needsYouSet(threads, { marks, openCards, now: at })
+    const profileWaits = sources.flatMap(
+      (state) => profileLists.get(state.config.key) ?? [],
+    )
     return {
       sources,
       ownRunner,
@@ -374,7 +395,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       threads,
       groups: groupByPlace(threads),
       needsYou,
-      counts: countsOf(threads, needsYou),
+      profileWaits,
+      counts: countsOf(threads, needsYou, profileWaits.length),
       marks,
       openCards,
       archived,
@@ -540,7 +562,25 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     return held
   }
 
+  /** A paint of the live frames waits for its task (`changedSoon`). */
+  let paintSoon = false
+
+  /**
+   * Paints once for each live frame that waits now. A paint draws the whole
+   * list, so a paint of each frame kept a list of thousands busy and behind
+   * its stream while several threads ran. The snapshot is fresh at once.
+   */
+  function changedSoon() {
+    cached = null
+    if (paintSoon) return
+    paintSoon = true
+    nextTask(() => {
+      if (paintSoon) changed()
+    })
+  }
+
   function changed() {
+    paintSoon = false
     cached = null
     syncTails()
     syncSeen()
@@ -666,12 +706,61 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
    * have written them since this one read them.
    */
   function saveMarks(change: (base: LocalMarks) => LocalMarks) {
+    const unsaved = marksUnsaved
+    marksUnsaved = false
     const base = freshMarks(storage, marks)
     const next = change(base)
-    if (next !== base) writeMarks(storage, next)
+    if (next !== base || unsaved) writeMarks(storage, next)
     if (sameMarks(next, marks)) return
     marks = next
     changed()
+  }
+
+  /**
+   * The seen marks that moved in memory since the last write to the port,
+   * and the timer of the next write.
+   */
+  let marksUnsaved = false
+  let marksTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * The seen object that only the marks of now hold, as a move in memory
+   * copied it. The next moves set their key in it: a copy for each entry
+   * cost as much as the marks of every thread that the device has seen.
+   * A snapshot reads it at once, so no one keeps an old value of it.
+   */
+  let ownSeen: Record<string, number> | null = null
+
+  /**
+   * Moves the local seen mark of a thread. The first move writes the port at
+   * once. The moves of the next `MARKS_SAVE_MS` change the marks in memory
+   * only, and one write at the end of it takes them all.
+   */
+  function saveSeen(thread: string, seq: number) {
+    if (marksTimer === null) {
+      saveMarks((base) => withSeen(base, thread, seq))
+      marksTimer = setTimeout(saveUnsaved, MARKS_SAVE_MS)
+      return
+    }
+    if ((marks.seen[thread] ?? 0) >= seq) return
+    if (ownSeen !== marks.seen) ownSeen = { ...marks.seen }
+    ownSeen[thread] = seq
+    marks = { ...marks, seen: ownSeen }
+    marksUnsaved = true
+    changed()
+  }
+
+  function saveUnsaved() {
+    marksTimer = null
+    if (!marksUnsaved) return
+    saveMarks((base) => base)
+    marksTimer = setTimeout(saveUnsaved, MARKS_SAVE_MS)
+  }
+
+  /** Writes the moves that wait, as the page hides or the list stops. */
+  function flushMarks() {
+    if (marksTimer !== null) clearTimeout(marksTimer)
+    marksTimer = null
+    if (marksUnsaved) saveMarks((base) => base)
   }
 
   /** A thread of a protocol source. A host thread throws: no host path. */
@@ -800,7 +889,11 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
               break
           }
           if (refused) return
-          if (paint) changed()
+          // A change of the catch-up paints at `live`, with the others: a
+          // paint of each one draws the whole list, so a list of thousands
+          // fell minutes behind its stream. A cut stream paints at the retry.
+          // A live change paints with the frames that came with it.
+          if (paint && !catchUp) changedSoon()
         }
         if (signal.aborted) return
         // The stream ended: the source went away.
@@ -844,6 +937,9 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     })
     let delay = FIRST_RETRY_MS
     while (!signal.aborted) {
+      // As in `follow`, the catch-up before `live` paints once, at `live`,
+      // or at the end of a cut stream.
+      let catchUp = true
       try {
         if (stream.cursor === null) {
           const rows = await readThreads(fetch, base, "only", signal)
@@ -856,11 +952,17 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         const frames = listFrames(fetch, base, stream.cursor, "only", signal)
         for await (const frame of frames) {
           if (signal.aborted) return
-          if (frame.type === "live") delay = FIRST_RETRY_MS
-          if (stream.apply(frame)) changed()
+          if (frame.type === "reset") catchUp = true
+          if (frame.type === "live") {
+            catchUp = false
+            delay = FIRST_RETRY_MS
+          }
+          if (stream.apply(frame) && !catchUp) changedSoon()
         }
+        if (catchUp) changed()
       } catch (error) {
         if (signal.aborted) return
+        if (catchUp) changed()
         // It stays unsettled: the view shows the line of the runner, not
         // "No archived threads.". The follow of the list shows a refusal.
         if (
@@ -925,18 +1027,24 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     archivedFollows.delete(key)
     states.delete(key)
     lists.delete(key)
+    profileLists.delete(key)
     archivedLists.delete(key)
     archivedSettled.delete(key)
   }
 
   async function readHost(config: SourceConfig, signal?: AbortSignal) {
-    const rows = await readHostThreads(fetch, config.baseUrl, signal)
+    const { rows, profiles } = await readHostThreads(
+      fetch,
+      config.baseUrl,
+      signal,
+    )
     // The source left the list, or now reads another address, while the
     // read was out: its answer is stale, so it changes nothing.
     const held = states.get(config.key)
     if (signal?.aborted || held === undefined) return
     if (!sameConfig(held.config, config)) return
     replaceList(config.key, rows)
+    profileLists.set(config.key, profiles)
     setState(config.key, { connection: "open", loaded: true, problem: null })
     changed()
   }
@@ -951,6 +1059,8 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       } catch (error) {
         if (signal.aborted) return
         if (error instanceof SourceError && isGoneStatus(error.status)) {
+          // A host that refuses the app shows no wait of its own.
+          profileLists.delete(config.key)
           setState(config.key, {
             connection: "refused",
             problem: error.message,
@@ -974,9 +1084,13 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     async start(signal) {
       running = true
       listSignal = signal
+      // A window that closes keeps the seen marks that wait for their write.
+      globalThis.addEventListener?.("pagehide", flushMarks)
       signal.addEventListener(
         "abort",
         () => {
+          globalThis.removeEventListener?.("pagehide", flushMarks)
+          flushMarks()
           if (wakeTimer !== null) clearTimeout(wakeTimer)
           wakeTimer = null
           for (const write of seenWrites.values()) {
@@ -1092,7 +1206,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       // The list frame can come a moment before the entry, so the mark can
       // pass an entry by that moment. The view draws it at once after.
       const { seq } = found.list.summary
-      saveMarks((base) => withSeen(base, thread, seq))
+      saveSeen(thread, seq)
       if (found.list.place === "host") {
         await writeHostSeen(fetch, found.config.baseUrl, thread)
       } else {

@@ -6,6 +6,7 @@
 import { z } from "zod"
 
 import { commandSchema, receiptSchema } from "./commands"
+import { isFileId } from "./files"
 import { deltaEventSchema, openStateSchema, sessionInfoSchema } from "./schema"
 import { entrySchema, logIdSchema, threadSummarySchema } from "./thread"
 import { type VersionRange, versionRangeSchema } from "./version"
@@ -15,6 +16,9 @@ export const MAX_BATCH_ENTRIES = 500
 
 /** The most bytes of one `entries` frame, as UTF-8 JSON. */
 export const MAX_BATCH_BYTES = 1_000_000
+
+/** The most file ids in one `files` frame: about 67 KB of JSON. */
+export const MAX_FILES_IDS = 1000
 
 const version = z.number().int().positive()
 const thread = z.uuid()
@@ -207,6 +211,20 @@ export const lineWatchSchema = z.looseObject({
 })
 export type LineWatch = z.infer<typeof lineWatchSchema>
 
+/**
+ * The files that the entries of the live copies of the runner name and that
+ * the hub lacks, after each `welcome` (hub copy spec 5.10, issue 18). The
+ * runner sends each one that its store holds. A long list comes in more
+ * than one frame. A runner of before skips the frame (rule 7).
+ */
+export const lineFilesSchema = z.looseObject({
+  type: z.literal("files"),
+  ids: z
+    .array(z.string().refine(isFileId, "Not a file id."))
+    .max(MAX_FILES_IDS),
+})
+export type LineFiles = z.infer<typeof lineFilesSchema>
+
 /** A command from the mailbox. */
 export const lineCommandSchema = z.looseObject({
   type: z.literal("command"),
@@ -264,6 +282,7 @@ export const hubFrameSchema = z.discriminatedUnion("type", [
   lineAckSchema,
   lineWatchSchema,
   lineCommandSchema,
+  lineFilesSchema,
   linePingSchema,
   linePongSchema,
   lineSeenSchema,

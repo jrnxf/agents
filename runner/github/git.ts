@@ -36,6 +36,8 @@ const LOCAL_LIMIT_MS = 10_000
 export const PUSH_LIMIT_MS = 120_000
 /** The most output of git that the runner holds: git says little here. */
 const OUTPUT_TAIL_BYTES = 65_536
+/** The ref of the push copy at the commit to push. */
+const PUSH_TIP = "refs/runner/head"
 
 /**
  * Config of each call. It wins over each file of the folder:
@@ -253,6 +255,12 @@ export async function git(
     env?: Record<string, string>
     /** Text or bytes for the stdin of git, such as a commit message. */
     input?: string | Uint8Array
+    /**
+     * The stdout goes here as it comes, with no cap, and the stderr
+     * nowhere: for a list of any length that the caller only counts, or
+     * a large diff.
+     */
+    onStdout?: (chunk: Uint8Array) => void
   } = {},
 ): Promise<LimitedRun> {
   const env = {
@@ -351,7 +359,7 @@ export async function currentBranch(folder: string): Promise<string | null> {
   const branch = done.out.trim()
   if (!isBranchName(branch)) {
     throw new GitError(
-      "This branch name is not supported: use only letters, digits, `.`, `_`, `/`, `+` and `-`. Rename the branch with `git branch -m <name>`, then call open again.",
+      "This branch name is not supported: use only letters, digits, `.`, `_`, `/`, `+` and `-`. Rename the branch with `git branch -m <name>`, then try again.",
     )
   }
   return branch
@@ -402,7 +410,21 @@ type Push = {
   url: string
   branch: string
   checkedBase: () => Promise<string>
+  /**
+   * The full id of `HEAD` that the owner saw (owner git spec rule 3). The
+   * push throws `HeadMoved` when `HEAD` is another commit, and pushes the
+   * commit that it read, never a later one.
+   */
+  head?: string
   signal?: AbortSignal
+}
+
+/** `HEAD` is not the commit that the owner saw (owner git spec rule 3). */
+export class HeadMoved extends GitError {
+  constructor() {
+    super("The branch moved since you looked. Look at the changes again.")
+    this.name = "HeadMoved"
+  }
 }
 
 type Bare = {
@@ -495,7 +517,7 @@ async function checkRemoteBranch(
   )
   if (upstream.code === 0 && upstream.out.trim() === `origin\t${ref}`) return
   throw new GitError(
-    `The branch ${branch} exists on origin, and the branch of the folder does not track it, so a push would move a branch of someone else. Make a branch with another name with \`git switch -c <name>\`, then call open again.`,
+    `The branch ${branch} exists on origin, and the branch of the folder does not track it, so a push would move a branch of someone else. Make a branch with another name with \`git switch -c <name>\`, then try again.`,
   )
 }
 
@@ -516,7 +538,7 @@ async function push(bare: Bare, { url, branch }: Push, sha: string) {
     /\[rejected\]|non-fast-forward|fetch first|\[remote rejected\]/i.test(said)
   ) {
     throw new GitError(
-      `The remote refused the push of ${branch}: it has commits that this branch lacks, or a rule of the repository blocks it. Pull or rebase, then call open again. The runner never forces a push.`,
+      `The remote refused the push of ${branch}: it has commits that this branch lacks, or a rule of the repository blocks it. Pull or rebase, then try again. The runner never forces a push.`,
     )
   }
   throw new GitError(
@@ -633,6 +655,7 @@ export async function pushBranch(request: Push) {
       "git could not read the commit and object directory of the folder.",
     )
   }
+  if (request.head !== undefined && sha !== request.head) throw new HeadMoved()
   const objects = await objectStore(folder, paths.out).catch(() => null)
   if (objects === null) {
     throw new GitError(
@@ -659,6 +682,12 @@ export async function pushBranch(request: Push) {
       bare,
     )
     if (headInCopy.code !== 0) throw new GitError(MISSING_OBJECTS)
+    // A ref at the commit gives the fetch of the base a local tip. With no
+    // ref, its connectivity check walks every object of the copy, and when
+    // the base tip is not in the copy, it offers the remote no commit, so
+    // the remote sends the whole history.
+    const pinned = await git(dir, ["update-ref", PUSH_TIP, sha], bare)
+    if (pinned.code !== 0) throw new GitError(MISSING_OBJECTS)
 
     base = await request.checkedBase()
     if (!isBranchName(base)) {
@@ -667,7 +696,7 @@ export async function pushBranch(request: Push) {
     await checkRemoteBranch(bare, request, sha)
     if (!(await hasChanges(bare, request.url, base, sha))) {
       throw new GitError(
-        `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
+        `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then try again.`,
       )
     }
     await push(bare, request, sha)

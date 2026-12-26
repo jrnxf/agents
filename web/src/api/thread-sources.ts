@@ -56,17 +56,26 @@ export function fakeSource(): Promise<FakeSource> {
   return Promise.reject(new Error("A production build has no fake source."))
 }
 
-/** A request of the protocol client, sent to the runner through the bridge. */
-export async function toBridge(request: Request): Promise<Response> {
-  const url = new URL(request.url)
-  const read = request.method === "GET" || request.method === "HEAD"
-  return fetch(`${APP_ORIGIN}${BRIDGE_PATH}${url.pathname}${url.search}`, {
-    method: request.method,
-    headers: request.headers,
-    signal: request.signal,
-    ...(read ? {} : { body: await request.arrayBuffer() }),
-  })
+/**
+ * Sends each request of a protocol client to the same path and query under
+ * `base`: the bridge of the runner, the hub of the shell, or the origin of
+ * the page for its hub.
+ */
+export function sendTo(base: string): (request: Request) => Promise<Response> {
+  return async (request) => {
+    const url = new URL(request.url)
+    const read = request.method === "GET" || request.method === "HEAD"
+    return fetch(`${base}${url.pathname}${url.search}`, {
+      method: request.method,
+      headers: request.headers,
+      signal: request.signal,
+      ...(read ? {} : { body: await request.arrayBuffer() }),
+    })
+  }
 }
+
+/** A request of the protocol client, sent to the runner through the bridge. */
+export const toBridge = sendTo(`${APP_ORIGIN}${BRIDGE_PATH}`)
 
 /**
  * Which sources the window reads, by where it runs. `hub` says that the

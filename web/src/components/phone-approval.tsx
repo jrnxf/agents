@@ -16,13 +16,8 @@ import { ApiRequestError } from "@/api/client"
 import { useAgents, useAnswerApproval, useRowEnd, useRun } from "@/api/queries"
 import { runChanged } from "@/api/run-changed"
 import { useRunStream } from "@/api/sse"
-import {
-  formatAmount,
-  liveTotals,
-  runStateOf,
-  workedMs,
-} from "@/api/transcript"
-import { runStatusOf } from "@/api/view"
+import { liveTotals, runStateOf, workedMs } from "@/api/transcript"
+import { formatCost, runStatusOf } from "@/api/view"
 import { ApprovalBody } from "@/components/chat/approval-card"
 import { ChangesReviewDialog } from "@/components/review/changes-review"
 import { Counts } from "@/components/review/parts"
@@ -236,7 +231,7 @@ function waitLine(run: ApiRun, stream: RunStream): string {
     active >= 1000 ? `${formatDuration(active / 1000)} active` : null,
     cost > 0
       ? // The cost of a run on the plan is an estimate at API prices.
-        `${formatAmount(cost)} ${run.pool === "api" ? "so far" : "at API prices"}`
+        `${formatCost(cost)} ${run.pool === "api" ? "so far" : "at API prices"}`
       : null,
   ].filter((part) => part !== null)
   const waits = "The run waits until you answer."
