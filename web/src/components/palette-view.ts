@@ -24,13 +24,19 @@ import { newThreadPage, screens, settingsScreen } from "@/components/nav"
 import type { KeyId } from "@/lib/keys"
 
 /** A "Go to" item that is not a route: the shell does it. */
-export type PaletteAction = "full-list" | "needs-you" | "archived"
+export type PaletteAction =
+  | "full-list"
+  | "needs-you"
+  | "archived"
+  | "settings"
+  | "machines"
+  | "usage"
+  | "repositories"
 
 /** The routes of the "Go to" group (spec 5.15). */
 export type GoToRoute =
   | (typeof screens)[keyof typeof screens]["to"]
   | typeof newThreadPage.to
-  | typeof settingsScreen.to
 
 export type GoTo = {
   id: string
@@ -42,7 +48,7 @@ export type GoTo = {
 
 /**
  * The "Go to" group, in its order (spec 5.11): the four of the owner's
- * mocks, the Workspace screens, the routes that left the sidebar, and last
+ * mocks, the Agents screen and the sections of the settings dialog, the routes that left the sidebar, and last
  * the Archived view. The screens come from the one list of `nav.ts`. The
  * keys task (issue 11) takes this table over with the key table.
  */
@@ -56,10 +62,21 @@ export const goToTable: readonly GoTo[] = [
   { id: "needs-you", label: "Needs you", icon: InboxIcon, action: "needs-you" },
   screens.agents,
   { ...newThreadPage, key: "new-thread" },
-  screens.machines,
-  screens.usage,
-  screens.repositories,
-  { ...settingsScreen, key: "settings" },
+  // The settings dialog opens over the page, each row at its section
+  // (settings dialog spec 5.2).
+  ...(["machines", "usage", "repositories"] as const).map((id): GoTo => ({
+    id: screens[id].id,
+    label: screens[id].label,
+    icon: screens[id].icon,
+    action: id,
+  })),
+  {
+    id: settingsScreen.id,
+    label: settingsScreen.label,
+    icon: settingsScreen.icon,
+    key: "settings",
+    action: "settings",
+  },
   screens.runs,
   screens["known-issues"],
   screens.schedule,

@@ -1189,6 +1189,7 @@ describe("threadTurns", () => {
     ).toEqual({
       text: "Steer d2 got no answer from Claude Code.",
       retry: true,
+      unapproved: false,
     })
     // An API error of Claude Code comes as the text of the result.
     expect(
@@ -1258,7 +1259,7 @@ describe("threadTurns", () => {
       clock,
     })
     expect(two.map((t) => t.failed)).toEqual([
-      { text: "No result.", retry: false },
+      { text: "No result.", retry: false, unapproved: false },
       null,
     ])
   })

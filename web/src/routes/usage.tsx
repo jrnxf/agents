@@ -1,4 +1,4 @@
-// The Usage screen of the Workspace (desktop shell spec 5.13): a meter for
+// The Usage section of the settings dialog (desktop shell spec 5.13): a meter for
 // the 5-hour window and the week of the plan, one for the API credits, and
 // the spend of each agent against its budget. It reads the host API
 // (`/api/usage`). A window with a runner adds "This Mac": each plan window of

@@ -34,6 +34,7 @@ import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
 import { taskThreads } from "./fixtures/tasks"
 import { untitled } from "./fixtures/untitled"
+import { gitCommandsModule } from "./git-commands"
 import { problem, type FakeModule } from "./http"
 import { infoModule } from "./info"
 import { limitsModule } from "./limits"
@@ -72,6 +73,8 @@ const modules: FakeModule[] = [
   acpAgentsModule,
   // The repository list and the trust marks (thread screens issue 12).
   repositoriesModule,
+  // The approvals of the git shell settings (runner spec 5.11).
+  gitCommandsModule,
 ]
 
 /** The fixture threads. */

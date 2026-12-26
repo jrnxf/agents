@@ -1,14 +1,14 @@
 // The thin sidebar (desktop shell spec 5.7): the top row, the search row,
-// the "Needs you" row, the threads grouped by repository, and the
-// Workspace foot. It reads the shared thread list (`@/app/thread-list`).
+// the "Needs you" row, the threads grouped by repository, and the foot
+// with Settings and the quota. It reads the shared thread list (`@/app/thread-list`).
 //
 // The slots: later tasks fill them and change nothing else here.
 // - `banner`: a line or a banner under the search row, over the list (the
 //   runner states, spec 5.5).
 // - `rowActions`: the actions at the right of a row (the row menu, 5.17).
-// - `foot`: rows over the Workspace row (the update row, 5.21).
-// - `workspaceMeta`: the meta at the right of the Workspace row (the
-//   quota, 5.12).
+// - `foot`: rows over the Settings row (the update row, 5.21).
+// - `quota`: the quota at the right of the Settings row, which opens Usage
+//   (settings dialog spec 5.2).
 // - `muted`: a row keeps its last state with a muted mark (the runner
 //   states, 5.5).
 // - `quiet`: the banner says why the list is empty, so "No threads yet."
@@ -74,11 +74,11 @@ import {
   useRowCommands,
   type FullList,
 } from "@/components/full-list"
-import { type WorkspacePath } from "@/components/nav"
 import { PlaceChip } from "@/components/place-chip"
 import { profileMark, ProfileWaitRows } from "@/components/profile-wait-rows"
 import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
+import { useSettings } from "@/components/settings/use-settings"
 import { ShownText } from "@/components/shown-text"
 import { TaskMark } from "@/components/task-mark"
 import {
@@ -100,7 +100,7 @@ export type SidebarSlots = {
   banner?: React.ReactNode
   rowActions?: (thread: ListThread) => React.ReactNode
   foot?: React.ReactNode
-  workspaceMeta?: React.ReactNode
+  quota?: React.ReactNode
   muted?: (thread: ListThread) => boolean
   quiet?: boolean
 }
@@ -925,15 +925,13 @@ function estimateOf(item: ListItem | undefined): number {
   return 36
 }
 
-/** A row of the nav: "Needs you", "Workspace", and the rows of the foot slot. */
+/** A row of the nav: "Needs you", "Settings", and the rows of the foot slot. */
 export const navRow =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui text-foreground outline-none hover:bg-sidebar-accent/60 focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-sidebar-accent data-active:bg-sidebar-accent [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
 
 export function ThinSidebar({
   selectedThread,
   agent,
-  workspace,
-  workspaceActive,
   needsOnly,
   onNeedsOnly,
   slots = {},
@@ -946,10 +944,6 @@ export function ThinSidebar({
   selectedThread: string | undefined
   /** The agent of the open page, for the new thread form. */
   agent: string | undefined
-  /** The Workspace screen that the Workspace row opens. */
-  workspace: WorkspacePath
-  /** A Workspace screen is open. */
-  workspaceActive: boolean
   /** The "Needs you" filter is on. The shell holds it, so the palette sets it. */
   needsOnly: boolean
   onNeedsOnly: (on: boolean) => void
@@ -965,6 +959,7 @@ export function ThinSidebar({
   className?: string
 }) {
   const snapshot = useThreadListSnapshot()
+  const settings = useSettings()
   const { folds, toggle } = useFolds(FOLDS_KEY)
   const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
   const groupOrder = useGroupOrder()
@@ -1788,21 +1783,21 @@ export function ThinSidebar({
         className="flex shrink-0 flex-col gap-0.5 border-t p-2"
       >
         {slots.foot}
-        <Link
-          to={workspace}
-          onClick={onNavigate}
-          data-slot="workspace-row"
-          data-active={workspaceActive || undefined}
-          className={navRow}
-        >
-          <Settings2Icon aria-hidden />
-          Workspace
-          {slots.workspaceMeta !== undefined && (
-            <span className="ml-auto flex items-center">
-              {slots.workspaceMeta}
-            </span>
-          )}
-        </Link>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-slot="settings-row"
+            onClick={() => {
+              onNavigate?.()
+              settings.open()
+            }}
+            className={cn(navRow, "min-w-0 flex-1")}
+          >
+            <Settings2Icon aria-hidden />
+            Settings
+          </button>
+          {slots.quota}
+        </div>
       </div>
     </div>
   )

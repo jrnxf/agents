@@ -11,7 +11,7 @@ import type { Database } from "bun:sqlite"
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite"
 
 /** The schema version that this code reads and writes. */
-export const SCHEMA_VERSION = 16
+export const SCHEMA_VERSION = 17
 
 /**
  * The oldest SQLite that the steps run on: version 1 makes `STRICT` tables
@@ -369,6 +369,26 @@ const VERSION_16 = `
 ALTER TABLE repositories ADD COLUMN setup_hash TEXT;
 `
 
+// Version 17: the approvals of the git shell settings of a repository
+// (runner spec 5.11). A row approves one exact text of one key in one config
+// file, at its real absolute path, and `files` pins the content of each path
+// of the command that a thread can write. To go back to version 16: `DROP
+// TABLE approved_commands; PRAGMA user_version = 16;`. A step runs by its
+// place in STEPS, so a dev store from an earlier build of this branch, when
+// this step had another number, skipped the step of main that took that
+// number. Delete such a store: it opens, but it is broken.
+const VERSION_17 = `
+CREATE TABLE IF NOT EXISTS approved_commands (
+  id TEXT PRIMARY KEY NOT NULL,
+  file TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  approved_at INTEGER NOT NULL,
+  files TEXT NOT NULL,
+  UNIQUE (file, key, value)
+) STRICT;
+`
+
 /**
  * The `repositories` table as version 14 made it. A step writes the columns
  * of its own version: Drizzle names each column of a table in an insert, and
@@ -451,6 +471,7 @@ const STEPS: Step[][] = [
   [VERSION_14_TABLE, markFirstFolders],
   [VERSION_15],
   [VERSION_16],
+  [VERSION_17],
 ]
 
 /**

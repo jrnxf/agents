@@ -1,6 +1,6 @@
 // The rows of the Repositories screen, from the thread list, the runner's
 // folders and two reads of the host with no Podman (desktop shell spec 5.12 and 5.13). The screen and
-// the count of its Workspace row both call `useRepositoryRows`, so the count
+// the count of its section in the settings dialog both call `useRepositoryRows`, so the count
 // is the number of rows that the screen shows (issue 22). The images of the
 // rows need Podman, so only the screen reads them, and a row shows its
 // image when that read answers.

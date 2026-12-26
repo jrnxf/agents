@@ -98,13 +98,18 @@ function AlertDialogFooter({
 
 function AlertDialogMedia({
   className,
+  tone = "default",
   ...props
-}: React.ComponentProps<"div">) {
+}: React.ComponentProps<"div"> & {
+  /** `attn`: a question that guards this Mac, as the git command approval. */
+  tone?: "default" | "attn"
+}) {
   return (
     <div
       data-slot="alert-dialog-media"
       className={cn(
-        "mb-2 inline-flex size-10 items-center justify-center rounded-md bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
+        "mb-2 inline-flex size-10 items-center justify-center rounded-md sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
+        tone === "attn" ? "bg-attn-soft text-attn" : "bg-muted",
         className,
       )}
       {...props}

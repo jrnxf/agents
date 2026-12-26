@@ -1,5 +1,5 @@
 // What the app shows of the plan limits of this Mac (more drivers spec 5.8),
-// from `GET /v1/limits` of the runner: the quota of the Workspace row, the
+// from `GET /v1/limits` of the runner: the quota of the sidebar foot, the
 // "This Mac" meters of Usage and the limit line of the composer.
 import { providerLabelOf } from "@jrnxf/tiller/chat/client"
 
@@ -137,7 +137,7 @@ export function codexSignInLine(
 }
 
 /**
- * The quota of the Workspace row with no hub: the weekly window of the
+ * The quota of the sidebar foot with no hub: the weekly window of the
  * provider with the highest use, "Codex 41% of week". The bar has room for
  * one number, and the weekly window stops work for longer than the 5h one.
  * Null with no current weekly window, so the bar never shows a false 0%.
@@ -162,7 +162,7 @@ export function quotaOfLimits(
     percent,
     atCeiling: top.window.status === "rejected",
     label: `${name} ${percent}% of week`,
-    // The Workspace row has room for the bar and "100%" only, so the
+    // The sidebar foot has room for the bar and "100%" only, so the
     // provider and the week are in the title.
     barLabel: `${percent}%`,
     title: `${name} weekly limit: ${percent}% used. It resets ${resetLabel(top.window.resetsAt * 1000)}.`,

@@ -316,6 +316,7 @@ describe("the store", () => {
     side.exec("DROP TABLE repository_settings")
     side.exec("DROP TABLE acp_agents")
     side.exec("DROP TABLE runner_receipts")
+    side.exec("DROP TABLE approved_commands")
     side.exec("DROP INDEX entries_turn")
     side.exec("PRAGMA user_version = 1")
     side.close()
@@ -330,7 +331,9 @@ describe("the store", () => {
     const id = again.runnerId()
     expect(id).toMatch(/^[0-9a-f-]{36}$/)
     open.pop()?.close()
-    expect(store(at).runnerId()).toBe(id)
+    const last = store(at)
+    expect(last.runnerId()).toBe(id)
+    expect(last.approvedCommands.list()).toEqual([])
   })
 
   // An older runner must leave a newer store as it is: the schema version is

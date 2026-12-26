@@ -34,16 +34,10 @@ import {
 } from "./update"
 
 /**
- * The Workspace screens of the Go menu, in the order of the web UI
- * (`workspacePaths` of web/src/components/nav.ts).
+ * The screens of the Go menu: Agents only. The sections of the settings
+ * dialog open from ⌘, and the palette (settings dialog spec 5.2).
  */
-export const GO_SCREENS = [
-  { label: "Agents", path: "/agents" },
-  { label: "Machines", path: "/machines" },
-  { label: "Usage", path: "/usage" },
-  { label: "Repositories", path: "/repositories" },
-  { label: "Settings", path: "/settings" },
-] as const
+export const GO_SCREENS = [{ label: "Agents", path: "/agents" }] as const
 
 /** What the menus do. A test gives its own. */
 export type MenuActions = {

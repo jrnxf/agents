@@ -212,7 +212,7 @@ test("a folder that the runner cannot find starts no thread", async () => {
 test("Add a repository sets the runner's mark and shows the folder", async () => {
   const added = "/home/user/code/added-repo"
   await dialogGives(added)
-  await page.goto("app://app/repositories")
+  await page.goto("app://app/?settings=repositories")
   await page.locator("[data-slot=add-repository]").click()
   const trust = page.locator("[data-slot=add-repository-trust]")
   await expect(trust).toContainText(added)

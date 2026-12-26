@@ -1,7 +1,7 @@
-// The repository page of the Repositories screen (desktop shell spec 5.14,
-// issue 10, items 3, 6 and 7): where the new threads of one repository run,
+// The repository detail of the settings dialog (desktop shell spec 5.14,
+// issue 10, items 3, 6 and 7, and settings dialog spec 4): where the new threads of one repository run,
 // its override of "resume a cut turn", and the default mode of its new
-// threads. A folder with no repository has no page: its new threads follow
+// threads. A folder with no repository has no detail: its new threads follow
 // "Where a new thread runs" and the default mode of the provider.
 import {
   CLAUDE_PROVIDER,
@@ -11,8 +11,6 @@ import {
   withRepositorySettings,
   type RepositorySettings,
 } from "@jrnxf/tiller/chat/client"
-import { Link } from "@tanstack/react-router"
-import { ChevronRightIcon } from "lucide-react"
 
 import {
   HOST_SPEAKS,
@@ -26,7 +24,6 @@ import {
   RunnerSettingsFailed,
   useSavedRunnerSettings,
 } from "@/components/mac-settings"
-import { PageHeader } from "@/components/page"
 import { useRunnerView } from "@/components/runner-state"
 import {
   ChoiceControl,
@@ -43,7 +40,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { WorkspaceColumn } from "@/components/workspace/parts"
 
 const DEFAULT = "default-of-app"
 
@@ -195,41 +191,20 @@ function ModeRow({ repository }: { repository: string }) {
   )
 }
 
-/** The settings of one repository, by its `owner/name`. */
-export function RepositorySettingsScreen({
+/**
+ * The settings of one repository, by its `owner/name`: the body of its
+ * detail in the settings dialog (settings dialog spec 4).
+ */
+export function RepositorySettingsGroups({
   repository,
 }: {
   repository: string
 }) {
   return (
-    <div
-      data-screen="repository-settings"
-      className="flex h-full min-h-0 flex-col"
-    >
-      <PageHeader
-        title={
-          <span className="flex items-center gap-1">
-            <Link
-              to="/repositories"
-              className="text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
-            >
-              Repositories
-            </Link>
-            <ChevronRightIcon
-              aria-hidden
-              className="size-3.5 text-muted-foreground"
-            />
-            <span className="font-mono text-sm">{repository}</span>
-          </span>
-        }
-      />
-      <WorkspaceColumn className="flex flex-col gap-5">
-        <SettingsGroup label="New threads" data-slot="repository-new-threads">
-          <RunsOnRow repository={repository} />
-          <ModeRow repository={repository} />
-          <ResumeRow repository={repository} />
-        </SettingsGroup>
-      </WorkspaceColumn>
-    </div>
+    <SettingsGroup label="New threads" data-slot="repository-new-threads">
+      <RunsOnRow repository={repository} />
+      <ModeRow repository={repository} />
+      <ResumeRow repository={repository} />
+    </SettingsGroup>
   )
 }

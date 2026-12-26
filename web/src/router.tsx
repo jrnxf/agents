@@ -12,12 +12,9 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
-import { devicesQuery } from "@/api/access"
-import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
-import { startPlanLimits } from "@/api/limits"
 import { appChooseFolder, appSettings } from "@/api/new-thread-ports"
 import {
   chipAgents,
@@ -37,11 +34,9 @@ import {
   agentsQuery,
   findingsQuery,
   threadFeedQuery,
-  machineQuery,
   queryClient,
   recentQuery,
   repositoriesQuery,
-  repositoryMarksQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -63,12 +58,11 @@ import {
   TicketsScreenSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
-import { pushKeyQuery } from "@/components/notifications-setting"
 import { PageHeader, ScreenError } from "@/components/page"
 import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
-// The Workspace (desktop shell issue 09): its screens, and the gate that
-// keeps the shell from reading the host API.
+// The gate that keeps the shell from reading the host API (desktop shell
+// issue 09).
 import { hostLoader, hostScreen } from "@/components/workspace/parts"
 import { readFeedDisplay } from "@/hooks/use-feed-display"
 import { isPhoneNow, useIsPhone } from "@/hooks/use-media-query"
@@ -83,23 +77,18 @@ import {
 import { AgentsScreen, AgentsSkeleton } from "@/routes/agents"
 import { ApprovalPage } from "@/routes/approval"
 import { KnownIssuesScreen } from "@/routes/known-issues"
-import { MachinesScreen, MachinesSkeleton } from "@/routes/machines"
 import { NewThreadScreen } from "@/routes/new-thread"
 import {
   ProtocolNewThreadPage,
   ProtocolNewThreadSkeleton,
 } from "@/routes/protocol-new-thread"
 import { ProtocolThreadPage, ThreadPending } from "@/routes/protocol-thread"
-import { RepositoriesScreen } from "@/routes/repositories"
 import { RepositoryProfileScreen } from "@/routes/repository-profile"
-import { RepositorySettingsScreen } from "@/routes/repository-settings"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
-import { SettingsScreen } from "@/routes/settings"
 import { PAIR_PATH, SignInPage } from "@/routes/sign-in"
 import { TicketsScreen } from "@/routes/tickets"
-import { UsageRoute, UsageSkeleton } from "@/routes/usage"
 
 // A page of the hub with no valid cookie shows the sign-in page in place of
 // its screen, at its own URL (sign-in spec 5.5). The shell reads no host, so
@@ -127,6 +116,10 @@ const signInRoute = createRoute({
 const shellRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "shell",
+  // The place of the settings dialog over any page of the shell (settings
+  // dialog spec 5.1).
+  validateSearch: (search: Record<string, unknown>): { settings?: string } =>
+    typeof search.settings === "string" ? { settings: search.settings } : {},
   component: Shell,
 })
 
@@ -591,24 +584,22 @@ const threadRoute = createRoute({
   },
 })
 
+// Machines, Repositories and Usage open in the settings dialog (settings
+// dialog spec 5.1). Each old path opens its section over the new thread
+// page, with its query, so a bookmark or a push link still lands there.
+function toSettings(place: string, location: ParsedLocation): never {
+  throw redirect({
+    to: "/",
+    search: { ...location.search, settings: place },
+    hash: location.hash,
+    replace: true,
+  })
+}
+
 const usageRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/usage",
-  // The limits of this Mac and the provider list start with the screen, and
-  // the screen does not wait for them (more drivers issue 10).
-  loader: () => {
-    startPlanLimits(queryClient)
-    return hostLoader(() => queryClient.ensureQueryData(usageQuery))()
-  },
-  pendingComponent: UsageSkeleton,
-  errorComponent: ({ error }) => (
-    <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Usage" />
-      <ScreenError error={error} what="the usage" missing="No usage found." />
-    </div>
-  ),
-  // The shell shows the plan limits of this Mac (more drivers issue 10).
-  component: UsageRoute,
+  beforeLoad: ({ location }) => toSettings("usage", location),
 })
 
 // T48 builds these three screens. Until then each one has its header and
@@ -708,46 +699,21 @@ const scheduleRoute = createRoute({
   component: hostScreen("Schedule", ScheduleScreen),
 })
 
-// The Machines screen (desktop shell spec 5.13): This Mac in the shell, and
-// the host when the app reads the host API.
 const machineRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/machines",
-  loader: () =>
-    readsHost ? queryClient.ensureQueryData(machineQuery) : undefined,
-  pendingComponent: MachinesSkeleton,
-  errorComponent: ({ error }) => (
-    <div className="flex h-full min-h-0 flex-col">
-      <PageHeader title="Machines" />
-      <ScreenError
-        error={error}
-        what="the machine"
-        missing="No machine data found."
-      />
-    </div>
-  ),
-  component: MachinesScreen,
+  beforeLoad: ({ location }) => toSettings("machines", location),
 })
 
-// The loader waits up to 100ms for the reads of the lower groups too.
-async function loadSettingsReads(client: typeof queryClient): Promise<void> {
-  if (!readsHost) return
-  const reads = Promise.allSettled([
-    client.ensureQueryData(devicesQuery),
-    client.ensureQueryData(repositoryMarksQuery),
-    client.ensureQueryData(pushKeyQuery),
-  ])
-  await Promise.race([reads, new Promise((ok) => setTimeout(ok, 100))])
-}
-
-// The settings live in this browser. The loader waits a moment for the ACP
-// agents of the runner, and never long enough for a pending screen.
+// Settings open in a dialog over the page (settings dialog spec 5.1). The
+// old path opens it at General over the new thread page, so a bookmark or
+// the deep link `tiller://settings` still opens it.
 const settingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/settings",
-  loader: () =>
-    Promise.all([loadAcpAgents(queryClient), loadSettingsReads(queryClient)]),
-  component: SettingsScreen,
+  beforeLoad: () => {
+    throw redirect({ to: "/", search: { settings: "general" }, replace: true })
+  },
 })
 
 // The run profile of a repository (run profile spec 3.2). Each load reads
@@ -798,10 +764,7 @@ const approveRoute = createRoute({
 // The old paths of the moved screens send the owner to the new ones, so a
 // link in a push or a bookmark still opens its screen, with its query and
 // its hash.
-function movedTo(
-  path: "/agents" | "/machines",
-  location: ParsedLocation,
-): never {
+function movedTo(path: "/agents", location: ParsedLocation): never {
   throw redirect({
     to: path,
     search: location.search,
@@ -819,15 +782,13 @@ const overviewMovedRoute = createRoute({
 const machineMovedRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/machine",
-  beforeLoad: ({ location }) => movedTo("/machines", location),
+  beforeLoad: ({ location }) => toSettings("machines", location),
 })
 
-// The Repositories screen (desktop shell spec 5.13). It reads nothing more
-// than the sidebar does, so it has no loader.
 const repositoriesRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/repositories",
-  component: RepositoriesScreen,
+  beforeLoad: ({ location }) => toSettings("repositories", location),
 })
 
 const shellTableRoutes = [
@@ -867,15 +828,12 @@ const phoneNewThreadRoute = createRoute({
 // --- End of the phone home list block ---------------------------------------
 
 // --- The settings screens: desktop shell issue 10 ---------------------------
-// The settings of one repository live in the app and on the runner, so the
-// page has nothing to load from the host.
+// The settings of one repository are its detail in the settings dialog.
 const repositorySettingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/repositories/$owner/$name/settings",
-  component: function RepositorySettingsRoute() {
-    const { owner, name } = repositorySettingsRoute.useParams()
-    return <RepositorySettingsScreen repository={`${owner}/${name}`} />
-  },
+  beforeLoad: ({ location, params }) =>
+    toSettings(`repositories/${params.owner}/${params.name}`, location),
 })
 
 const settingsScreenRoutes = [repositorySettingsRoute] as const
@@ -945,6 +903,13 @@ declare module "@tanstack/history" {
      * pick, so a second hit of the open thread jumps again.
      */
     openAt?: { seq: number; key: string }
+    /**
+     * The entries that the settings dialog pushed, up to this one
+     * (components/settings/use-settings): its close goes back that many.
+     */
+    settingsDepth?: number
+    /** Whether the entry under this one shows the settings dialog too. */
+    settingsBelow?: boolean
   }
 }
 

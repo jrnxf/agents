@@ -836,16 +836,27 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     }
   }
   if (trust.kind === "commands") {
-    // The text names each key and its file, never the command.
-    const shown = fitting(trust.settings)
-    const left = trust.settings.length - shown.length
+    // The text names each key and its file, never the command or the file it
+    // runs. A setting that git can run from a file of the work tree cannot be
+    // approved, so those come first.
+    const open = trust.settings.filter((one) => one.state !== "approved")
+    const blocked = open.filter((one) => one.state === "blocked")
+    const changed = open.filter((one) => one.state === "changed")
+    const state =
+      blocked.length > 0
+        ? "blocked"
+        : changed.length === open.length
+          ? "changed"
+          : "new"
+    const settings = blocked.length > 0 ? blocked : open
+    const shown = fitting(settings)
+    const left = settings.length - shown.length
     const keys = keysOf(shown)
     const one = keys.length + left === 1
-    const what =
+    const named =
       shown.length === 0
         ? `${left} git ${one ? "setting" : "settings"}`
-        : `The git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
-    const runs = one ? "runs a shell command" : "run shell commands"
+        : `git ${one ? "setting" : "settings"} ${listed(left === 0 ? keys : [...keys, `${left} more`])}`
     const remove =
       shown.length === 0
         ? `the lines of ${one ? "that setting" : `those ${left} settings`}`
@@ -861,10 +872,13 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
       left === 0
         ? ""
         : " Run git config --show-origin --list to see each line with its file."
-    return {
-      code: REFUSAL.gitCommandUnapproved,
-      message: `${what} of this repository ${runs} that the runner does not read. Remove ${remove}.${more}`,
-    }
+    const what =
+      state === "blocked"
+        ? `The ${named} of this repository cannot be approved. Remove ${remove}.`
+        : state === "changed"
+          ? `A file that the ${named} of this repository ${one ? "runs" : "run"} changed after your approval. Approve it again on the Mac, or remove ${remove}.`
+          : `The ${named} of this repository ${one ? "runs a shell command that needs" : "run shell commands that need"} your approval. Approve ${one ? "it" : "them"} on the Mac, or remove ${remove}.`
+    return { code: REFUSAL.gitCommandUnapproved, message: `${what}${more}` }
   }
   const { settings, file } = trust
   const writer = quotedName(trust.writer)
@@ -1583,6 +1597,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     await stopSetup()
     // A dev server never ends by itself.
     await driver?.endTasks().catch(() => undefined)
+    // The checks below run git, and the snapshot runs `git add` and so the
+    // filters of the config: a folder that the trust rule refuses keeps its
+    // files, with no git run.
+    const trust = options.repositories.trusted(row.folder, ownWorktree)
+    if (trust.kind !== "trusted") {
+      console.log(
+        `The worktree ${row.folder} of the thread ${thread} stays: ${trustRefusal(trust).message}`,
+      )
+      return writeUpdate(command, event, { archived: true })
+    }
     const tooMuch = await cannotKeep(row.folder).catch((error: unknown) =>
       error instanceof Error ? error.message : String(error),
     )
@@ -1681,6 +1705,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     row: StoredWorktree,
   ): Promise<Receipt> {
     const place = facts.place.folder ?? row.folder
+    // The steps below run git in the main checkout, and the checkout runs
+    // the filters of its config: a repository that the trust rule refuses
+    // gets no git run. The rule of a worktree with no folder is the one of
+    // its main checkout.
+    const trust = options.repositories.trusted(row.folder, row)
+    if (trust.kind !== "trusted") {
+      const receipt = refused(command, trustRefusal(trust))
+      keepReceipt(command, receipt)
+      return receipt
+    }
     // A folder that the owner removed is still listed until a prune.
     await pruneWorktrees(row.main).catch(() => undefined)
     // A crash after the removal and before the row write leaves only the
@@ -2071,13 +2105,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     })
   }
 
-  function changesField(): Pick<ThreadState, "changes"> {
+  function changesField(): Pick<ThreadState, "changes" | "changesError"> {
     const now = changes.current()
     if (now === null) return {}
+    // Only next to `changes` (spec 5.3).
+    const failure = changes.failure()
+    const error = failure === null ? {} : { changesError: { ...failure } }
     // With no owner git, the app shows no git step (owner git spec 5.2).
-    if (now === "reading" || options.git !== undefined) return { changes: now }
+    if (now === "reading" || options.git !== undefined) {
+      return { changes: now, ...error }
+    }
     const { ahead: _ahead, head: _head, ...rest } = now
-    return { changes: rest }
+    return { changes: rest, ...error }
   }
 
   function commandsField(): Pick<ThreadState, "commands"> {

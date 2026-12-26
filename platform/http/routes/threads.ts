@@ -863,6 +863,11 @@ function ownerOf(row: CopyListRow, open: boolean): ThreadOwner {
   }
 }
 
+/** The gap fields as a copy row holds them: a fold from before the spend has none. */
+type StoredGaps = Omit<SummaryFacts, "spent"> & {
+  spent?: SummaryFacts["spent"]
+}
+
 /**
  * The summary of a copy for a client of the hub. The gap fields come from
  * the fold of the copy (spec 5.6), and not from the summary of the runner,
@@ -877,7 +882,7 @@ export function copySummary(
   const { copy } = row
   const summary = copy.summary as ThreadSummary
   const gaps =
-    (copy.gaps as SummaryFacts | null) ??
+    (copy.gaps as StoredGaps | null) ??
     (copy.seq === 0 ? NO_SUMMARY_FACTS : null)
   return {
     ...summary,
@@ -888,6 +893,8 @@ export function copySummary(
           lastResult: gaps.lastResult,
           lastCardAnswer: gaps.lastCardAnswer,
           limit: gaps.limit,
+          // A fold from before the spend has none: the runner's stays.
+          ...(gaps.spent === undefined ? {} : { spent: gaps.spent }),
         }),
     ...(copy.stateSince === null ? {} : { stateSince: copy.stateSince }),
     seenSeq: Math.max(row.seen ?? 0, summary.seenSeq ?? 0),

@@ -23,23 +23,25 @@
 // no read: `HEAD`, the index and the refs start one through watchers of the
 // git folders, which are outside the work tree in a linked worktree.
 import {
+  type ChangesError,
   PLACE_FILES_CAP,
   type PlaceChanges,
   type PlaceFile,
 } from "@jrnxf/tiller/chat/protocol"
-import { constants, watch, type FSWatcher } from "node:fs"
+import { constants, realpathSync, watch, type FSWatcher } from "node:fs"
 import {
   access,
   copyFile,
   lstat,
   mkdtemp,
   open,
+  realpath,
   rename,
   rm,
   stat,
   utimes,
 } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -102,10 +104,13 @@ const BASE_REFS = [
   "refs/heads/master",
 ]
 
+/** The text of the timeout of a read. */
+const TOO_LONG = "The read of the changes took too long."
+
 /** A read that took longer than its limit. */
 export class ChangesTimeout extends Error {
   constructor() {
-    super("The read of the changes took too long.")
+    super(TOO_LONG)
   }
 }
 
@@ -267,9 +272,7 @@ function hookList(
     listed = gitOnce(cwd, HOOK_LIST, signal, undefined, env, names).then(
       (run) => {
         // 1: no hook key.
-        if (run.code !== 0 && run.code !== 1) {
-          throw new Error(`git config ended with code ${run.code}.`)
-        }
+        if (run.code !== 0 && run.code !== 1) ok(run, "config")
         return names.end()
       },
     )
@@ -280,7 +283,7 @@ function hookList(
 
 /**
  * One git call, with `SAFE_CONFIG` and the environment `env`. With `names`,
- * the stdout goes there and the stderr nowhere. With `bytes`, the stdout is
+ * the stdout goes there, not to `out`. With `bytes`, the stdout is
  * one char for each byte (latin1).
  */
 async function gitOnce(
@@ -300,7 +303,7 @@ async function gitOnce(
       signal,
       stdin: written ? "pipe" : (input ?? "ignore"),
       stdout: "pipe",
-      stderr: names === undefined ? "pipe" : "ignore",
+      stderr: "pipe",
       env,
     })
   let child: ReturnType<typeof start>
@@ -315,10 +318,12 @@ async function gitOnce(
     throw error
   }
   if (names !== undefined) {
+    // The stderr is read at once, so a long one never stops git.
+    const err = new Response(child.stderr).text()
     for await (const chunk of child.stdout) names.push(chunk)
-    const code = await child.exited
+    const [code, said] = await Promise.all([child.exited, err])
     if (signal.aborted) throw new ChangesTimeout()
-    return { code, out: "", err: "" }
+    return { code, out: "", err: said }
   }
   if (written && child.stdin !== undefined) {
     // Git can exit before it reads all of its input. The EPIPE is no crash.
@@ -338,18 +343,248 @@ async function gitOnce(
   return { code, out, err }
 }
 
+/** A git command that ended with a code that is not 0, and what git said. */
+export class GitFailed extends Error {
+  constructor(
+    readonly what: string,
+    readonly code: number,
+    /** The first line of git's message, uncut, or "" for none. */
+    readonly said: string,
+  ) {
+    super(`git ${what} ended with code ${code}.`)
+  }
+}
+
+/** The most characters of git's message that a failure keeps. */
+const SAID_CAP = 160
+
+/** A control character: git prints each byte of a path as it is. */
+// oxlint-disable-next-line no-control-regex -- the point is to drop them
+const CONTROL = /[\u0000-\u001f\u007f]/g
+
+/**
+ * The first `fatal:` or `error:` line of a git stderr, else its first line,
+ * with no `fatal:`, `error:` or `warning:` prefix and no control character.
+ * Uncut, so a match sees all of it.
+ */
+export function gitSaid(err: string): string {
+  const lines = err
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+  const line =
+    lines.find((each) => /^(fatal|error): /.test(each)) ?? lines[0] ?? ""
+  return line.replace(/^(fatal|error|warning): /, "").replace(CONTROL, " ")
+}
+
+/** Text cut to `SAID_CAP` characters. */
+function cut(text: string): string {
+  return text.length > SAID_CAP ? `${text.slice(0, SAID_CAP - 1)}…` : text
+}
+
+/**
+ * The most characters of git's message that a match reads. Far above
+ * `SAID_CAP`, so a normal line is read whole, and a long one cannot hold up
+ * the runner.
+ */
+const MATCH_CAP = 2048
+
+/**
+ * The places that the cause of a failed read must not show as they are:
+ * the folder and the home folder of the runner, each by its path and its
+ * real path, after links.
+ */
+export type HiddenRoots = {
+  readonly folders: readonly string[]
+  readonly homes: readonly string[]
+}
+
+/** The home folder of the runner and its real path, found once. */
+let runnerHomes: readonly string[] | null = null
+
+/** The roots of the runner, with the folder paths `folders`. Never throws. */
+export function runnerRoots(folders: readonly string[] = []): HiddenRoots {
+  if (runnerHomes === null) {
+    const homes: string[] = []
+    try {
+      const home = homedir()
+      homes.push(home)
+      homes.push(realpathSync.native(home))
+    } catch {
+      // No home, or no real path: the paths found so far.
+    }
+    runnerHomes = homes
+  }
+  return { folders, homes: runnerHomes }
+}
+
+/** A character that goes on with a file name. */
+const NAME_ON = /[\p{L}\p{N}_+-]/u
+
+/** True when a path part ends at `at`: the end, or no name goes on. */
+function partEnds(text: string, at: number): boolean {
+  const next = text.charAt(at)
+  if (next === ".") return !NAME_ON.test(text.charAt(at + 1))
+  return next === "" || !NAME_ON.test(next)
+}
+
+/**
+ * `text` with each exact spelling of `roots` swapped (thread protocol spec
+ * 5.3): the folder and a "/" for nothing, so a path in it reads relative
+ * ("src/a.ts"), the bare folder for "this folder", and the home folder for
+ * "~". The longest spelling wins where two start at one place, and a bare
+ * spelling counts only where its last part ends, so "/home/<name>/repo" is
+ * not the folder "/home/<name>/r". Plain text compares only, so no path or
+ * name can break a pattern, and every other character stays as git printed
+ * it.
+ */
+export function hidePaths(text: string, roots: HiddenRoots): string {
+  /** Each spelling, what it gives way to, and whether it is bare. */
+  const swaps = new Map<string, { to: string; bare: boolean }>()
+  const add = (spelling: string, to: string, bare: boolean) => {
+    if (spelling !== "" && !swaps.has(spelling)) {
+      swaps.set(spelling, { to, bare })
+    }
+  }
+  for (const folder of roots.folders) {
+    const path = folder.replace(/\/+$/, "")
+    if (path === "") continue
+    add(`${path}/`, "", false)
+    add(path, "this folder", true)
+  }
+  for (const home of roots.homes) add(home.replace(/\/+$/, ""), "~", true)
+  const order = [...swaps].toSorted(([a], [b]) => b.length - a.length)
+  let out = ""
+  let from = 0
+  let at = 0
+  while (at < text.length) {
+    const hit = order.find(
+      ([spelling, { bare }]) =>
+        text.startsWith(spelling, at) &&
+        (!bare || partEnds(text, at + spelling.length)),
+    )
+    if (hit === undefined) {
+      at++
+      continue
+    }
+    out += text.slice(from, at) + hit[1].to
+    at += hit[0].length
+    from = at
+  }
+  return out + text.slice(from)
+}
+
+/** The scope of a git config file, as the panel names it. */
+function configScope(path: string, roots: HiddenRoots): string {
+  if (/(^|\/)\.git\/(config|config\.worktree)$/.test(path)) {
+    return "the git config of this repo"
+  }
+  if (path.startsWith("/etc/") || path.endsWith("/etc/gitconfig")) {
+    return "the system git config"
+  }
+  if (/(^|\/)\.gitconfig$|(^|\/)git\/config$/.test(path)) {
+    return "the global git config"
+  }
+  return `the git config file ${hidePaths(path, roots)}`
+}
+
 /** Throws when a git command ended with a code that is not 0. */
-function ok(run: { code: number; out: string }, what: string): string {
+function ok(
+  run: { code: number; out: string; err?: string },
+  what: string,
+): string {
   if (run.code !== 0)
-    throw new Error(`git ${what} ended with code ${run.code}.`)
+    throw new GitFailed(what, run.code, gitSaid(run.err ?? ""))
   return run.out
+}
+
+/**
+ * The known refusals of git, as plain text, or null for another message.
+ * Each pattern matches the text of git 2.54.0.
+ */
+function knownRefusal(said: string, roots: HiddenRoots): string | null {
+  const config = /^bad config line (\d+) in (file|blob) (.+)$/.exec(said)
+  if (config !== null) {
+    const where =
+      config[2] === "blob"
+        ? "a git config blob"
+        : configScope(config[3] ?? "", roots)
+    // A config path of any length: cut as every other cause.
+    return cut(`Git cannot read line ${config[1]} of ${where}.`)
+  }
+  if (/index file (smaller than expected|corrupt)|bad index file/.test(said)) {
+    return "The git index of this folder is damaged."
+  }
+  if (said.includes("detected dubious ownership")) {
+    return "Git does not trust this folder, because another user owns it."
+  }
+  if (said.endsWith("Permission denied")) {
+    // The plain words go first, so the cut at the end keeps them.
+    return cut(`Git may not open a file it needs: ${hidePaths(said, roots)}`)
+  }
+  return null
+}
+
+/** The first line of what `error` says, at most `MATCH_CAP` characters. */
+function firstLine(error: unknown): string {
+  if (error instanceof GitFailed) return error.said.slice(0, MATCH_CAP)
+  if (!(error instanceof Error)) return ""
+  return (error.message.split("\n")[0] ?? "").trim().slice(0, MATCH_CAP)
+}
+
+/** The cause when no other text is safe. */
+const FAILED = "The read of the changes failed."
+
+/** The cause of `readFailure`, which may throw. */
+function causeOf(error: unknown, roots: HiddenRoots): string {
+  if (error instanceof ChangesTimeout) return TOO_LONG
+  const said = firstLine(error)
+  if (error instanceof GitFailed) {
+    const known = knownRefusal(said, roots)
+    if (known !== null) return known
+    return said === ""
+      ? error.message
+      : cut(`git ${error.what} failed: ${hidePaths(said, roots)}`)
+  }
+  // A file of the runner's own work, such as its copy of the index.
+  if (error instanceof Error && "code" in error && "path" in error) {
+    if (error.code === "EACCES" || error.code === "EPERM") {
+      return cut(
+        `The runner may not read ${hidePaths(String(error.path).slice(0, MATCH_CAP), roots)}.`,
+      )
+    }
+  }
+  return said === "" ? FAILED : cut(hidePaths(said, roots))
+}
+
+/**
+ * Why a read of the changes failed, as one plain sentence for the panel
+ * (thread protocol spec 5.3): a known git refusal in plain words, else a
+ * short raw cause, with the folder and the home folder of `roots` hidden.
+ * Never a stack, and never a throw: the watch calls it in a `catch`, where
+ * a throw would end the runner.
+ */
+export function readFailure(error: unknown, roots?: HiddenRoots): string {
+  const hidden = roots ?? runnerRoots()
+  try {
+    return causeOf(error, hidden)
+  } catch {
+    // The plain line of git with the two swaps, else plain words.
+    try {
+      const said = firstLine(error)
+      return said === "" ? FAILED : cut(hidePaths(said, hidden))
+    } catch {
+      return FAILED
+    }
+  }
 }
 
 /** The keys of a filter driver that turn it off. */
 const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
 
-const DRIVER_NOT_UTF8 =
-  "A filter driver name in the git config of this folder is not UTF-8."
+// Every scope of the config counts (`noFilters` reads it with no scope
+// option), so the text names no folder.
+const DRIVER_NOT_UTF8 = "A filter driver name in the git config is not UTF-8."
 
 /** A config key of a filter driver, with the name of the driver and the key. */
 const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
@@ -1433,7 +1668,7 @@ async function unsearchable(
   closedFolder: (folder: string) => Promise<boolean>,
   signal: AbortSignal,
   config: Record<string, string>,
-): Promise<Map<string, boolean>> {
+): Promise<Map<string, ClosedState>> {
   const closed = await Promise.all(
     paths.map((path) => closedFolder(dirname(path))),
   )
@@ -1463,9 +1698,20 @@ async function unsearchable(
   const indexed = new Set(ok(listed, "ls-files").split("\0"))
   const changed = new Set(ok(staged, "diff --cached").split("\0"))
   return new Map(
-    hidden.map((path) => [path, indexed.has(path) && !changed.has(path)]),
+    hidden.map((path): [string, ClosedState] => {
+      if (!changed.has(path))
+        return [path, indexed.has(path) ? "unknown" : "known"]
+      return [path, indexed.has(path) ? "known" : "removed"]
+    }),
   )
 }
+
+/**
+ * The state of a path in a closed folder. `unknown`: the index holds it as
+ * in HEAD. `removed`: HEAD holds it and the index lacks it (a staged
+ * removal). `known`: any other change of the index.
+ */
+type ClosedState = "unknown" | "removed" | "known"
 
 /**
  * Marks each deleted row in a folder that the runner cannot search as
@@ -1480,35 +1726,37 @@ async function unsearchable(
  */
 async function uncountUnsearchable(
   files: Map<string, DiffFile>,
-  inClosedFolder: (paths: readonly string[]) => Promise<Map<string, boolean>>,
+  inClosedFolder: (
+    paths: readonly string[],
+  ) => Promise<Map<string, ClosedState>>,
 ) {
   const deleted = [...files.values()].filter((file) => file.deleted === true)
   const hidden = await inClosedFolder(deleted.map((file) => file.path))
   for (const file of deleted) {
-    const unknown = hidden.get(file.path)
-    if (unknown === undefined) continue
+    const state = hidden.get(file.path)
+    if (state === undefined) continue
     files.set(file.path, {
       path: file.path,
       added: 0,
       removed: 0,
       uncounted: true,
-      ...closedMarks(unknown),
+      ...closedMarks(state),
     })
   }
 }
 
 /**
- * The marks of a row in a closed folder: `unsearchable`, and `unknown`
- * when the index holds the file as in HEAD. None for a row in an open
- * folder.
+ * The marks of a row in a closed folder: `unsearchable`, `unknown` when
+ * the index holds the file as in HEAD, and `stagedRemoval` when the index
+ * lacks it. None for a row in an open folder.
  */
 function closedMarks(
-  unknown: boolean | undefined,
-): Pick<DiffFile, "unsearchable" | "unknown"> {
-  if (unknown === undefined) return {}
-  return unknown
-    ? { unsearchable: true, unknown: true }
-    : { unsearchable: true }
+  state: ClosedState | undefined,
+): Pick<DiffFile, "unsearchable" | "unknown" | "stagedRemoval"> {
+  if (state === undefined) return {}
+  if (state === "unknown") return { unsearchable: true, unknown: true }
+  if (state === "removed") return { unsearchable: true, stagedRemoval: true }
+  return { unsearchable: true }
 }
 
 /**
@@ -1523,9 +1771,10 @@ function closedMarks(
  * again, until a git command of the agent refreshed the index: 2s for
  * 100,000 such files, past the time limit. So the read keeps a copy of the
  * index, and refreshes the copy when the last read found such a file or ran
- * out of time. A refresh writes only the copy, under a lock in the temp
- * folder, so it never stops a git command of the agent. The index of the
- * place gets a new copy each time git writes it.
+ * out of time, and once for the first copy of each place. A refresh writes
+ * only the copy, under a lock in the temp folder, so it never stops a git
+ * command of the agent. The index of the place gets a new copy each time
+ * git writes it.
  */
 async function indexCopy(
   place: GitPlace,
@@ -1546,6 +1795,13 @@ async function indexCopy(
   const copy = memo.index
   const path = join(copy.dir, "index")
   if (copy.key !== key || !(await exists(path))) {
+    // An index holds the files that git wrote in its last second as racy,
+    // and the copy's earlier time adds one more second: after a
+    // `git worktree add`, nearly every file. Each diff hashes them all
+    // again until git writes the index once more, so the first copy of each
+    // place is refreshed. The refresh keeps the racy rule: git hashes such
+    // a file, and leaves one that changed with a size of 0.
+    if (copy.key?.startsWith(`${real}\0`) !== true) copy.stale = true
     copy.key = null
     const next = join(copy.dir, "next")
     await copyFile(real, next)
@@ -1799,6 +2055,11 @@ export type ChangesWatch = {
    * read yet, and null for no folder and no git.
    */
   current(): PlaceChanges | "reading" | null
+  /**
+   * Why the last read failed, while no read since has succeeded, with the
+   * time of the next safety read. Null after a successful read.
+   */
+  failure(): ChangesError | null
   /** A reader opened the stream: a read now. The first starts the watchers. */
   open(): void
   /**
@@ -1877,6 +2138,10 @@ export function makeChangesWatch(options: {
       readChanges(folder, { limitMs: timing.limitMs, memo }))
   let memo = newChangesMemo()
   let current: PlaceChanges | null = null
+  /** Why the last read failed, or null when it succeeded. */
+  let failed: string | null = null
+  /** The failure as the frame carries it, set once the next read is timed. */
+  let failure: ChangesError | null = null
   /** A read landed since the first reader opened the stream. */
   let landed = false
   let shown = ""
@@ -1893,6 +2158,12 @@ export function makeChangesWatch(options: {
   let safetyMs = timing.safetyMs
   /** A read was asked for, by other than the safety timer, since one began. */
   let stirred = false
+  /**
+   * A read failed in a way the frame does not say yet: the first failure, a
+   * new reason, or a safety read. A read that a file event or a tool asked
+   * for, and that fails for the same reason, keeps the frame and the timer.
+   */
+  let failNews = false
   let toolTimer: ReturnType<typeof setTimeout> | null = null
   let lastToolRead = Number.NEGATIVE_INFINITY
   // The paths that changed since the last read, for the ignore check.
@@ -1923,26 +2194,47 @@ export function makeChangesWatch(options: {
       next = await read(folder, memo)
     } catch (error) {
       if (!active() || own !== generation) return
-      if (error instanceof ChangesTimeout) {
+      // Keep the last list, or "reading" until the first successful read,
+      // and say why (spec 5.3). `request` sends it with the next read time.
+      // The folder reads relative, by its path and its real path.
+      const real = await realpath(folder).catch(() => folder)
+      if (!active() || own !== generation) return
+      failed = readFailure(error, runnerRoots([folder, real]))
+      // Only news sends a frame, and a failed safety read (a timeout too)
+      // doubles the next wait. So a repo that git refuses for good sends a
+      // frame at most once a minute, also while an agent writes files. One
+      // pass of the read loop counts once: a pass that a stir adds is no
+      // news (`failure` is set only when the loop ends).
+      if (
+        !failNews &&
+        (!asked || failure === null || failure.reason !== failed)
+      ) {
+        failNews = true
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
-      // Keep the last list, or "reading" until the first successful read.
       return
     }
     if (!active() || own !== generation) return
+    failed = null
+    failNews = false
+    // The panel shows the failure until a read succeeds, so a read that
+    // finds the same list still sends the frame that clears it.
+    const cleared = failure !== null
+    failure = null
     const text = JSON.stringify(next)
     const same = landed && text === shown
     // The watchers see each change but a lost event, so a quiet tree needs
     // the safety read less and less often. A lost event then shows within
     // `safetyMaxMs`, and within `safetyMs` once anything else stirs.
+    // The first good read after a failed one resets the wait.
     safetyMs =
-      same && !asked
+      same && !asked && !cleared
         ? Math.min(safetyMs * 2, timing.safetyMaxMs)
         : timing.safetyMs
     // A repo where the look found none (a `git init` in a folder above, or
     // one that the folder watcher missed): start its watchers.
     if (next !== null && !repoWatched) lookForRepo()
-    if (same) return
+    if (same && !cleared) return
     landed = true
     current = next
     shown = text
@@ -1966,6 +2258,8 @@ export function makeChangesWatch(options: {
       } while (again && active())
     })().finally(() => {
       reading = null
+      const news = failNews
+      failNews = false
       // Only a completed read knows the delay for the next safety check.
       if (
         active() &&
@@ -1974,7 +2268,17 @@ export function makeChangesWatch(options: {
         // a repo is found, a read that failed still gets the safety read.
         (!landed || current !== null || repoWatched)
       ) {
-        safety = setTimeout(() => request(true), safetyMs)
+        if (failed !== null && failure !== null && !news) {
+          // The same failure as the frame says: keep its read time.
+          const left = Math.max(0, failure.retryAt - Date.now())
+          safety = setTimeout(() => request(true), left)
+        } else {
+          safety = setTimeout(() => request(true), safetyMs)
+          if (failed !== null) {
+            failure = { reason: failed, retryAt: Date.now() + safetyMs }
+            options.changed()
+          }
+        }
         safety.unref()
       }
     })
@@ -2011,6 +2315,9 @@ export function makeChangesWatch(options: {
       .then(() => dropChangesMemo(old))
     memo = newChangesMemo()
     current = null
+    failed = null
+    failure = null
+    failNews = false
     landed = false
     shown = ""
     if (closed) watchersClosed(readAgain)
@@ -2308,6 +2615,7 @@ export function makeChangesWatch(options: {
       if (landed || stopped) return current
       return options.folder() === undefined ? null : "reading"
     },
+    failure: () => failure,
     open() {
       if (stopped) return
       readers++

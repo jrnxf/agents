@@ -463,7 +463,7 @@ test("the needs-you count is the count of threads for which ownerOf gives you", 
     "Move the cron to UTC",
     "Rewrite the docs index",
   ])
-  expect(snapshot.counts).toEqual({ open: 6, needYou: 4, working: 1 })
+  expect(snapshot.counts).toEqual({ open: 7, needYou: 4, working: 1 })
   expect([...snapshot.needsYou].toSorted()).toEqual(
     you.map((row) => row.id).toSorted(),
   )

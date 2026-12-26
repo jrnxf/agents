@@ -29,10 +29,15 @@ import {
   useRunnerFolders,
 } from "@/api/protocol-source"
 import { repositoryImagesQuery } from "@/api/queries"
+import { readsMacRunner } from "@/api/runner-settings"
 import { type RepositoryRow } from "@/api/workspace-view"
 import { useRepositoryRows } from "@/app/repository-rows"
+import { GitCommandsGroup } from "@/components/git-commands-setting"
 import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
+import { RepositoryMarksSetting } from "@/components/repository-marks-setting"
+import { SettingsGroup } from "@/components/settings-row"
+import { useSettings } from "@/components/settings/use-settings"
 import { TrustDialog } from "@/components/trust-dialog"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -130,12 +135,15 @@ function ImageCell({ row, image }: { row: RepositoryRow; image: ImageStatus }) {
 }
 
 /**
- * The name of a row. A repository opens its settings page, and the link
- * covers the row. A folder with no repository has no page (spec 5.14).
+ * The name of a row. A repository opens its detail in the settings dialog,
+ * and the button covers the row. A folder with no repository has no detail
+ * (spec 5.14).
  */
 function RowName({ row }: { row: RepositoryRow }) {
-  const name = "truncate text-ui font-medium"
-  if (row.repository === null) {
+  const settings = useSettings()
+  const name = "truncate text-left text-ui font-medium"
+  const repository = row.repository
+  if (repository === null) {
     return (
       <span className={name} title={row.key}>
         {row.label}
@@ -143,9 +151,15 @@ function RowName({ row }: { row: RepositoryRow }) {
     )
   }
   return (
-    <Link
-      to="/repositories/$owner/$name/settings"
-      params={repositoryParams(row.repository)}
+    <button
+      type="button"
+      onClick={() =>
+        settings.go({
+          kind: "section",
+          section: "repositories",
+          detail: repository,
+        })
+      }
       data-slot="repository-settings-link"
       title={row.key}
       aria-label={`The settings of ${row.label}`}
@@ -155,7 +169,7 @@ function RowName({ row }: { row: RepositoryRow }) {
       )}
     >
       {row.label}
-    </Link>
+    </button>
   )
 }
 
@@ -444,6 +458,18 @@ export function RepositoriesScreen() {
             </ul>
           </>
         )}
+        {/* The marks of the host (settings dialog spec 4). */}
+        {readsHost && (
+          <SettingsGroup
+            label="Marks"
+            data-slot="repositories"
+            className="mt-6"
+          >
+            <RepositoryMarksSetting />
+          </SettingsGroup>
+        )}
+        {/* The approvals live on the runner of this Mac (runner spec 5.11). */}
+        {readsMacRunner && <GitCommandsGroup className="mt-6" />}
       </WorkspaceColumn>
     </div>
   )

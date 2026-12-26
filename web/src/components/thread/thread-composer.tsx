@@ -43,6 +43,7 @@ import {
 } from "@jrnxf/tiller/chat/client"
 import {
   MAILBOX_REFUSAL,
+  REFUSAL,
   type Draft,
   type MailboxCommand,
   type Refusal,
@@ -85,6 +86,10 @@ import {
   notesLabel,
   type QueueEntry,
 } from "@/components/chat/composer-queue"
+import {
+  GitCommandApproval,
+  useGitCommandReview,
+} from "@/components/git-command-approval"
 import { NoteTray, useDraftNotes } from "@/components/notes/note-tray"
 import { Button } from "@/components/ui/button"
 import {
@@ -480,20 +485,24 @@ export function ThreadComposer({
    * Sends a command, and gives the reason of a refusal or a failure. A
    * command that the hub keeps in its mailbox gives `held`.
    */
-  async function run(command: Command): Promise<string | null | "held"> {
+  async function run(
+    command: Command,
+  ): Promise<{ reason: string; code: string | null } | null | "held"> {
     try {
       const answer = await client.command(command)
       if (answer.state === "waiting") return "held"
-      return answer.state === "refused" ? answer.reason.message : null
+      return answer.state === "refused"
+        ? { reason: answer.reason.message, code: answer.reason.code }
+        : null
     } catch (failure) {
-      return reasonOf(failure)
+      return { reason: reasonOf(failure), code: null }
     }
   }
 
   /** Sends a command that is no message: the mailbox makes no difference. */
   async function act(command: Command): Promise<string | null> {
-    const reason = await run(command)
-    return reason === "held" ? null : reason
+    const answer = await run(command)
+    return answer === "held" || answer === null ? null : answer.reason
   }
 
   async function dispatch(message: Outgoing) {
@@ -521,7 +530,14 @@ export function ThreadComposer({
             ? [{ ...o, state: "accepted" as const }]
             : reason === "held"
               ? [{ ...o, state: "held" as const }]
-              : [{ ...o, state: "refused" as const, reason }],
+              : [
+                  {
+                    ...o,
+                    state: "refused" as const,
+                    reason: reason.reason,
+                    code: reason.code,
+                  },
+                ],
       ),
     )
   }
@@ -1273,6 +1289,17 @@ function PendingMessage({
   const takenBack = message.state === "refused" && message.reason === TAKEN_BACK
   const refused =
     (message.state === "refused" && !takenBack) || delivery?.kind === "refused"
+  // A refusal for a git shell setting with no approval: "Review" opens the
+  // approval screen, and its "Approve" sends the message again. Only the
+  // socket of the Mac answers the approvals.
+  const actions = useThreadActions()
+  const review = useGitCommandReview(
+    actions?.client ?? null,
+    actions?.folder,
+    message.state === "refused" &&
+      message.code === REFUSAL.gitCommandUnapproved,
+  )
+  const [reviewing, setReviewing] = React.useState(false)
   return (
     <div
       data-slot="thread-pending-message"
@@ -1316,6 +1343,16 @@ function PendingMessage({
           <span className="min-w-0 flex-[1_1_10rem] wrap-anywhere">
             {message.reason}
           </span>
+          {review && (
+            <Button
+              size="xs"
+              variant="outline"
+              data-slot="git-command-review"
+              onClick={() => setReviewing(true)}
+            >
+              Review
+            </Button>
+          )}
           <Button size="xs" variant="outline" onClick={onRetry}>
             Retry
           </Button>
@@ -1323,6 +1360,18 @@ function PendingMessage({
             Remove
           </Button>
         </p>
+      )}
+      {review && actions !== null && (
+        <GitCommandApproval
+          client={actions.client}
+          folder={reviewing ? (actions.folder ?? null) : null}
+          thread={actions.title ?? "This thread"}
+          onApproved={() => {
+            setReviewing(false)
+            onRetry()
+          }}
+          onCancel={() => setReviewing(false)}
+        />
       )}
     </div>
   )

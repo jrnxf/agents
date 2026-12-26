@@ -196,7 +196,7 @@ test("the pairing sheet shows Paired after a redeem on another device, and a clo
   const log = requestLog(page)
   // A fake clock of the page only: the hub keeps the real time.
   await page.clock.install()
-  await page.goto("/settings")
+  await page.goto("/?settings=devices")
   const pairButton = page
     .locator('[data-slot="pair-device"]')
     .getByRole("button", { name: "Pair a device" })

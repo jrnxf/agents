@@ -1,5 +1,5 @@
-// What the Workspace shows (desktop shell spec 5.12 and 5.13): the quota of
-// the Workspace row, the groups of the Agents screen and the rows of the
+// What the shell shows (desktop shell spec 5.12 and 5.13): the quota of
+// the sidebar foot, the groups of the Agents screen and the rows of the
 // Repositories screen.
 import {
   repositoryLabel,
@@ -45,7 +45,7 @@ export type Quota = {
   /** "41% of week". */
   label: string
   /**
-   * The text beside the bar, when the label is too wide for the Workspace
+   * The text beside the bar, when the label is too wide for the sidebar
    * row: "41%". The row has room for the bar and "100%" only.
    */
   barLabel?: string
@@ -54,7 +54,7 @@ export type Quota = {
 }
 
 /**
- * The quota of the Workspace row, from the 7-day window of the plan. Null
+ * The quota of the sidebar foot, from the 7-day window of the plan. Null
  * with no usage (no hub) or no current sample, so the bar never shows a
  * false 0%.
  */
@@ -69,7 +69,7 @@ export function quotaOf(usage: UsageResponse | undefined): Quota | null {
     percent,
     atCeiling: window.utilization >= usage.plan.ceiling,
     label: `${percent}% of week`,
-    // "41% of week" beside the bar passes the edge of the Workspace row.
+    // "41% of week" beside the bar passes the edge of the sidebar foot.
     barLabel: `${percent}%`,
     title: `Weekly quota: ${percent}% used.${resets}`,
   }
@@ -206,7 +206,7 @@ export type HostRepositories = {
  * the summaries, then each folder of the runner's list that no summary
  * names, then each repository of the host that no row names yet. The groups
  * keep the order of the list, and the others follow by name. The screen and
- * the count of its Workspace row both read these rows, so the two agree.
+ * the count of its section both read these rows, so the two agree.
  */
 export function repositoryRows(
   groups: readonly ThreadGroup[],
