@@ -290,6 +290,8 @@ describe("the task list", () => {
     expect(
       taskRows([dev, review], waiting, 60_000).map((row) => row.stopping),
     ).toEqual([true, false])
+    // A summary with no list for a moment keeps the stop (review of PR 929).
+    expect(keptStops(waiting, undefined)).toBe(waiting)
     // The summary dropped it: no row, and no stop waits for it.
     const done = keptStops(waiting, [review])
     expect(done.size).toBe(0)

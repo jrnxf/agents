@@ -9,9 +9,12 @@ import { cn } from "@/lib/utils"
 
 export function TaskMark({
   tasks,
+  phone = false,
   className,
 }: {
   tasks: ThreadRow["tasks"]
+  /** The size of the phone list: the height and text of its owner label. */
+  phone?: boolean
   className?: string
 }) {
   const text = taskMark(tasks)
@@ -25,7 +28,8 @@ export function TaskMark({
           : `${text} run in the background`
       }
       className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded-sm bg-fg10 px-1 meta-size whitespace-nowrap text-muted-foreground num",
+        "inline-flex shrink-0 items-center rounded-sm bg-fg10 whitespace-nowrap text-muted-foreground num",
+        phone ? "h-5 px-1.5 text-xs" : "h-4 px-1 meta-size",
         className,
       )}
     >

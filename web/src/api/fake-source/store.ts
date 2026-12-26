@@ -10,6 +10,7 @@ import {
   deltaEventSchema,
   effortOption,
   firstLine,
+  movesThread,
   summaryFactsOf,
   threadStateSchema,
   threadSummarySchema,
@@ -238,7 +239,9 @@ export function makeFakeStore(options: { runner: string }) {
       ...(facts.parent === undefined ? {} : { parent: facts.parent }),
       ...(turn === null ? {} : { turn }),
       firstAt: thread.entries[0]?.at ?? null,
-      lastAt: thread.entries.at(-1)?.at ?? null,
+      lastAt:
+        thread.entries.findLast((entry) => movesThread(entry.event))?.at ??
+        null,
       seq: thread.entries.length,
       archived: facts.archived,
     })

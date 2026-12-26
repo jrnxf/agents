@@ -522,13 +522,17 @@ export function taskRows(
 
 /**
  * The stops that still wait for the summary to drop their task. A task that
- * the summary no longer lists leaves the set, so the set never grows.
+ * a list of the summary no longer holds leaves the set, so the set never
+ * grows. A summary with no list keeps each stop: a summary can come with no
+ * `tasks` for a moment, and the row must not turn back to Stop then. The
+ * panel drops a stop that waits past its deadline.
  */
 export function keptStops(
   stopping: ReadonlySet<string>,
   tasks: readonly ThreadTask[] | undefined,
 ): ReadonlySet<string> {
-  const live = new Set((tasks ?? []).map((task) => task.id))
+  if (tasks === undefined) return stopping
+  const live = new Set(tasks.map((task) => task.id))
   const kept = [...stopping].filter((id) => live.has(id))
   return kept.length === stopping.size ? stopping : new Set(kept)
 }

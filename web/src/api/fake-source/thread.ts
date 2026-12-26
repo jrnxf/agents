@@ -300,6 +300,11 @@ function cancelTurn(
   }
 }
 
+/** How long the fake agent takes to stop a task. */
+const TASK_STOP_MS = 600
+/** The stops that are out, by thread and task. */
+const taskStops = new Set<string>()
+
 function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   const turn = runningTurn(thread)
   const decision = decide(
@@ -326,6 +331,11 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         ...(notes === undefined ? {} : { notes }),
       }
       if (turn === null) {
+        // The message starts a new process, which takes each option that
+        // waited for it, as `begin` on the runner.
+        if ((thread.gaps.pending?.length ?? 0) > 0) {
+          store.setGaps(thread.id, { pending: [] })
+        }
         return accepted(
           command,
           startTurn(store, thread, command.draft.text, extra).seq,
@@ -489,18 +499,26 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
     // A stop ends the task and writes a stop entry with no turn, as the
     // runner does (runner/thread/host.ts). A stop of an unknown task has no
     // effect.
+    // The agent takes the stop a moment later, so the row shows its
+    // pending state; a stop that is out takes no second one.
     case "task.stop": {
-      const tasks = thread.gaps.tasks ?? []
-      const task = tasks.find((one) => one.id === command.task)
-      if (task === undefined) return accepted(command)
-      store.setGaps(thread.id, {
-        tasks: tasks.filter((one) => one.id !== task.id),
-      })
-      store.append(thread.id, {
-        type: "task.stopped",
-        task: task.id,
-        description: task.description,
-      })
+      const task = (thread.gaps.tasks ?? []).find(
+        (one) => one.id === command.task,
+      )
+      const key = `${thread.id} ${command.task}`
+      if (task === undefined || taskStops.has(key)) return accepted(command)
+      taskStops.add(key)
+      setTimeout(() => {
+        taskStops.delete(key)
+        store.setGaps(thread.id, {
+          tasks: (thread.gaps.tasks ?? []).filter((one) => one.id !== task.id),
+        })
+        store.append(thread.id, {
+          type: "task.stopped",
+          task: task.id,
+          description: task.description,
+        })
+      }, TASK_STOP_MS)
       return accepted(command)
     }
     case "turn.retry":

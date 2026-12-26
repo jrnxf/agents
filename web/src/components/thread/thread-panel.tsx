@@ -899,22 +899,40 @@ const TASK_ICONS = {
 
 const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
 
+/** A stop that the summary does not take in this time did not take effect. */
+const TASK_STOP_DEADLINE_MS = 15_000
+
 /**
  * The live tasks of the agent in the background (thread screens issue 13),
  * from `tasks` of the summary: the kind, the description and the age. Stop
  * sends `task.stop`, and the row stays pending until the summary drops the
  * task. With no live task, the section does not show.
+ *
+ * The button keeps one width for "Stop" and "Stopping", so a click moves
+ * nothing in the row. It stays focusable while it waits (`aria-disabled`),
+ * so focus does not fall to the page; the panel moves it on when the row
+ * leaves.
  */
 function BackgroundTasks({
   rows,
   onStop,
+  buttons,
+  onFocusStop,
 }: {
   rows: readonly TaskRow[]
-  onStop: (task: string) => void
+  onStop: (row: TaskRow) => void
+  /** The Stop button of each row, by task id, for the focus move. */
+  buttons: React.RefObject<Map<string, HTMLButtonElement>>
+  /** The task whose Stop button has focus, or null. */
+  onFocusStop: (task: string | null) => void
 }) {
   if (rows.length === 0) return null
   return (
-    <section aria-label="Background tasks" className="flex flex-col">
+    <section
+      aria-label="Background tasks"
+      data-panel="background-tasks"
+      className="flex flex-col"
+    >
       <SectionLabel count={rows.length}>Background tasks</SectionLabel>
       {rows.map((row) => {
         const Icon = row.kind === null ? CircleDashedIcon : TASK_ICONS[row.kind]
@@ -948,14 +966,46 @@ function BackgroundTasks({
               {row.age}
             </span>
             <Button
+              ref={(button) => {
+                if (button === null) buttons.current.delete(row.id)
+                else buttons.current.set(row.id, button)
+              }}
               variant="outline"
               size="xs"
               className="shrink-0"
-              aria-label={`Stop ${row.description}`}
-              disabled={row.stopping}
-              onClick={() => onStop(row.id)}
+              data-command="stop-task"
+              aria-label={`${row.stopping ? "Stopping" : "Stop"} ${row.description}`}
+              aria-disabled={row.stopping || undefined}
+              onFocus={() => onFocusStop(row.id)}
+              onBlur={(event) => {
+                // A blur of a button that leaves the page keeps the mark,
+                // so the panel can move the focus on.
+                if (event.currentTarget.isConnected) onFocusStop(null)
+              }}
+              onClick={() => {
+                if (!row.stopping) onStop(row)
+              }}
             >
-              {row.stopping ? "Stopping" : "Stop"}
+              {/* Both words take the same cell, so the width fits "Stopping". */}
+              <span className="grid">
+                <span
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    row.stopping && "invisible",
+                  )}
+                >
+                  Stop
+                </span>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    !row.stopping && "invisible",
+                  )}
+                >
+                  Stopping
+                </span>
+              </span>
             </Button>
           </div>
         )
@@ -1139,6 +1189,11 @@ export function ThreadPanel({
   const [taskStops, setTaskStops] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   )
+  // What the live region says: "Stopped bun run dev".
+  const [taskNews, setTaskNews] = React.useState("")
+  const stopButtons = React.useRef(new Map<string, HTMLButtonElement>())
+  const focusedStop = React.useRef<string | null>(null)
+  const asideRef = React.useRef<HTMLElement>(null)
   // The state turns the buttons off on the next render. The ref stops a
   // second click that comes before it, so a double click sends one command.
   const inFlight = React.useRef(false)
@@ -1158,6 +1213,47 @@ export function ThreadPanel({
   // A stop whose task left the summary is done: it leaves the set.
   const liveStops = keptStops(taskStops, tasks)
   if (liveStops !== taskStops) setTaskStops(liveStops)
+  // What the stop deadline reads, as of the last render.
+  const latest = React.useRef({ tasks, stops: liveStops })
+  React.useLayoutEffect(() => {
+    latest.current = { tasks, stops: liveStops }
+  })
+  // The rows and the stops of the render before, for the line and the
+  // focus of a row that leaves. The stop of a row that left is out of
+  // `liveStops` already, so the line reads the stops of before.
+  const shown = React.useRef<{
+    tasks: readonly { id: string; description: string }[]
+    stops: ReadonlySet<string>
+  }>({ tasks: [], stops: new Set() })
+  React.useLayoutEffect(() => {
+    const { tasks: before, stops } = shown.current
+    const now = tasks ?? []
+    shown.current = { tasks: now, stops: liveStops }
+    const ids = new Set(now.map((task) => task.id))
+    const gone = before.filter((task) => !ids.has(task.id))
+    const stopped = gone.filter((task) => stops.has(task.id))
+    if (stopped.length > 0) {
+      setTaskNews(
+        stopped.map((task) => `Stopped ${task.description}.`).join(" "),
+      )
+    }
+    // The focused Stop button left with its row: the focus goes to the
+    // next row, or the row before, or the panel.
+    const focused = focusedStop.current
+    if (focused === null || ids.has(focused)) return
+    focusedStop.current = null
+    const active = document.activeElement
+    if (active !== null && active !== document.body && active.isConnected) {
+      return
+    }
+    const at = before.findIndex((task) => task.id === focused)
+    const next =
+      before.slice(at + 1).find((task) => ids.has(task.id)) ??
+      before.slice(0, Math.max(at, 0)).findLast((task) => ids.has(task.id))
+    const target =
+      next === undefined ? asideRef.current : stopButtons.current.get(next.id)
+    target?.focus()
+  }, [tasks, liveStops])
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
@@ -1251,10 +1347,24 @@ export function ThreadPanel({
     },
     [client],
   )
-  const stopTask = (task: string) => {
+  const stopTask = (row: TaskRow) => {
+    const task = row.id
     if (liveStops.has(task)) return
     setFailure(null)
     setTaskStops((stops) => new Set([...stops, task]))
+    const forget = () =>
+      setTaskStops((stops) => new Set([...stops].filter((id) => id !== task)))
+    // The runner writes the stop line only when the stop took effect, and
+    // the agent answers within its stop grace (10s). A task that the
+    // summary still lists after that did not stop: the row turns back.
+    setTimeout(() => {
+      const { tasks: listed, stops } = latest.current
+      if (!stops.has(task)) return
+      forget()
+      if (listed?.some((one) => one.id === task) === true) {
+        setFailure(`${row.description} did not stop.`)
+      }
+    }, TASK_STOP_DEADLINE_MS)
     client
       .command({
         id: crypto.randomUUID(),
@@ -1266,15 +1376,11 @@ export function ThreadPanel({
         (answer) => {
           if (answer.state !== "refused") return
           setFailure(answer.reason.message)
-          setTaskStops(
-            (stops) => new Set([...stops].filter((id) => id !== task)),
-          )
+          forget()
         },
         (error: unknown) => {
           setFailure(error instanceof Error ? error.message : String(error))
-          setTaskStops(
-            (stops) => new Set([...stops].filter((id) => id !== task)),
-          )
+          forget()
         },
       )
   }
@@ -1303,10 +1409,14 @@ export function ThreadPanel({
 
   return (
     <aside
+      ref={asideRef}
       data-slot="thread-side-panel"
       aria-label="Thread panel"
+      // The focus lands here when the last Stop button leaves.
+      tabIndex={-1}
       className={cn(
         PANEL_FRAME,
+        "outline-none",
         // The more sheet of the phone: the sheet scrolls, at its width.
         inSheet &&
           "-mx-4 -mt-1 w-auto overflow-visible border-l-0 bg-transparent pb-0 text-sm",
@@ -1343,7 +1453,19 @@ export function ThreadPanel({
       <BackgroundTasks
         rows={taskRows(tasks, liveStops, now)}
         onStop={stopTask}
+        buttons={stopButtons}
+        onFocusStop={(task) => {
+          focusedStop.current = task
+        }}
       />
+      <p
+        role="status"
+        aria-live="polite"
+        data-slot="task-news"
+        className="sr-only"
+      >
+        {taskNews}
+      </p>
       <Details
         log={log}
         turns={turns}
