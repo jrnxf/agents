@@ -15,7 +15,6 @@ import { StartDialogProvider, useStartDialog } from "@/app/start-dialog-state"
 import {
   ThreadListProvider,
   useHasHub,
-  useRefreshHostThreads,
   useThreadList,
   useThreadListSnapshot,
 } from "@/app/thread-list"
@@ -734,16 +733,6 @@ function ShellBody() {
   )
 }
 
-/** The live runs of the host, which also tell the host thread list to read again. */
-function LiveRuns({ children }: { children: React.ReactNode }) {
-  const refreshHost = useRefreshHostThreads()
-  return (
-    <LiveRunsProvider onThreadsChange={refreshHost}>
-      {children}
-    </LiveRunsProvider>
-  )
-}
-
 /** The sidebar and the page. The phone approval route has no shell. */
 export function Shell() {
   return (
@@ -752,9 +741,9 @@ export function Shell() {
         <StartDialogProvider>
           <HandoffDialogProvider>
             <ThreadListProvider>
-              <LiveRuns>
+              <LiveRunsProvider>
                 <ShellBody />
-              </LiveRuns>
+              </LiveRunsProvider>
             </ThreadListProvider>
           </HandoffDialogProvider>
         </StartDialogProvider>

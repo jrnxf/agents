@@ -109,6 +109,7 @@ Then tell me to open `PUBLIC_ORIGIN` in a browser, open `hello`, give a name and
 | Item | Requirement |
 |---|---|
 | Bun | 1.4.5 or later |
+| Git | 2.45 or later on the Mac of the desktop app: its runner refuses each git call of an older git with a text that names the version |
 | PostgreSQL | 17, with a database and a role for the app |
 | A Claude credential | `ANTHROPIC_API_KEY` for agents in the `api` pool, or `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` of the Claude Code CLI for the `plan` pool. See [Two payment pools](#two-payment-pools) |
 | Rootless Podman | Linux only, and only for agents with a workspace, which run their commands in a sandbox. See [The sandbox](docs/host.md#the-sandbox) |

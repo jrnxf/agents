@@ -8,6 +8,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -23,7 +24,7 @@ import {
 } from "../contract"
 import { toolCallsOf } from "../fake-tool-call"
 import { calledAs, startFakeToolServer } from "../fake-tool-server"
-import { makeCodexDriver, type Timers } from "./driver"
+import { holdsDataFolder, makeCodexDriver, type Timers } from "./driver"
 import {
   makeFakeCodex,
   openTurnsOf,
@@ -863,6 +864,25 @@ test("a Codex thread can write the shared temp folder", async () => {
   })
 })
 
+// Bug: a Codex thread whose folder holds the data folder ran in the
+// workspace-write sandbox, so its agent could write the store of the runner
+// with no approval (runner issue 24). A link to such a folder counts by its
+// target, and a folder beside the data folder does not count.
+test("a folder that holds the data folder, or links to one, counts by its real path", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-data-")))
+  folders.push(root)
+  const data = join(root, "Library", "Application Support", "tiller")
+  mkdirSync(data, { recursive: true })
+  mkdirSync(join(root, "project"))
+  symlinkSync(join(root, "Library"), join(root, "link"))
+  expect(holdsDataFolder(undefined, data)).toBe(true)
+  expect(holdsDataFolder(join(root, "Library"), data)).toBe(true)
+  expect(holdsDataFolder(join(root, "link"), data)).toBe(true)
+  expect(holdsDataFolder(data, data)).toBe(true)
+  expect(holdsDataFolder(join(root, "project"), data)).toBe(false)
+  expect(holdsDataFolder(join(data, "..", "tiller-other"), data)).toBe(false)
+})
+
 // Bug: a Codex thread with no folder runs in the home folder, and the auto
 // mode lets its agent write each file there, so it can plant a hook in a
 // repository that the owner's git then runs outside the sandbox (runner
@@ -879,7 +899,7 @@ test("a Codex thread with no folder takes the read-only sandbox in the auto mode
       startTurn("t4", answer("t4", "And again.")),
     ],
     record.sink,
-    { options: () => ({ model: "", mode }), folderless: true },
+    { options: () => ({ model: "", mode }), holdsData: () => true },
   )
   const params = (method: string) =>
     receivedBy(dir)

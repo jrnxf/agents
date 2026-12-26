@@ -288,7 +288,7 @@ Section 6.1.5 holds the costly choice. The pick: the runner sends each file that
 - The limits are the limits of the runner store: an image up to 10 MiB, another file up to 50 MiB (the build 3 plan, decision 5, from T3 Code).
 - `POST /v1/attachments?name=` on the hub takes the bytes of a device, with the codes of the same path on the runner (issue 11). The SHA-256 of the bytes is the id, and the same bytes again answer the same id with no new file.
 - `GET /v1/attachments/:id` on the hub serves the bytes to a device. A file that has not come yet answers 404 with `file_pending`. The screen shows "On the Mac. Not copied yet."
-- Each put has a time limit for its whole body: 60s, then its length at 32 KiB/s, with 408 `timeout` after it (issue 11). A file of 50 MiB gets about 27.7m. So a body that trickles cannot hold its count of the free disk for as long as it stays connected.
+- Each put has a time limit for its whole body: 60s, then its length at 32 KiB/s, with 408 `timeout` after it (issue 11). A file of 50 MiB gets about 27.7m. So a body that trickles cannot hold its count of the free disk for as long as it stays connected. The sender of the runner ends its own put 30s after the same limit, so the answer of the hub comes first. The file goes again after the wait of a failure, behind the other files of the queue, and the sender lets it go after 3 puts out of time (issue 19).
 - A device puts a file again before a command when its last put is older than 1h (issue 11). A younger put is safe inside the 24h of the sweep.
 - A daily sweep deletes each file that no entry and no waiting or sent command names, once its last put is older than 24h. A sent command goes back to waiting after a drop, so its files stay (issue 10).
 
@@ -347,7 +347,9 @@ The wire is frozen (decision 0014, item 5). Each item below is an optional field
 Until the host runner moves to rule 1 (decision 0014, item 4), the host has its own run chains. The browser build reads them through the host-thread source (section 2.1).
 
 - `GET /v1/threads` of the hub also lists the host threads, as summaries with `runner: "host"`. The map of `chat/client/threads/host.ts` moves to the service, so each app reads one list.
+- Only a reader that asks with `host=include` (the browser build) gets the host threads and the profile waits, on the list and on its stream. A paired shell does not ask, so its stream wakes on no host change.
 - A host summary carries `pullRequests` from `pull_request_states` and `snoozedUntil`, as the host API gives them today.
+- The run profiles of the host that wait for the owner (desktop shell spec section 5.10) ride beside the host threads: a `profiles` field on the first page of the default list, and a `profiles` frame of the list stream, with no id, that each connect sends before `live` and a change sends again. A failed read of the host leaves the field out and sends no host frame, and the list and its stream still reach `live`. The app keeps the host rows and the waits it has: it drops a host row at `live` only after a `profiles` frame.
 - A host thread opens in the run page of today. Its stream stays on the host paths until the host runner spec.
 - The browser build then drops the host-thread source and reads the hub source only (desktop shell spec section 5.4).
 

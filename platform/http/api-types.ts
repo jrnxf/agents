@@ -26,6 +26,9 @@ export type ApiErrorCode =
   | "forbidden"
   | "not_found"
   | "conflict"
+  // A delete of the copy of a runner that is not removed (hub copy spec
+  // 5.9). A 409.
+  | "runner_not_removed"
   | "method_not_allowed"
   | "payload_too_large"
   | "unsupported_media_type"

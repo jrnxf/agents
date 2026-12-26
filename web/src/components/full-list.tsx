@@ -398,6 +398,7 @@ const chipTone: Record<PullRequestChip["state"], string> = {
   failed: "text-fail",
   running: "text-live",
   ready: "text-pass",
+  open: "text-soft-foreground",
 }
 
 const chipFill: Record<PullRequestChip["state"], string> = {
@@ -405,6 +406,7 @@ const chipFill: Record<PullRequestChip["state"], string> = {
   failed: "bg-fail/11 text-fail",
   running: "bg-live/10 text-live",
   ready: "bg-pass/11 text-pass",
+  open: "bg-muted text-soft-foreground",
 }
 
 function ChipIcon({ state }: { state: PullRequestChip["state"] }) {

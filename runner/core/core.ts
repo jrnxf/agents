@@ -211,6 +211,11 @@ export type Runner = {
    */
   threads(filter?: ArchivedFilter): ThreadSummary[]
   /**
+   * The summary of one thread, or null for a thread that the runner does
+   * not hold. One map read: `threads` builds and sorts the whole list.
+   */
+  thread(thread: string): ThreadSummary | null
+  /**
    * The summaries after a cursor of the list, then each change. With no
    * cursor, only the threads that match the filter (protocol 5.21).
    */
@@ -718,12 +723,21 @@ export function startRunner(options: RunnerOptions): Runner {
     notify(thread)
   }
 
+  // One count for each task: a start that opens many threads, or a turn
+  // that streams many entries, calls this for each change, and the count
+  // reads every host.
+  let countQueued = false
   function countTurns() {
-    let turns = 0
-    for (const host of hosts.values()) {
-      if (!host.closed && host.turn() !== null) turns += 1
-    }
-    keepAwake.setTurns(turns)
+    if (countQueued) return
+    countQueued = true
+    queueMicrotask(() => {
+      countQueued = false
+      let turns = 0
+      for (const host of hosts.values()) {
+        if (!host.closed && host.turn() !== null) turns += 1
+      }
+      keepAwake.setTurns(turns)
+    })
   }
 
   function makeHost(thread: string): ThreadHost {
@@ -1181,6 +1195,7 @@ export function startRunner(options: RunnerOptions): Runner {
     command,
     refuseFirst,
     threads: (filter) => list.summaries(filter),
+    thread: (thread) => list.summary(thread),
     followThreads: (cursor, filter) => list.follow(cursor, filter),
     state: (thread) => {
       const host = hosts.get(thread)

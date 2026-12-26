@@ -25,7 +25,7 @@ const DAY = 24 * 60 * MINUTE
 // Offsets and changes for UTC candidate lines come from this window. A rule
 // change of a zone after it is not seen: build the line again at start-up.
 const OFFSET_WINDOW_START = Date.UTC(2026, 0, 1)
-const OFFSET_WINDOW_END = Date.UTC(2037, 0, 1)
+export const OFFSET_WINDOW_END = Date.UTC(2037, 0, 1)
 
 // The years that the period samples. Four years hold a leap year, so a
 // yearly schedule and a schedule of 29 February show their gaps. A schedule
@@ -259,6 +259,45 @@ export function slotsInRange(
   return [...found]
     .map(([at, key]) => ({ at, key }))
     .toSorted((a, b) => a.at - b.at)
+}
+
+// How far `nextSlots` looks, in days. A daily rule costs one short scan. The
+// last step holds three leap days, so a rule of 29 February has its next
+// three times.
+const NEXT_HORIZONS = [2, 30, 366, 13 * 366]
+
+/**
+ * The next `count` slots after `after`, in order, one for each local time.
+ * The second pass of a repeated local time is no slot of its own, also when
+ * `after` is between the two passes. Fewer than `count`, or none, when the
+ * rule has no more (30 February).
+ */
+export function nextSlots(
+  expression: string,
+  timeZone: string,
+  after: number,
+  count: number,
+): LocalSlot[] {
+  const from = Math.floor(after / MINUTE) * MINUTE + MINUTE
+  const passed = slotsInRange(expression, timeZone, from - DAY, from)
+  let found: LocalSlot[] = []
+  for (const days of NEXT_HORIZONS) {
+    const seen = new Set(passed.map((slot) => slot.key))
+    found = slotsInRange(expression, timeZone, from, from + days * DAY).filter(
+      (slot) => {
+        if (seen.has(slot.key)) return false
+        seen.add(slot.key)
+        return true
+      },
+    )
+    if (found.length >= count) break
+  }
+  return found.slice(0, count)
+}
+
+/** The local time of a slot key, as a UTC time with the same digits. */
+export function wallOfKey(key: string): number {
+  return Date.parse(`${key.slice(0, 16)}Z`)
 }
 
 function minuteList(field: string): number[] {

@@ -211,6 +211,7 @@ const chipText: Record<string, string> = {
   failed: "text-fail",
   running: "text-live",
   ready: "text-pass",
+  open: "text-soft-foreground",
 }
 
 /** "#421 Ready to merge", or "5 PRs · 2 merged · 1 failing". */

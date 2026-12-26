@@ -1,0 +1,117 @@
+// The limits of automations (automations spec 5.10), and the refusals of a
+// save. Each message is a sentence for the owner.
+import { slotsInRange, wallOfKey } from "../triggers/slots"
+import { nextDueTimes, ruleWords } from "./trigger"
+
+import type { AutomationTrigger } from "@jrnxf/tiller/chat/protocol"
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+
+export type AutomationLimits = {
+  /** The shortest time between two due times of one automation. */
+  minGapMs: number
+  /** Runs a day of one automation, and the highest `dailyCap`. */
+  runsPerDay: number
+  /** Active automations. A reminder does not count. */
+  active: number
+}
+
+/** The limits until the owner sets others. No data stands behind them. */
+export const defaultLimits: AutomationLimits = {
+  minGapMs: HOUR,
+  runsPerDay: 24,
+  active: 20,
+}
+
+export type AutomationErrorCode =
+  /** The trigger has no due time after now. */
+  | "never_due"
+  /** The time is after the years whose clock changes are known. */
+  | "too_far"
+  /** The due times are too close, or too many in a day. */
+  | "too_often"
+  /** The daily cap is over the limit. */
+  | "daily_cap"
+  | "too_many_active"
+  /** A "once" automation that fired. Only a new trigger starts it again. */
+  | "ended"
+  /** The same thread made one with this kind and name. */
+  | "name_taken"
+
+/** A write that the rules refuse. The message says what to change. */
+export class AutomationError extends Error {
+  readonly code: AutomationErrorCode
+  constructor(code: AutomationErrorCode, message: string) {
+    super(message)
+    this.name = "AutomationError"
+    this.code = code
+  }
+}
+
+/** A time as the UI writes it: `15m`, `2h`, `1h 30m`. */
+function timeWords(ms: number): string {
+  const hours = Math.floor(ms / HOUR)
+  const minutes = Math.round((ms % HOUR) / MINUTE)
+  return [hours > 0 && `${hours}h`, minutes > 0 && `${minutes}m`]
+    .filter(Boolean)
+    .join(" ")
+}
+
+/**
+ * Refuses a rule of a run that breaks a limit. It reads the due times of the
+ * 7 days before and after the next one, so a rule of one day a month shows
+ * that day, and shows all of it when the save comes late on it.
+ *
+ * It compares the local times of the keys, not the instants. In a spring
+ * change, two due times of an hourly rule can be 30m apart, and the rule is
+ * still an hourly one.
+ */
+export function checkRunRule(
+  trigger: AutomationTrigger,
+  limits: AutomationLimits,
+  now: Date,
+): void {
+  const { rule } = trigger
+  const [first] = nextDueTimes(trigger, now, 1)
+  if (rule.type !== "cron" || first === undefined) return
+  const walls = [
+    ...new Set(
+      slotsInRange(
+        rule.cron,
+        rule.timeZone,
+        first.at - 7 * DAY,
+        first.at + 7 * DAY,
+      ).map((slot) => wallOfKey(slot.key)),
+    ),
+  ].toSorted((a, b) => a - b)
+
+  let gap = Infinity
+  let most = 0
+  const days = new Map<number, number>()
+  for (const [index, wall] of walls.entries()) {
+    const before = walls[index - 1]
+    if (before !== undefined) gap = Math.min(gap, wall - before)
+    const day = Math.floor(wall / DAY)
+    const count = (days.get(day) ?? 0) + 1
+    days.set(day, count)
+    most = Math.max(most, count)
+  }
+
+  const tooClose = gap < limits.minGapMs
+  const tooMany = most > limits.runsPerDay
+  if (!tooClose && !tooMany) return
+  const found = tooMany
+    ? `is ${most} runs a day`
+    : `has runs ${timeWords(gap)} apart`
+  const limit = tooClose
+    ? limits.minGapMs === HOUR
+      ? "one run an hour"
+      : `one run every ${timeWords(limits.minGapMs)}`
+    : `${limits.runsPerDay} runs a day`
+  throw new AutomationError(
+    "too_often",
+    `${ruleWords(trigger)} ${found}. Your limit is ${limit} for each automation, so that runs do not use up your subscription.`,
+  )
+}

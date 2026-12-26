@@ -328,6 +328,12 @@ export function snapshotWatch(): (frame: ApiLiveFrame) => boolean {
 }
 
 /**
+ * How long a screen waits for the first live snapshot. On Slow 4G the
+ * snapshot lands about 0.5s after the stream opens.
+ */
+const LIVE_READY_CEILING_MS = 3000
+
+/**
  * The live runs: queued, running and waiting. `onRunChange` runs for each
  * `run` frame, so the caller can refresh its stored lists. A `workspace`
  * frame refreshes the caches that show the workspace. `onResync` runs for
@@ -338,8 +344,6 @@ export function snapshotWatch(): (frame: ApiLiveFrame) => boolean {
 export function useLiveRuns(
   onRunChange?: (run: ApiLiveRun) => void,
   onResync?: () => void,
-  /** A thread write or a profile change: the host thread lists read again. */
-  onThreadChange?: () => void,
   /** False where the app reads no host: no stream opens. */
   enabled = true,
 ): {
@@ -347,6 +351,12 @@ export function useLiveRuns(
   credentials: ApiCredentialPause[]
   dispatchCredentials: React.Dispatch<CredentialAction>
   connection: Connection
+  /**
+   * The first snapshot came, the first try failed, the wait passed its
+   * ceiling, or no stream opens. Until then an empty `runs` means "not known
+   * yet", not "no live run".
+   */
+  ready: boolean
 } {
   const [runs, dispatch] = React.useReducer(reduceLiveRuns, initialLiveRuns)
   const [credentials, dispatchCredentials] = React.useReducer(
@@ -354,26 +364,30 @@ export function useLiveRuns(
     noPauses,
   )
   const [connection, setConnection] = React.useState<Connection>("connecting")
+  const [known, setKnown] = React.useState(false)
+  const ready = !enabled || known
   const client = useQueryClient()
   const callback = React.useRef(onRunChange)
   const resyncCallback = React.useRef(onResync)
-  const threadCallback = React.useRef(onThreadChange)
   React.useEffect(() => {
     callback.current = onRunChange
     resyncCallback.current = onResync
-    threadCallback.current = onThreadChange
   })
 
   React.useEffect(() => {
     if (!enabled) return
     const isResync = snapshotWatch()
-    return followLive({
+    // A stream that opens but sends no snapshot must not hold a screen on its
+    // skeleton: past the ceiling it shows what it has.
+    const ceiling = setTimeout(() => setKnown(true), LIVE_READY_CEILING_MS)
+    const stop = followLive({
       fetch: tabFetch,
       url: "/api/events",
       onFrame: (name, event) => {
         const frame = parseLiveFrame(name, event.data)
         if (frame === null) return "continue"
         dispatch(frame)
+        if (frame.type === "snapshot") setKnown(true)
         if (frame.type === "credentials") dispatchCredentials(frame)
         if (frame.type === "run") callback.current?.(frame.run)
         // The end kept the workspace after the `run` frame of the end, so
@@ -390,7 +404,6 @@ export function useLiveRuns(
         // A snooze, a settle or a new title in any tab.
         if (frame.type === "thread") {
           threadChanged(client, frame.chain)
-          threadCallback.current?.()
         }
         // An upload, a removal or a new file of a repository: the marks of
         // the sidebar and of Settings load again.
@@ -402,16 +415,24 @@ export function useLiveRuns(
           void refresh(client, keys.sidebar)
           void refresh(client, keys.allProfiles)
           void refresh(client, keys.repositoryMarks)
-          threadCallback.current?.()
         }
         if (isResync(frame)) resyncCallback.current?.()
         return "continue"
       },
-      onConnection: setConnection,
+      onConnection: (next) => {
+        setConnection(next)
+        // "connecting" comes only after a failed try: the page shows what it
+        // has, not a skeleton for as long as the stream is down.
+        if (next === "connecting") setKnown(true)
+      },
     })
+    return () => {
+      clearTimeout(ceiling)
+      stop()
+    }
   }, [client, enabled])
 
-  return { runs, credentials, dispatchCredentials, connection }
+  return { runs, credentials, dispatchCredentials, connection, ready }
 }
 
 /**

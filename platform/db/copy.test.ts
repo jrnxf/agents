@@ -5,6 +5,7 @@
 
 import {
   type Entry,
+  type LineEntries,
   type LineState,
   type Log,
   PROTOCOL_VERSION,
@@ -19,7 +20,9 @@ import {
   type TestPostgres,
 } from "../testing/postgres"
 import {
+  type CopyFrame,
   copyEntries,
+  copyFrames,
   copyGone,
   copyIndex,
   copyState,
@@ -31,6 +34,7 @@ import {
 import { migrate } from "./migrate"
 import { createDb, type Db } from "./pool"
 import { hookedDb } from "@/tests/support/faulty-db"
+import { waitForLockWait } from "@/tests/support/lock-wait"
 
 const mac = "mac"
 
@@ -104,7 +108,7 @@ test("a batch that fails half way leaves a copy that leads the log", async () =>
 
   // The entries are in. The write of the new `seq` fails.
   const failing = hookedDb(db, (text) => {
-    if (text.startsWith('update "thread_copies"')) {
+    if (text.startsWith('insert into "thread_copies"')) {
       throw new Error("the connection dropped")
     }
   })
@@ -128,6 +132,113 @@ test("a batch that fails half way leaves a copy that leads the log", async () =>
   const retry = await copyEntries(db, mac, frame)
   expect(retry).toMatchObject({ kind: "followed", added: 3 })
   expect(await readCopy(db, thread)).toEqual(logOf("log-1", 6))
+})
+
+// The hub copies a run of frames in one transaction (`copyFrames`). The run
+// must leave the same results and the same rows as one frame at a time:
+// a read of a thread sees the entries of the frames before it in the run.
+test("a run of frames copies the same as one frame at a time", async () => {
+  const file = "a".repeat(64)
+  const info: SessionInfo = {
+    state: "idle",
+    can: { send: false, cancel: false, approvals: false, attachments: false },
+    options: [],
+    queued: [],
+  }
+  const framesOf = (busy: string, quiet: string): CopyFrame[] => {
+    const entries = (thread: string, log: Log): LineEntries => ({
+      type: "entries",
+      thread,
+      log: log.id,
+      entries: log.entries,
+    })
+    const named = logOf("log-1", 2, 4)
+    return [
+      entries(busy, logOf("log-1", 3)),
+      { type: "state", thread: busy, seq: 3, state: info },
+      entries(quiet, logOf("log-1", 3)),
+      // Refused: an `at` that the bigint column cannot hold.
+      {
+        ...entries(busy, logOf("log-1", 1, 4)),
+        entries: [{ ...named.entries[0], at: 1.5 } as Entry],
+      },
+      {
+        ...entries(busy, named),
+        entries: named.entries.map((entry) => ({
+          ...entry,
+          event: {
+            type: "user.message",
+            text: "with a file",
+            attachment: file,
+          },
+        })),
+      },
+      // The runner built the log of `quiet` again, so the hub drops it.
+      entries(quiet, logOf("log-2", 2)),
+      { type: "state", thread: busy, seq: 5, state: info },
+    ]
+  }
+  async function opened(threads: readonly string[]): Promise<void> {
+    for (const thread of threads) {
+      await copyIndex(db, mac, {
+        thread,
+        log: "log-1",
+        seq: 0,
+        summary: summaryOf(thread, 0),
+      })
+    }
+  }
+  async function rowsOf(threads: readonly string[]): Promise<unknown> {
+    const ids = [...threads]
+    const name = (text: string) =>
+      ids.reduce((all, id, at) => all.replaceAll(id, `thread-${at}`), text)
+    const copies = await db.query(
+      "SELECT thread_id, log_id, seq, gaps, state, state_seq, state_since FROM thread_copies WHERE thread_id = ANY($1) ORDER BY array_position($1, thread_id)",
+      [ids],
+    )
+    const entries = await db.query(
+      "SELECT thread_id, seq, at, turn, type, event, extra FROM thread_entries WHERE thread_id = ANY($1) ORDER BY array_position($1, thread_id), seq",
+      [ids],
+    )
+    const files = await db.query(
+      "SELECT thread_id, sha256 FROM thread_files WHERE thread_id = ANY($1) ORDER BY array_position($1, thread_id), sha256",
+      [ids],
+    )
+    return JSON.parse(name(JSON.stringify({ copies, entries, files })))
+  }
+
+  const one = [crypto.randomUUID(), crypto.randomUUID()] as const
+  await opened(one)
+  const alone = []
+  for (const frame of framesOf(...one)) {
+    alone.push(
+      frame.type === "entries"
+        ? await copyEntries(db, mac, frame)
+        : await copyState(db, mac, frame),
+    )
+  }
+
+  const run = [crypto.randomUUID(), crypto.randomUUID()] as const
+  await opened(run)
+  const batched = await copyFrames(db, mac, framesOf(...run))
+
+  const named = (results: unknown, threads: readonly string[]) =>
+    JSON.parse(
+      threads.reduce(
+        (all, id, at) => all.replaceAll(id, `thread-${at}`),
+        JSON.stringify(results),
+      ),
+    )
+  expect(named(batched, run)).toEqual(named(alone, one))
+  expect(await rowsOf(run)).toEqual(await rowsOf(one))
+  // The run held each case that it guards.
+  expect(alone.map((result) => result.kind)).toContain("refused")
+  expect(alone.some((result) => "dropped" in result && result.dropped)).toBe(
+    true,
+  )
+  expect(await rowsOf(one)).toMatchObject({
+    files: [{ thread_id: "thread-0", sha256: file }],
+  })
 })
 
 test("a reset of a log keeps the entries of the old log", async () => {
@@ -278,19 +389,16 @@ test("a list reader misses a copy change that commits after a later one", async 
   // The write of the second thread takes a later change. It commits, or it
   // waits for the first one.
   const higher = copyState(db, mac, stateOf(second, 1))
-  const waiting = async () => {
-    for (;;) {
-      const [row] = await db.query<{ count: number }>(
-        // Only a backend of this database: the test files share one server.
-        `SELECT count(*)::int AS count FROM pg_locks l
-         JOIN pg_stat_activity a ON a.pid = l.pid
-         WHERE NOT l.granted AND a.datname = current_database()`,
-      )
-      if ((row?.count ?? 0) > 0) return
-      await Bun.sleep(10)
-    }
+  const raceEnd = new AbortController()
+  try {
+    await Promise.race([
+      higher,
+      waitForLockWait(db, { signal: raceEnd.signal }),
+    ])
+  } finally {
+    // The loop stops polling, even when the write throws.
+    raceEnd.abort()
   }
-  await Promise.race([higher, waiting()])
   await readOn()
 
   commit()

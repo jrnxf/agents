@@ -39,6 +39,8 @@ export type ThreadList = {
    * filter, or each one with no filter.
    */
   summaries(filter?: ArchivedFilter): ThreadSummary[]
+  /** The summary of one thread, or null for a thread that the list lacks. */
+  summary(thread: string): ThreadSummary | null
   /**
    * The list after a cursor, then each change. From no cursor (or a
    * `reset`), only the threads that match the filter, or each one with no
@@ -102,6 +104,9 @@ export function makeThreadList(): ThreadList {
         list.push(summary)
       }
       return list.toSorted((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))
+    },
+    summary(thread) {
+      return changes.get(thread)?.summary ?? null
     },
     follow(cursor, filter) {
       const after = cursor === null ? null : parse(cursor)

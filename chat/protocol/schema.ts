@@ -1052,6 +1052,7 @@ export const sessionInfoSchema = z.looseObject({
   // A value that an app cannot read counts as no error, so the frame stays.
   changesError: changesErrorSchema.optional().catch(undefined),
   commands: z.array(slashCommandSchema).optional(),
+  commandsKept: z.literal(true).optional(),
   gitDraft: gitDraftSchema.optional().catch(undefined),
 })
 

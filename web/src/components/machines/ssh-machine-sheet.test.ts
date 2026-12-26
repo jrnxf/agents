@@ -20,6 +20,7 @@ const machine = (change: Partial<RemoteMachine>): RemoteMachine => ({
   managed: "plain",
   agents: [],
   stopsAtLogout: false,
+  logoutScope: null,
   fault: null,
   checkedAt: 0,
   ...change,

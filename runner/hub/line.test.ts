@@ -193,6 +193,7 @@ const core: LineCore = {
   state: () => null,
   follow: () => null,
   threads: () => [],
+  thread: () => null,
   markSeen: () => null,
   watch: () => () => {},
   logAfter: () => null,
@@ -620,6 +621,10 @@ function startFileLine(files: FileRoute, input: { other?: FileRoute } = {}) {
   const withFiles: LineCore = {
     ...core,
     threads: () => [...logs].map(([thread, log]) => summaryOf(thread, log)),
+    thread: (thread) => {
+      const log = logs.get(thread)
+      return log === undefined ? null : summaryOf(thread, log)
+    },
     logAfter: (thread, after, limit) => {
       const log = logs.get(thread)
       return log === undefined
@@ -1229,6 +1234,8 @@ test("a state that changes with no call of the core watch reaches the hub after 
     core: {
       ...core,
       threads: () => [busy, quiet].map(summaryOf),
+      thread: (thread) =>
+        thread === busy || thread === quiet ? summaryOf(thread) : null,
       logAfter: (thread) => ({ id: `log-${thread}`, entries: [] }),
       state: (thread) =>
         ({

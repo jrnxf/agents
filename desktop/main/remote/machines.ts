@@ -43,6 +43,8 @@ const machineSchema = z.object({
   managed: z.enum(["plain", "other"]).nullable(),
   agents: z.array(z.string()),
   stopsAtLogout: z.boolean(),
+  // A file from before runner issue 39 has no such field.
+  logoutScope: z.enum(["kept", "no-linger"]).nullable().default(null),
   fault: faultSchema.nullable(),
   checkedAt: z.number(),
 })

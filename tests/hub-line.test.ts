@@ -640,6 +640,7 @@ test("a runner with 100 threads gets each copy through on one line", async () =>
     state: () => state,
     follow: () => null,
     threads: () => summaries,
+    thread: (thread) => summaries.find((one) => one.id === thread) ?? null,
     markSeen: () => null,
     watch: () => () => {},
     logAfter: (thread, after, limit) => {

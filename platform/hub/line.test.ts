@@ -37,6 +37,8 @@ import {
   startPostgres,
   type TestPostgres,
 } from "@/platform/testing/postgres"
+import { wrappedDb } from "@/tests/support/faulty-db"
+import { waitForLockWait } from "@/tests/support/lock-wait"
 import { signIn, type SignedIn } from "@/tests/support/sign-in"
 
 let postgres: TestPostgres
@@ -140,14 +142,14 @@ function threadOf(runner: string, turns: number, perTurn: number): FakeThread {
 }
 
 // A server of its own, for a test that sets an option of the line server.
-function ownServer(options: Omit<LineServerOptions, "db">) {
+function ownServer(options: Omit<LineServerOptions, "db">, lineDb: Db = db) {
   const own = startServer({
     config,
     deps: {
       registry,
       db,
       executor,
-      line: createLineServer({ db, log: () => {}, ...options }),
+      line: createLineServer({ db: lineDb, log: () => {}, ...options }),
     },
     port: 0,
   })
@@ -772,16 +774,7 @@ test("the runner that lost the race for a new thread gets watch", async () => {
       ],
     })
     // The insert of runner B read no row, and waits on the insert of A.
-    for (;;) {
-      const [row] = await db.query<{ count: number }>(
-        // Only a backend of this database: the test files share one server.
-        `SELECT count(*)::int AS count FROM pg_locks l
-         JOIN pg_stat_activity a ON a.pid = l.pid
-         WHERE NOT l.granted AND a.datname = current_database()`,
-      )
-      if ((row?.count ?? 0) > 0) break
-      await Bun.sleep(10)
-    }
+    await waitForLockWait(db)
     await client.query("COMMIT")
     loser.send({ type: "ping" })
     await loser.next("pong")
@@ -878,5 +871,97 @@ test("a runner that sends faster than the hub reads holds its frames in memory",
   expect(await runner.closed).toEqual({ code: 1013, reason: "busy" })
   expect(runner.received).toEqual([])
   gate.resolve()
+  await own.server.stop()
+})
+
+// The hub copies the frames that wait on a line in one transaction. A reply
+// or a pong that left before the commit would tell the runner that a frame
+// is safe when a failed commit then drops it.
+test("each reply and pong leaves after its commit, in frame order", async () => {
+  let holding = false
+  const held: (() => void)[] = []
+  let commitWait: (() => void) | null = null
+  const lineDb = wrappedDb(db, async (text, _values, send) => {
+    if (holding && text === "COMMIT") {
+      const gate = Promise.withResolvers<void>()
+      held.push(gate.resolve)
+      commitWait?.()
+      await gate.promise
+    }
+    return send()
+  })
+  const heldCommit = async () => {
+    while (held.length === 0) {
+      await new Promise<void>((resolve) => {
+        commitWait = resolve
+      })
+    }
+    commitWait = null
+    return held.shift() ?? (() => {})
+  }
+  const own = ownServer({}, lineDb)
+  const credential = await signIn(db, { runner: "mac-order" })
+  const thread = threadOf("mac-order", 1, 2)
+  const id = thread.summary.id
+  const runner = await connectFakeRunner(own.url, {
+    authorization: credential.authorization,
+    hello: hello("mac-order"),
+    threads: [thread],
+  })
+  const last = thread.summary.seq
+  await runner.next("ack", (ack) => ack.thread === id && ack.seq === last)
+  const before = runner.received.length
+  const replies = () => runner.received.slice(before)
+  const state = (seq: number) => ({
+    type: "state",
+    thread: id,
+    seq,
+    state: {
+      state: "idle",
+      can: { send: false, cancel: false, approvals: false, attachments: false },
+      options: [],
+      queued: [],
+    },
+  })
+
+  holding = true
+  // The commit of this frame holds the line, so the next four wait in the
+  // inbox and go in one transaction.
+  runner.send(state(last))
+  const first = await heldCommit()
+  const added: Entry[] = [1, 2].map((step) => ({
+    seq: last + step,
+    at: 2_000 + step,
+    turn: "turn-2",
+    event: { type: "user.message", text: `Added ${step}.` },
+  }))
+  runner.send({
+    type: "entries",
+    thread: id,
+    log: thread.log.id,
+    entries: added,
+  })
+  runner.send({ type: "ping" })
+  runner.send(state(last + 2))
+  runner.send({ type: "ping" })
+  await Bun.sleep(100)
+  first()
+  const second = await heldCommit()
+  await Bun.sleep(100)
+  expect(replies()).toEqual([])
+  holding = false
+  second()
+  await runner.next("pong", () => replies().length >= 3)
+  expect(replies()).toEqual([
+    { type: "ack", thread: id, log: thread.log.id, seq: last + 2 },
+    { type: "pong" },
+    { type: "pong" },
+  ])
+  const [row] = await db.query<{ seq: number; state_seq: number }>(
+    "SELECT seq, state_seq FROM thread_copies WHERE thread_id = $1",
+    [id],
+  )
+  expect(row).toEqual({ seq: last + 2, state_seq: last + 2 })
+  runner.close()
   await own.server.stop()
 })

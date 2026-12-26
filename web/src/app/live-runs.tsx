@@ -11,6 +11,8 @@ import type { CredentialAction } from "@/api/credential-view"
 
 const LiveRunsContext = React.createContext<ApiLiveRun[]>([])
 
+const LiveReadyContext = React.createContext(true)
+
 const CredentialsContext = React.createContext<{
   pools: ApiCredentialPause[]
   dispatch: React.Dispatch<CredentialAction>
@@ -22,16 +24,9 @@ const CredentialsContext = React.createContext<{
  * also refreshes the stored run lists, and so does a snapshot after the
  * stream came back.
  */
-export function LiveRunsProvider({
-  children,
-  onThreadsChange,
-}: {
-  children: React.ReactNode
-  /** A run or a thread changed: the host thread list reads again. */
-  onThreadsChange?: () => void
-}) {
+export function LiveRunsProvider({ children }: { children: React.ReactNode }) {
   const client = useQueryClient()
-  const { runs, credentials, dispatchCredentials } = useLiveRuns(
+  const { runs, credentials, dispatchCredentials, ready } = useLiveRuns(
     (run) => {
       runChanged(client, {
         runId: run.id,
@@ -39,14 +34,9 @@ export function LiveRunsProvider({
         chain: run.chain,
         continues: run.continues,
       })
-      onThreadsChange?.()
     },
     // A snapshot after a gap: any run may have ended unseen.
-    () => {
-      runChanged(client)
-      onThreadsChange?.()
-    },
-    onThreadsChange,
+    () => runChanged(client),
     // The shell reads no host (desktop shell spec 5.4), so it has no stream.
     readsHost,
   )
@@ -56,15 +46,26 @@ export function LiveRunsProvider({
   )
   return (
     <LiveRunsContext.Provider value={runs}>
-      <CredentialsContext.Provider value={paused}>
-        {children}
-      </CredentialsContext.Provider>
+      <LiveReadyContext.Provider value={ready}>
+        <CredentialsContext.Provider value={paused}>
+          {children}
+        </CredentialsContext.Provider>
+      </LiveReadyContext.Provider>
     </LiveRunsContext.Provider>
   )
 }
 
 export function useLive(): ApiLiveRun[] {
   return React.useContext(LiveRunsContext)
+}
+
+/**
+ * The live runs are known: the first snapshot came, or the stream is down.
+ * A screen that groups by live state waits for it, so a row does not move
+ * to another group after the first paint.
+ */
+export function useLiveReady(): boolean {
+  return React.useContext(LiveReadyContext)
 }
 
 /** The open pauses of the pools, and a dispatch for the answer of a check. */

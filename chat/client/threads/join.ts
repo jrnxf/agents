@@ -7,6 +7,8 @@
 // and a thread in the state `ended` leave the visible list. The default
 // list of a source leaves out archived threads (protocol 5.21), and the
 // Archived view joins the list of `archived=only` with the same rules.
+import { HOST_RUNNER } from "../../protocol"
+
 import type { ThreadRow } from "./gaps"
 import type { SourceKind } from "./sources"
 
@@ -30,17 +32,21 @@ export type ListThread = {
 export type SourceList = {
   source: string
   kind: SourceKind
+  /** The source lists the host threads (`SourceConfig.hostThreads`). */
+  hostThreads?: boolean
   summaries: Iterable<ThreadRow>
   /** The source gave its whole list once. */
   loaded: boolean
 }
 
 function placeOf(
-  kind: SourceKind,
   summary: ThreadRow,
   ownRunner: string | null,
+  hostThreads: boolean,
 ): ThreadPlaceKind {
-  if (kind === "host") return "host"
+  // The hub of the browser lists the host threads under the runner `host`
+  // (hub copy spec 5.14). Another source has no host thread.
+  if (hostThreads && summary.runner === HOST_RUNNER) return "host"
   if (ownRunner !== null && summary.runner === ownRunner) return "mac"
   return "remote"
 }
@@ -102,7 +108,7 @@ export function joinLists(
       const next: ListThread = {
         source: list.source,
         sourceKind: list.kind,
-        place: placeOf(list.kind, summary, ownRunner),
+        place: placeOf(summary, ownRunner, list.hostThreads === true),
         summary,
       }
       const held = byId.get(summary.id)

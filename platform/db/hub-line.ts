@@ -2,38 +2,42 @@
 // 5.5): one `hub_runners` row for each runner that ever opened a line, and
 // the read of the seen marks that the hub sends after an `index`.
 
-import { eq, inArray } from "drizzle-orm"
+import {
+  type LineMachine,
+  REFUSAL,
+  type Refusal,
+} from "@jrnxf/tiller/chat/protocol"
+import { asc, count, eq, inArray, isNull, sql } from "drizzle-orm"
 
 import { run, type Db } from "./pool"
-import { hubRunners, threadSeen } from "./schema"
+import {
+  accessCredentials,
+  hubRunners,
+  mailboxCommands,
+  threadCopies,
+  threadSeen,
+} from "./schema"
 
-import type { LineMachine } from "@jrnxf/tiller/chat/protocol"
-
-/**
- * Writes the row of a runner whose line the hub welcomed: its name and the
- * version of the line, opened and heard now. A runner that opened a line
- * before keeps its row, its last `machine` frame and its removal mark.
- */
-export async function openRunner(
-  db: Db,
-  runner: { id: string; name: string; version: number },
-  at: Date,
-): Promise<void> {
-  await run(
-    db.orm
-      .insert(hubRunners)
-      .values({ ...runner, openedAt: at, heardAt: at })
-      .onConflictDoUpdate({
-        target: hubRunners.id,
-        set: {
-          name: runner.name,
-          version: runner.version,
-          openedAt: at,
-          heardAt: at,
-        },
-      }),
-  )
+/** The refusal of a command to a thread of a removed runner (spec 5.9). */
+export const RUNNER_REMOVED: Refusal = {
+  code: REFUSAL.runnerRemoved,
+  message: "The Mac was removed from the hub.",
 }
+
+// Each column names its table: drizzle writes a column of a select with one
+// table by its name alone, and in the subquery a bare "id" is the id of the
+// credential.
+const runnerColumn = (column: string) =>
+  sql`${hubRunners}.${sql.identifier(column)}`
+const credentialColumn = (column: string) =>
+  sql`${accessCredentials}.${sql.identifier(column)}`
+/**
+ * True for a runner that the owner removed and that has not paired again:
+ * it has a removal mark and no runner credential (spec 5.9). A runner that
+ * paired again keeps its mark until its line opens, and is not removed. A
+ * query that selects it reads `hub_runners`.
+ */
+export const runnerRemoved = sql<boolean>`(${runnerColumn("removed_at")} is not null and not exists (select 1 from ${accessCredentials} where ${credentialColumn("runner_id")} = ${runnerColumn("id")} and ${credentialColumn("kind")} = 'runner'))`
 
 /** Writes the time of the last frame of a runner. */
 export async function heardRunner(
@@ -65,16 +69,16 @@ export async function storeMachine(
 }
 
 /**
- * The removal mark of a runner that opened a line, or null for a runner
- * that never did (hub copy spec 5.9).
+ * Whether a runner that opened a line is removed (`runnerRemoved`), or null
+ * for a runner that never did (hub copy spec 5.9).
  */
 export async function readRunnerRemoval(
   db: Db,
   runner: string,
-): Promise<{ removedAt: Date | null } | null> {
+): Promise<{ removed: boolean } | null> {
   const [row] = await run(
     db.orm
-      .select({ removedAt: hubRunners.removedAt })
+      .select({ removed: runnerRemoved })
       .from(hubRunners)
       .where(eq(hubRunners.id, runner)),
   )
@@ -83,16 +87,62 @@ export async function readRunnerRemoval(
 
 /**
  * Locks the row of a runner until the end of the transaction of `tx`, so
- * that the stores of its mailbox run in line (hub copy spec 5.8).
+ * that the stores of its mailbox run in line (hub copy spec 5.8). Gives
+ * `RUNNER_REMOVED` for a runner that is removed (`runnerRemoved`): a removal
+ * waits for this lock, so a store that checked the runner before a removal
+ * cannot leave a command that waits for good (spec 5.9).
  */
-export async function lockRunner(tx: Db["orm"], runner: string): Promise<void> {
-  await run(
+export async function lockRunner(
+  tx: Db["orm"],
+  runner: string,
+): Promise<Refusal | null> {
+  const [locked] = await run(
     tx
       .select({ id: hubRunners.id })
       .from(hubRunners)
       .where(eq(hubRunners.id, runner))
       .for("no key update"),
   )
+  if (locked === undefined) return null
+  // A second statement, so it reads after the lock: a removal that held the
+  // row deleted the credential too, and the first statement would read the
+  // credential from before the wait.
+  const [row] = await run(
+    tx
+      .select({ removed: runnerRemoved })
+      .from(hubRunners)
+      .where(eq(hubRunners.id, runner)),
+  )
+  return row?.removed === true ? RUNNER_REMOVED : null
+}
+
+/** The refusal of a receipt of a line whose credential was removed. */
+const LINE_REMOVED: Refusal = {
+  code: "line_removed",
+  message: "The credential of this line was removed.",
+}
+
+/**
+ * Locks the credential of a line until the end of the transaction of `tx`,
+ * so a receipt and the removal of its runner run in line (hub copy spec
+ * 5.9). Gives a refusal when the credential is gone: a removal committed
+ * first and refused the commands of the runner, so no receipt of that line
+ * moves them. The removal from the app and from the host command line both
+ * delete the credential in the transaction of the refusals, so both get
+ * this order, also before the line closes.
+ */
+export async function lockLineCredential(
+  tx: Db["orm"],
+  credential: string,
+): Promise<Refusal | null> {
+  const [row] = await run(
+    tx
+      .select({ id: accessCredentials.id })
+      .from(accessCredentials)
+      .where(eq(accessCredentials.id, credential))
+      .for("key share"),
+  )
+  return row === undefined ? LINE_REMOVED : null
 }
 
 /** The seen mark of the hub for each of these threads that has one. */
@@ -108,4 +158,62 @@ export async function readSeenMarks(
       .where(inArray(threadSeen.threadId, [...threads])),
   )
   return new Map(rows.map((row) => [row.thread, row.seq]))
+}
+
+/** A runner row for `GET /v1/runners` (hub copy spec 5.12). */
+export type HubRunnerRow = {
+  id: string
+  name: string
+  version: number
+  heardAt: Date
+  machine: unknown
+  /** Marked removed, with no credential: it has not paired again. */
+  removed: boolean
+  /** Its copies that are not gone. */
+  threads: number
+  /** Its commands that wait in the mailbox. */
+  waiting: number
+}
+
+/** Each runner that ever opened a line, with its counts, by name. */
+export async function readHubRunners(db: Db): Promise<HubRunnerRow[]> {
+  const runners = await run(
+    db.orm
+      .select({
+        id: hubRunners.id,
+        name: hubRunners.name,
+        version: hubRunners.version,
+        heardAt: hubRunners.heardAt,
+        machine: hubRunners.machine,
+        removed: runnerRemoved,
+      })
+      .from(hubRunners)
+      .orderBy(asc(hubRunners.name)),
+  )
+  const copies = await run(
+    db.orm
+      .select({ runner: threadCopies.runnerId, count: count() })
+      .from(threadCopies)
+      .where(isNull(threadCopies.goneAt))
+      .groupBy(threadCopies.runnerId),
+  )
+  const waiting = await run(
+    db.orm
+      .select({ runner: mailboxCommands.runnerId, count: count() })
+      .from(mailboxCommands)
+      .where(eq(mailboxCommands.state, "waiting"))
+      .groupBy(mailboxCommands.runnerId),
+  )
+  const copyCount = new Map(copies.map((row) => [row.runner, row.count]))
+  const waitCount = new Map(waiting.map((row) => [row.runner, row.count]))
+  return runners.map((row) => ({
+    id: row.id,
+    name: row.name,
+    version: row.version,
+    heardAt: row.heardAt,
+    machine: row.machine,
+    removed: row.removed,
+    threads: Number(copyCount.get(row.id) ?? 0),
+    waiting: Number(waitCount.get(row.id) ?? 0),
+  }))
 }

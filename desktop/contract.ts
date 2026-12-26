@@ -173,8 +173,15 @@ export type RemoteMachine = {
   /** `other`: a runner that the app did not start serves the host. */
   managed: "plain" | "other" | null
   agents: string[]
-  /** The host ends the processes of a session at logout, linger or not. */
+  /** The host ends the processes of a session at logout (logind). */
   stopsAtLogout: boolean
+  /**
+   * Where the start that started the runner put it: in a user scope with
+   * linger on (`kept`), or in the session scope with linger off
+   * (`no-linger`). Null: it runs in the
+   * session scope of the ssh login, or not on Linux.
+   */
+  logoutScope: "kept" | "no-linger" | null
   fault: RemoteFault | null
   /** When the app last connected, in ms since the epoch. */
   checkedAt: number

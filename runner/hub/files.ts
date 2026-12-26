@@ -18,6 +18,7 @@
 
 import {
   type Entry,
+  fileBodyDeadlineMs,
   namedFileRefs,
   namedFiles,
   REFUSAL,
@@ -50,6 +51,23 @@ export const FILE_RETRY = { firstMs: 1000, maxMs: 60_000 } as const
  * starts again with the runner, so a restart gives a file 10 more tries.
  */
 export const PROXY_REFUSALS = 10
+
+/**
+ * The puts out of time that one file gets before the sender lets it go.
+ * Each one can take a whole time limit of bandwidth (about 28m for 50 MiB),
+ * so the cap is small. No data gives the number: three tries cover a hub
+ * that hangs for one or two of them. The count starts again with the
+ * runner, as `PROXY_REFUSALS` does.
+ */
+export const LATE_PUTS = 3
+
+/**
+ * The time that the runner waits for an answer past the time limit of the
+ * hub for the body of a put. The runner clock starts before the connect and
+ * TLS, and the hub hashes and renames the file after the body, so the
+ * answer of the hub comes first.
+ */
+export const PUT_MARGIN_MS = 30_000
 
 export type FileSender = {
   /**
@@ -88,9 +106,23 @@ export type FileSenderOptions = {
   retry?: { firstMs: number; maxMs: number }
   /** For tests. The default is `PROXY_REFUSALS`. */
   proxyRefusals?: number
+  /** For tests. The default is `LATE_PUTS`. */
+  latePuts?: number
+  /**
+   * For tests. The time limit of a put. The default is `fileBodyDeadlineMs`
+   * plus `PUT_MARGIN_MS`.
+   */
+  putDeadline?: (length: number) => number
 }
 
-type Outcome = "sent" | "lost" | "dropped" | "retry" | "later" | "pause"
+type Outcome =
+  | "sent"
+  | "lost"
+  | "dropped"
+  | "retry"
+  | "later"
+  | "late"
+  | "pause"
 
 export function createFileSender(options: FileSenderOptions): FileSender {
   const { store } = options
@@ -98,8 +130,14 @@ export function createFileSender(options: FileSenderOptions): FileSender {
   const log = options.log ?? ((line: string) => console.warn(line))
   const retry = options.retry ?? FILE_RETRY
   const proxyRefusals = options.proxyRefusals ?? PROXY_REFUSALS
+  const latePuts = options.latePuts ?? LATE_PUTS
+  const putDeadline =
+    options.putDeadline ??
+    ((length: number) => fileBodyDeadlineMs(length) + PUT_MARGIN_MS)
   // The refusals of a proxy of each file in the queue.
   const refusals = new Map<string, number>()
+  // The puts out of time of each file in the queue.
+  const lates = new Map<string, number>()
   // The files that a batch before a restart named, then each new one.
   const queue: string[] = store.held(HUB_OWNER)
   const queued = new Set(queue)
@@ -142,15 +180,23 @@ export function createFileSender(options: FileSenderOptions): FileSender {
           `A proxy refused the file ${id} ${refused} times, so it does not go to the hub.`,
         )
       }
+      const late = outcome === "late" ? (lates.get(id) ?? 0) + 1 : 0
+      if (late >= latePuts) {
+        log(
+          `The put of the file ${id} ran out of time ${late} times, so it does not go to the hub.`,
+        )
+      }
       if (
         outcome === "sent" ||
         outcome === "lost" ||
         outcome === "dropped" ||
-        refused >= proxyRefusals
+        refused >= proxyRefusals ||
+        late >= latePuts
       ) {
         queue.shift()
         queued.delete(id)
         refusals.delete(id)
+        lates.delete(id)
         store.release(HUB_OWNER, id)
         if (outcome === "sent") sent.add(id)
         if (outcome === "lost") lost.add(id)
@@ -158,12 +204,12 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       } else if (outcome === "pause") {
         paused = true
       } else {
-        // A file that a proxy refuses goes to the end, so it holds back no
-        // other file. It keeps its hold.
-        if (outcome === "later") {
-          refusals.set(id, refused)
-          queue.push(queue.shift() ?? id)
-        }
+        // A file whose put failed goes to the end, so it holds back no other
+        // file: a proxy refused it, its put ran out of time, or the hub did
+        // not answer. It keeps its hold, up to the cap of each kind.
+        if (outcome === "later") refusals.set(id, refused)
+        if (outcome === "late") lates.set(id, late)
+        queue.push(queue.shift() ?? id)
         failures += 1
         await wait(Math.min(retry.maxMs, retry.firstMs * 2 ** (failures - 1)))
       }
@@ -195,7 +241,16 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       log(`The file ${id} is not in the store, so it does not go to the hub.`)
       return "lost"
     }
+    // The put ends after the time limit that the hub sets for its body, so
+    // a hub or a proxy that takes the bytes and never answers holds back no
+    // later file for good. It counts as a failure that a new try may fix:
+    // the file keeps its hold, and goes again after the wait, behind the
+    // other files of the queue.
+    const limit = new AbortController()
+    const timer = setTimeout(() => limit.abort(), putDeadline(opened.file.size))
     let response: Response
+    let code: string | null = null
+    let cut = false
     try {
       response = await send(`${target.url}/v1/runner/files/${id}`, {
         method: "PUT",
@@ -207,15 +262,24 @@ export function createFileSender(options: FileSenderOptions): FileSender {
         // No redirect: Bun follows a 307 to another origin with the body,
         // so the bytes would leave for a server that is not the hub.
         redirect: "error",
-        signal,
+        signal: AbortSignal.any([signal, limit.signal]),
       })
+      code = await hubCodeOf(response, CODE_LIMIT, () => {
+        cut = true
+      })
+      // The limit ended the read of the body: `hubCodeOf` swallows the abort.
+      if (
+        limit.signal.aborted &&
+        response.status !== 200 &&
+        response.status !== 201
+      ) {
+        return "late"
+      }
     } catch {
-      return "retry"
+      return limit.signal.aborted ? "late" : "retry"
+    } finally {
+      clearTimeout(timer)
     }
-    let cut = false
-    const code = await hubCodeOf(response, CODE_LIMIT, () => {
-      cut = true
-    })
     if (response.status === 200 || response.status === 201) return "sent"
     // The credential is gone or another kind: the line stops too, and a new
     // line resumes.
@@ -275,6 +339,7 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       queue.length = 0
       queued.clear()
       refusals.clear()
+      lates.clear()
       sent.clear()
       lost.clear()
       // The put in flight ends. Its file goes back to no hold: the loop
