@@ -42,6 +42,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { scrollMotion, useIsPhone } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
+import type { DiffLine } from "@jrnxf/tiller/chat/client"
 import type { ChangeSummary } from "@platform/http/api-types"
 
 import type { Decision } from "@/components/run/controls"
@@ -105,6 +106,18 @@ function AnswerButtons({
    One file
 ------------------------------------------------------------------ */
 
+/**
+ * The height of the diff of a file with no wrap: one line of the small code
+ * block for each row, and the margin, border and padding of each break row
+ * (`breakClass` of the diff block), in the padding of the block.
+ */
+function diffHeight(lines: readonly DiffLine[]): string {
+  const breaks = lines.filter(
+    (line) => line.kind === "gap" || line.kind === "cut",
+  ).length
+  return `calc(${lines.length} * 1.21875rem + ${breaks} * (1.25rem + 2px) + 1.25rem)`
+}
+
 function FileBody({
   file,
   view,
@@ -142,7 +155,15 @@ function FileBody({
     )
   }
   return (
-    <CodeBlock size="sm" variant="flush">
+    // A file out of view skips its style, layout and paint, so a review of
+    // many files opens and scrolls at the cost of the files in view. Its
+    // height until it shows is that of its lines with no wrap.
+    <CodeBlock
+      size="sm"
+      variant="flush"
+      className="[contain-intrinsic-height:auto_var(--diff-h)] [content-visibility:auto]"
+      style={{ "--diff-h": diffHeight(file.lines) } as React.CSSProperties}
+    >
       <CodeBlockContent lineNumbers wrap={wrap}>
         {file.lines.map((line, index) => (
           <DiffLineRow key={index} line={line} />
@@ -152,26 +173,29 @@ function FileBody({
   )
 }
 
-function FileSection({
+// A memo: a scroll moves the active file, and a mark changes one file, so
+// the other files and their lines do not render again.
+const FileSection = React.memo(function FileSection({
   approvalId,
   file,
-  marks,
+  collapsed,
+  viewed,
+  view,
   phone,
   onMarks,
   onViewed,
 }: {
   approvalId: string
   file: ReviewFile
-  marks: FileMarks
+  collapsed: boolean
+  viewed: boolean
+  view: FileView
   phone: boolean
   onMarks: (change: (marks: FileMarks) => FileMarks) => void
   onViewed: (path: string, on: boolean) => void
 }) {
   const [wrap, setWrap] = React.useState(false)
   const viewedId = React.useId()
-  const collapsed = marks.collapsed.has(file.path)
-  const viewed = marks.viewed.has(file.path)
-  const view = marks.views[file.path] ?? defaultView(file)
   const toggle = () => onMarks((m) => toggleCollapsed(m, file.path))
   const hasText = file.omitted === null && file.lines.length > 0
   return (
@@ -253,11 +277,68 @@ function FileSection({
       {!collapsed && <FileBody file={file} view={view} wrap={wrap} />}
     </section>
   )
-}
+})
 
 /* ------------------------------------------------------------------
    The file list
 ------------------------------------------------------------------ */
+
+/** One file of the list. A memo, so a step to the next file renders two rows. */
+const TreeRow = React.memo(function TreeRow({
+  file,
+  on,
+  viewed,
+  onJump,
+}: {
+  file: ReviewFile
+  on: boolean
+  viewed: boolean
+  onJump: (path: string) => void
+}) {
+  const cut = file.path.lastIndexOf("/") + 1
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onJump(file.path)}
+        aria-current={on ? "true" : undefined}
+        title={file.path}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50",
+          on && "bg-muted hover:bg-muted",
+        )}
+      >
+        <FileIcon status={file.status} className="size-3.5 shrink-0" />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span
+            className={cn(
+              "truncate font-mono text-xs leading-5",
+              viewed && "text-muted-foreground",
+            )}
+          >
+            {file.path.slice(cut)}
+          </span>
+          {cut > 0 && (
+            <span className="truncate font-mono text-xs leading-4 text-muted-foreground">
+              {file.path.slice(0, cut - 1)}
+            </span>
+          )}
+        </span>
+        {viewed ? (
+          <CircleCheckIcon
+            aria-label="Viewed"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        ) : (
+          <CircleIcon
+            aria-label="Not viewed"
+            className="size-3.5 shrink-0 text-muted-foreground/40"
+          />
+        )}
+      </button>
+    </li>
+  )
+})
 
 function FileTree({
   files,
@@ -315,53 +396,15 @@ function FileTree({
           !filter && "pt-2",
         )}
       >
-        {shown.map((file) => {
-          const on = active === file.path
-          const viewed = marks.viewed.has(file.path)
-          const cut = file.path.lastIndexOf("/") + 1
-          return (
-            <li key={file.path}>
-              <button
-                type="button"
-                onClick={() => onJump(file.path)}
-                aria-current={on ? "true" : undefined}
-                title={file.path}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50",
-                  on && "bg-muted hover:bg-muted",
-                )}
-              >
-                <FileIcon status={file.status} className="size-3.5 shrink-0" />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span
-                    className={cn(
-                      "truncate font-mono text-xs leading-5",
-                      viewed && "text-muted-foreground",
-                    )}
-                  >
-                    {file.path.slice(cut)}
-                  </span>
-                  {cut > 0 && (
-                    <span className="truncate font-mono text-xs leading-4 text-muted-foreground">
-                      {file.path.slice(0, cut - 1)}
-                    </span>
-                  )}
-                </span>
-                {viewed ? (
-                  <CircleCheckIcon
-                    aria-label="Viewed"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                ) : (
-                  <CircleIcon
-                    aria-label="Not viewed"
-                    className="size-3.5 shrink-0 text-muted-foreground/40"
-                  />
-                )}
-              </button>
-            </li>
-          )
-        })}
+        {shown.map((file) => (
+          <TreeRow
+            key={file.path}
+            file={file}
+            on={active === file.path}
+            viewed={marks.viewed.has(file.path)}
+            onJump={onJump}
+          />
+        ))}
         {shown.length === 0 && (
           <li className="px-2 py-1 text-xs text-muted-foreground">
             No file matches.
@@ -457,8 +500,11 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
   const query = useApprovalChanges(approvalId)
   const review = useReview()
   const marks = review.marks(approvalId)
-  const onMarks = (change: (m: FileMarks) => FileMarks) =>
-    review.update(approvalId, change)
+  const { update } = review
+  const onMarks = React.useCallback(
+    (change: (m: FileMarks) => FileMarks) => update(approvalId, change),
+    [update, approvalId],
+  )
   const files = React.useMemo(
     () => (query.data?.files ?? []).map(reviewFile),
     [query.data],
@@ -535,6 +581,25 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
       if (next !== undefined) requestAnimationFrame(() => jump(next.path))
     }
   }
+
+  // The files take one handler for all renders, so their memo holds. It
+  // calls the handler of the last render.
+  const latestViewed = React.useRef(onViewed)
+  React.useLayoutEffect(() => {
+    latestViewed.current = onViewed
+  })
+  const onViewedStable = React.useCallback(
+    (path: string, on: boolean) => latestViewed.current(path, on),
+    [],
+  )
+  const latestJump = React.useRef(jump)
+  React.useLayoutEffect(() => {
+    latestJump.current = jump
+  })
+  const onJump = React.useCallback(
+    (path: string) => latestJump.current(path),
+    [],
+  )
 
   const onKey = React.useEffectEvent((event: KeyboardEvent) => {
     // The dialog closes on Escape by itself.
@@ -665,7 +730,7 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
               files={files}
               marks={marks}
               active={current}
-              onJump={jump}
+              onJump={onJump}
             />
           )}
           <div
@@ -678,10 +743,12 @@ function ChangesReview({ approvalId, summary, answer }: ReviewProps) {
                 key={file.path}
                 approvalId={approvalId}
                 file={file}
-                marks={marks}
+                collapsed={marks.collapsed.has(file.path)}
+                viewed={marks.viewed.has(file.path)}
+                view={marks.views[file.path] ?? defaultView(file)}
                 phone={phone}
                 onMarks={onMarks}
-                onViewed={onViewed}
+                onViewed={onViewedStable}
               />
             ))}
             <p className="flex items-center justify-center gap-2 px-4 py-6 text-ui text-muted-foreground">

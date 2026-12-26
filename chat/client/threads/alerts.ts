@@ -37,7 +37,7 @@ export function needsYouOf(snapshot: ThreadListSnapshot): NeedsYouSummary {
     .filter((thread) => snapshot.needsYou.has(thread.summary.id))
     .slice(0, NEEDS_YOU_THREADS)
     .map(({ summary }) => ({ id: summary.id, title: titleOf(summary) }))
-  return { count: snapshot.needsYou.size, threads }
+  return { count: snapshot.counts.needYou, threads }
 }
 
 /**
