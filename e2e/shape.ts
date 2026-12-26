@@ -33,17 +33,19 @@
 // part moves between any two frames from the first frame with the screen
 // (sampled after each paint), so an agent can loop on it. It prints the page
 // time and the part of each such move. Each part in each frame pair counts
-// once, so one move of 150ms counts several times. A change of less than one
-// device pixel is not a move. A part that takes its shape from the store
-// (`saved`) may move from the skeleton to the page on a first visit: a first
-// visit cannot know it. Such a move counts only on the repeat visit, and the
-// report lists it on the first visit too. A move between two loaded frames
-// counts on every visit. A frame with no screen after the first sample has
-// no parts, so a blank flash counts as a move on every visit, also in the
-// skeleton, and a screen that goes and does not come back exits 1. It exits
-// 2 when it cannot measure: a width of 768px or more on the new thread page,
-// a failed build, a timeout, a missing part or an error in the page. A page
-// error stops the check at once and prints its stack.
+// once, so one move of 150ms counts several times. The check snaps each top
+// and height to device pixels, so a change that stays inside one device
+// pixel is not a move, and a slow move counts each time it crosses one. A
+// part that takes its shape from the store (`saved`) may move from the
+// skeleton to the page on a first visit: a first visit cannot know it. Such
+// a move counts only on the repeat visit, and the report lists it on the
+// first visit too. A move between two loaded frames counts on every visit.
+// A frame with no screen after the first sample has no parts, so a blank
+// flash counts as a move on every visit, also in the skeleton, and a screen
+// that goes and does not come back for 2s exits 1, also in the skeleton. It
+// exits 2 when it cannot measure: a width of 768px or more on the new thread
+// page, a failed build, a timeout, a missing part or an error in the page. A
+// page error stops the check at once and prints its stack.
 
 import { type Browser, chromium, type Page } from "@playwright/test"
 import { $ } from "bun"
@@ -71,15 +73,20 @@ const shapeDist = join(root, "build/web-shape")
 // layout, which has other parts.
 const PHONE_MAX = 767
 
-// The pages render at two device pixels to a CSS pixel.
+// The pages render at two device pixels to a CSS pixel. The sampler snaps
+// each top and height to device pixels, and the check compares the snapped
+// values exactly. In 165 earlier runs every top and height was a whole CSS
+// pixel, so the snap adds no noise.
 const DEVICE_SCALE = 2
-// A change of less than one device pixel is not a move. In 165 earlier runs
-// every top and height was a whole CSS pixel, and the smallest move was 2px.
-const SUBPIXEL = 1 / DEVICE_SCALE
+
+// A screen that goes in the skeleton for this long ends the wait for load,
+// so the check counts the parts that went and does not time out.
+const GONE_MS = 2000
 
 type Box = { top: number; height: number }
-/** A sampled frame. `blank` marks a frame with no screen after the first
- *  sample: it has no parts, and it keeps the `busy` of the frame before. */
+/** A sampled frame, with each top and height in CSS pixels snapped to device
+ *  pixels. `blank` marks a frame with no screen after the first sample: it
+ *  has no parts, and it keeps the `busy` of the frame before. */
 type Frame = { t: number; busy: boolean; blank?: true } & Partial<
   Record<string, Box>
 >
@@ -177,6 +184,10 @@ const LONG_NAME = "example/race-timer-results-and-split-times-board"
  * never sampled. The task has the user-blocking priority, so Chromium runs
  * it before a render task of React (a MessageChannel message) that was
  * posted before it: the sample never reads a commit that was not painted.
+ * No spec sets this order. It was measured on Chromium 159.0.8154.6
+ * (Playwright 1.65.1): 0 of 4400 samples read an unpainted change, against 5
+ * of 4400 with a MessageChannel sampler. Each top and height is snapped to
+ * device pixels, and a frame is kept only when a snapped value changed.
  * After the first sample, a frame with no screen is a blank frame with no
  * parts.
  */
@@ -184,6 +195,7 @@ function watchParts({ screen, parts }: Screen): string {
   return `(() => {
   const frames = (window.shapeFrames = [])
   let last = ""
+  const snap = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio
   const sample = () => {
     const s = document.querySelector('[data-screen="${screen}"]')
     const t = Math.round(performance.now())
@@ -201,7 +213,7 @@ function watchParts({ screen, parts }: Screen): string {
         const el = ${path}
         if (el) {
           const b = el.getBoundingClientRect()
-          frame.${name} = { top: Math.round(b.top * 100) / 100, height: Math.round(b.height * 100) / 100 }
+          frame.${name} = { top: snap(b.top), height: snap(b.height) }
         }
       }`,
         )
@@ -276,8 +288,8 @@ function moved(
         },
       ]
     }
-    return Math.abs(a.top - b.top) < SUBPIXEL &&
-      Math.abs(a.height - b.height) < SUBPIXEL
+    // Both values are snapped to device pixels (watchParts).
+    return a.top === b.top && a.height === b.height
       ? []
       : [
           {
@@ -354,6 +366,9 @@ type Visit = {
   /** Each skeleton frame that the check compares with the loaded one. */
   skeletons: Frame[]
   loaded?: Frame
+  /** The page time of the first blank frame of a screen that went and did
+   *  not come back. */
+  wentAt?: number
 }
 
 async function visit(
@@ -374,12 +389,18 @@ async function visit(
     ),
   )
   await page.screenshot({ path: join(out, `${name}-skeleton.png`) })
+  // The wait ends at load, or when the screen is gone for GONE_MS: a
+  // screen that goes in the skeleton keeps the busy of the frame before.
   await until(
-    page.waitForFunction(
-      () =>
-        (window as unknown as { shapeFrames: Frame[] }).shapeFrames.at(-1)
-          ?.busy === false,
-    ),
+    page.waitForFunction((goneMs) => {
+      const last = (
+        window as unknown as { shapeFrames: Frame[] }
+      ).shapeFrames.at(-1)
+      return (
+        last?.busy === false ||
+        (last?.blank === true && performance.now() - last.t > goneMs)
+      )
+    }, GONE_MS),
   )
   // The page settles: its fonts and its last layout.
   await until(page.waitForTimeout(1500))
@@ -398,10 +419,11 @@ async function visit(
   // The loaded frame is the last one with the screen, so the frame moves
   // count the parts that went, and the check exits 1, not 2.
   const loaded = frames.findLast((frame) => !frame.blank)
-  return { name, repeat, frames, skeletons, loaded }
+  const wentAt = frames.at(-1)?.blank ? frames.at(-1)?.t : undefined
+  return { name, repeat, frames, skeletons, loaded, wentAt }
 }
 
-/** The frames with another shape than each one before them. */
+/** The frames with another snapped shape than each one before them. */
 function uniqueFrames(frames: Frame[]): Frame[] {
   const seen = new Set<string>()
   return frames.filter((frame) => {
@@ -633,7 +655,7 @@ async function main(): Promise<number> {
     ]
     let findings = 0
     let gaps = 0
-    for (const { name, repeat, frames, skeletons, loaded } of visits) {
+    for (const { name, repeat, frames, skeletons, loaded, wentAt } of visits) {
       // A skeleton column for each skeleton shape, with its time.
       const heads = skeletons.map((frame, index) =>
         skeletons.length === 1
@@ -684,6 +706,11 @@ async function main(): Promise<number> {
       findings += counted.length + countedSteps.length
       lines.push(
         "",
+        ...(wentAt === undefined
+          ? []
+          : [
+              `- screen went at ${wentAt}ms, so Loaded is the last frame with the screen, and ${name}-loaded.png shows the page with no screen`,
+            ]),
         ...lost.map((text) => `- ${text}`),
         ...[...moves.values()].map(
           (move) =>
