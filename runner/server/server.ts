@@ -17,6 +17,7 @@ import {
   readRequestVersion,
   readSearchQuery,
   readTail,
+  refuseServiceCommand,
   refuseUnknownCommand,
   gitCommandApproveSchema,
   repositoryAddSchema,
@@ -554,6 +555,10 @@ export function startServer(options: ServerOptions): RunnerServer {
         "command_invalid",
         commandErrorMessage(body, parsed.error),
       )
+    }
+    const ofService = refuseServiceCommand(parsed.data)
+    if (ofService !== null) {
+      return problem(403, ofService.code, ofService.message)
     }
     try {
       return Response.json(await core.command(parsed.data))

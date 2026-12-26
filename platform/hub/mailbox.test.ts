@@ -367,6 +367,27 @@ test("refused commands fill the mailbox for good", async () => {
   const runner = await filled(MAILBOX_CAP + 1, "refused")
 
   expect((await store(runner, device)).kind).toBe("moved")
+  // The lower cap of a reminder deletes no refusal of the owner.
+  const automation = crypto.randomUUID()
+  const line = await hub.mailbox.storeFromService({
+    command: {
+      id: crypto.randomUUID(),
+      thread: crypto.randomUUID(),
+      type: "reminder.post",
+      text: "Check the deploy",
+      dueAt: 1,
+      automation: { id: automation, name: "Deploy" },
+    },
+    runner,
+    from: {
+      kind: "automation",
+      automation,
+      name: "Deploy",
+      run: crypto.randomUUID(),
+    },
+    at: 3,
+  })
+  expect(line.kind).toBe("held")
   const held = await readMailbox(db, runner)
   expect(held.filter((one) => one.state === "refused")).toHaveLength(
     MAILBOX_CAP,
@@ -597,6 +618,9 @@ test("a reminder keeps an older Mac off the hub", async () => {
     at: Date.now(),
   })
   expect(stored.kind).toBe("moved")
+  // Only the service sends one: the owner could not take it back.
+  const forged = { ...reminder, id: crypto.randomUUID() }
+  expect((await post(device, forged)).status).toBe(403)
   const message = create(runner)
   await post(device, message)
 

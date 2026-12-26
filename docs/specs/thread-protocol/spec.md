@@ -101,7 +101,7 @@ The new events:
 
 - `pr.link`: the thread has a pull request (tools for threads spec 5.9). It holds `repository` (`owner/name`), `number`, `url`, `title` and `by`. `by` is `open` (a tool of the thread opened it), `link` (a tool linked it) or `branch` (an open pull request has the branch of the thread as its head). A reader maps an unfamiliar `by` to `unknown` (rule 7). For known values a screen says "Opened #421" or "Linked #421" from the entry alone. The runner writes one for each pull request of a thread. The schema is `prLinkEventSchema` in `chat/protocol/schema.ts`.
 
-- `reminder`: a reminder of an automation came due (automations spec 5.6). It holds `text`, `dueAt` (ms, the due time), `automation` (its id) and `name` (its name when the reminder came due). It has no turn, and no model ran for it. The `at` of the entry is the time that the runner wrote it, so a reader says both times when the two are more than 1m apart. The entry sets `lastAt`, and it makes the thread unread. It is no work of the thread: the state, a failure that the owner saw and the time of the turn before it stay as they were (`workSeq`, section 5.8).
+- `reminder`: a reminder of an automation came due (automations spec 5.6). It holds `text`, `dueAt` (ms, the due time), `automation` (its id) and `name` (its name when the reminder came due). It has no turn, and no model ran for it. The `at` of the entry is the time that the runner wrote it, so a reader says both times when the two are more than 1m apart. The entry sets `lastAt`, and it makes the thread unread. It is no work of the thread: the state, a failure that the owner saw, a snooze and the time of the turn before it stay as they were (`workSeq`, section 5.8).
 
 The additions to events that exist:
 

@@ -695,6 +695,22 @@ export function unknownCommandsOf(
   return NAMED_COMMANDS.filter((type) => known?.includes(type) !== true)
 }
 
+/**
+ * The refusal of a command that only the service makes, when a device or an
+ * app sends it: the line of a reminder names an automation, and the owner
+ * cannot take it back. Null for each other command.
+ */
+export function refuseServiceCommand(
+  command: Command,
+): { code: string; message: string } | null {
+  return command.type === "reminder.post"
+    ? {
+        code: "service_command",
+        message: "Only the service sends the line of a reminder.",
+      }
+    : null
+}
+
 const headSchema = z.looseObject({ ...base, type: z.string() })
 
 /**

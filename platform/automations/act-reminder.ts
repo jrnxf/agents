@@ -5,15 +5,14 @@
 // The push is the reminder. So nothing about the line stops it: a runner
 // that is away or removed, a full mailbox, or an error of the store.
 
-import { sql } from "drizzle-orm"
-
 import { readCopyRow } from "../db/copy-reads"
-import { run, type Orm } from "../db/pool"
+import { inSavepoint } from "../db/runs"
 import { storeFromServiceIn } from "../hub/mailbox"
 import { automationUrl, threadUrl } from "../notify/urls"
 import { lateWords } from "../triggers/reminder"
 
 import type { AutomationRecord } from "../db/automations"
+import type { Orm } from "../db/pool"
 import type { AutomationAct, AutomationFire } from "../triggers/automation"
 
 // A push that is later than this says how late it is.
@@ -55,12 +54,12 @@ async function threadOf(
 }
 
 /**
- * Puts the line in the mailbox. False when the mailbox did not take it. The
- * savepoint keeps the fire: a failed statement ends its whole transaction.
+ * Puts the line in the mailbox. False when the mailbox did not take it. An
+ * error of the store does not end the fire.
  */
 async function storeLine(
   tx: Orm,
-  { automation, run: runId, dueAt, now }: AutomationFire,
+  { automation, run, dueAt, now }: AutomationFire,
   { id: thread, runner }: LineThread,
   log: (message: string) => void,
 ): Promise<boolean> {
@@ -69,24 +68,24 @@ async function storeLine(
     log(`The line of the reminder ${id} is not in the mailbox: ${why}`)
     return false
   }
-  await run(tx.execute(sql`SAVEPOINT reminder_line`))
   try {
-    const stored = await storeFromServiceIn(tx, {
-      command: {
-        id: runId,
-        thread,
-        type: "reminder.post",
-        text: prompt,
-        dueAt: dueAt.getTime(),
-        automation: { id, name },
-      },
-      runner,
-      from: { kind: "automation", automation: id, name, run: runId },
-      at: now.getTime(),
-    })
+    const stored = await inSavepoint(tx, () =>
+      storeFromServiceIn(tx, {
+        command: {
+          id: run,
+          thread,
+          type: "reminder.post",
+          text: prompt,
+          dueAt: dueAt.getTime(),
+          automation: { id, name },
+        },
+        runner,
+        from: { kind: "automation", automation: id, name, run },
+        at: now.getTime(),
+      }),
+    )
     return stored.kind === "held" || failed(stored.reason.code)
   } catch (error) {
-    await run(tx.execute(sql`ROLLBACK TO SAVEPOINT reminder_line`))
     return failed(error instanceof Error ? error.message : String(error))
   }
 }

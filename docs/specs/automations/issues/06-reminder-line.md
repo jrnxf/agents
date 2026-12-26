@@ -4,9 +4,9 @@ Status: built in PR PRNUM. Changed from the plan:
 
 - A runner names the command types that it knows in `hello.commands`. The hub holds a `reminder.post` back from an older runner, which would close its line on it. The command goes out after the update.
 - A refused `reminder.post` leaves the mailbox at once. Nobody waits for it.
-- The hub refuses a take back of a `reminder.post` with `mailbox_kept`.
+- The hub refuses a take back of a `reminder.post` with `mailbox_kept`. The command routes refuse one from a device or an app, and the counts of waiting messages leave it out.
 - The hub takes the line only while the mailbox of the runner holds fewer than 500 commands, so frequent reminders cannot fill it. The push goes out all the same.
-- The summary of a thread gets `workSeq`, the last entry that is not a reminder. Without it, a reminder shows a failure that the owner saw as "Failed" again.
+- The summary of a thread gets `workSeq`, the last entry that is not a reminder. Without it, a reminder shows a failure that the owner saw as "Failed" again, and ends a snooze after a reconnect.
 - A push that is more than 1m late says so, as a reminder of today does. There is no limit of 12h for a reminder.
 - A reminder whose thread was deleted sends the push only, and a tap opens its detail view.
 - A reminder with no line and no push channel is `failed` in the history, because it reached nobody.

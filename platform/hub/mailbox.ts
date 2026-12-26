@@ -212,6 +212,7 @@ async function storeOfService(
     { type: "store", command: sent, runner, at },
     {
       cap: sent.type === "reminder.post" ? REMINDER_CAP : MAILBOX_CAP,
+      keepRefused: MAILBOX_CAP,
       lock: (locked) => lockRunner(locked, runner),
     },
   )

@@ -251,7 +251,7 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 - In the thread, on the device that sent it: the delivery line of the thread screens spec section 5.10, with "Take back". It adds the age: "Waiting for Studio Mac · 3h".
 - In the thread, on each other device: the `mailbox` field of the state lists each waiting command (protocol section 5.3). The screen shows the message as pending, with "From your phone" and "Take back".
-- In the list: a row with `mailboxWaiting` above 0 shows "1 waiting" next to its state.
+- In the list: a row with `mailboxWaiting` above 0 shows "1 waiting" next to its state. The count here and in Machines leaves out a `reminder.post`, which is no message of the owner.
 - In Machines: the card of a runner whose line is closed shows "2 messages wait", and a link to each thread.
 
 **Take back.** `DELETE /v1/threads/:thread/mailbox/:command`, from any signed-in device, not only the sender. One owner holds each device. The hub refuses a command that it sent (`mailbox_sent`), and a `reminder.post` (`mailbox_kept`): the line of a reminder is still true when it is late (automations spec 5.6).
@@ -260,7 +260,7 @@ The answer in step 3 gives the common case one round trip: the phone shows "Take
 
 **A command of the service.** The service sends a command of its own for a run of an automation ([automations spec 5.4](../automations/spec.md#54-the-run)), through `storeFromService` of `platform/hub/mailbox.ts`. The command waits in the same list, with the same order, cap and take back. Its row has no device, and its `from` is of the `automation` kind. The hub checks the schema first, because a runner closes its line on a command that fails it. When the owner takes such a command back, its row stays as refused with `mailbox_taken_back`, until the service removes it. So the service can tell it from a command that the runner took. A refusal of such a command sends no push that says "The Mac refused your message": the owner did not send it.
 
-**The line of a reminder.** `reminder.post` is a command of the service too (automations spec 5.6). It has no `from`, because it names its automation itself. A refused one leaves the mailbox at once. The hub takes one only while the runner has fewer than 500 commands in the mailbox. These lines are never taken back, so a frequent reminder of a Mac that is away for long would fill the mailbox, and the owner could send no message.
+**The line of a reminder.** `reminder.post` is a command of the service too (automations spec 5.6). It has no `from`, because it names its automation itself. The command routes of the hub and of the runner refuse one from a device or an app (403 `service_command`). A refused one leaves the mailbox at once. The hub takes one only while the runner has fewer than 500 commands in the mailbox. These lines are never taken back, so a frequent reminder of a Mac that is away for long would fill the mailbox, and the owner could send no message.
 
 **The permission mode of a thread.** The owner picked this on 2026-12-24: a phone may start a thread in every permission mode, also the mode that skips approvals. The hub and the runner put no limit on the mode of a `thread.create` from a device. The cost: a stolen device credential can start a thread that runs tools on the Mac with no approval. The bound is the removal of the credential: the hub then refuses its next request and closes its streams within 1s (sign-in spec section 5.10).
 
