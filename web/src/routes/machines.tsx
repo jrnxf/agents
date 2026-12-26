@@ -3,7 +3,9 @@
 // the shell. Host reads the host API (`/api/machine`) and says "Pair a hub to
 // see this." in the shell. With a hub, "Pair a machine" opens the pairing
 // sheet for a runner, and each paired runner has a card with "Remove from
-// the hub" (sign-in spec 5.11). A removed runner whose threads the hub still
+// the hub" (sign-in spec 5.11). Its line, its version, its numbers and the
+// commands that wait for it come from `GET /v1/runners` (hub copy spec
+// 5.12). A removed runner whose threads the hub still
 // keeps has a card with "Delete its threads from the hub" (hub copy spec
 // 5.9). In the shell, "Add over SSH" adds a machine
 // over SSH, and each one has a card after This Mac (spec 5.26). Its numbers
@@ -34,7 +36,14 @@ import {
   useDeleteRunnerCopy,
   useRemoveRunner,
 } from "@/api/access"
-import { agoWords, diskState, formatBytes } from "@/api/machine-view"
+import {
+  agoWords,
+  diskState,
+  formatBytes,
+  hubMachineCells,
+  needsUpdate,
+  waitingWords,
+} from "@/api/machine-view"
 import { protocolInfoQuery } from "@/api/protocol-source"
 import { useSuspenseMachine } from "@/api/queries"
 import {
@@ -552,8 +561,9 @@ function RemoteMachineCard({ machine }: { machine: RemoteMachine }) {
           action={
             fault.kind === "changed-key" ? undefined : (
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
+                data-command="reconnect-machine"
                 disabled={busy}
                 onClick={() =>
                   reconnect.mutate(machine.id, {
@@ -860,23 +870,126 @@ function HostPairCard() {
 const cardMenuTrigger =
   "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-accent aria-expanded:text-foreground [&_svg]:size-4"
 
-/** "Paired 3d ago · last used 2h ago · 192.0.2.10". No space before a unit. */
-function runnerSub(row: RunnerAccessRow, now: number): string {
-  const parts = [`Paired ${shortAge(Math.max(0, now - row.pairedAt))} ago`]
-  if (row.lastUsedAt !== null) {
-    parts.push(`last used ${shortAge(Math.max(0, now - row.lastUsedAt))} ago`)
+/**
+ * "Paired 3d ago · protocol v2 · 192.0.2.10" while the line is open, "Last
+ * heard 2m ago · protocol v2 · 192.0.2.10" while it is closed. A runner that
+ * never opened a line: "Paired 3d ago · last used 2h ago". No space before
+ * a unit.
+ */
+function runnerSub(
+  row: RunnerAccessRow,
+  hub: HubRunner | undefined,
+  now: number,
+): string {
+  const age = (at: number) => shortAge(Math.max(0, now - at))
+  const parts =
+    hub !== undefined && !hub.open
+      ? [`Last heard ${age(hub.heardAt)} ago`]
+      : [`Paired ${age(row.pairedAt)} ago`]
+  if (hub !== undefined) parts.push(`protocol v${hub.version}`)
+  else if (row.lastUsedAt !== null) {
+    parts.push(`last used ${age(row.lastUsedAt)} ago`)
   }
   if (row.lastAddress !== null) parts.push(row.lastAddress)
   return parts.join(" · ")
 }
 
+/** The numbers of a runner card while `GET /v1/runners` answers. */
+function StatsSkeleton() {
+  return (
+    <div className={machineBox.stats}>
+      {["Live turns", "CPU", "Memory", "Disk"].map((label) => (
+        <div key={label} className={machineBox.stat}>
+          <span className={machineBox.statLabel}>{label}</span>
+          <span className="flex h-5 items-center">
+            <Skeleton className="h-3.5 w-14" />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
- * The card of a runner paired with the hub. Its numbers and its threads stay
- * with the hub copy spec (sign-in spec 5.11). Its menu removes it.
+ * The commands that wait for a runner whose line is closed: "2 messages
+ * wait", and a link to each thread (hub copy spec 5.8).
  */
-function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
+function WaitingCommands({ runner }: { runner: HubRunner }) {
+  const threads = runner.waitingThreads ?? []
+  const more = runner.waitingThreadsMore ?? 0
+  return (
+    <div data-slot="runner-waiting">
+      <NoticeRow tone="attn">{waitingWords(runner.waiting)}</NoticeRow>
+      {threads.length > 0 && (
+        <div className={machineBox.runs}>
+          {threads.map((each) => (
+            <RunLine
+              key={each.thread}
+              to={{ kind: "thread", id: each.thread }}
+              title={
+                each.gone === true
+                  ? "Deleted thread"
+                  : (each.title ?? "New thread")
+              }
+              mark={null}
+              status="Waiting"
+              tone="attn"
+            />
+          ))}
+          {more > 0 && (
+            <span
+              data-slot="runner-waiting-more"
+              className="flex h-9 items-center px-2 meta-size text-muted-foreground num"
+            >
+              and {more} more
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The card of a runner paired with the hub (sign-in spec 5.11). Its line,
+ * its version and its numbers come from `GET /v1/runners` (hub copy spec
+ * 5.12). Its menu removes it.
+ */
+function PairedRunnerCard({
+  row,
+  hub,
+  hubVersion,
+  pending,
+  failed,
+  hubNewer,
+  retry,
+  now,
+}: {
+  row: RunnerAccessRow
+  /** The runner on the hub. None for a runner that never opened a line. */
+  hub: HubRunner | undefined
+  /** The highest version of the hub. */
+  hubVersion: number | undefined
+  /** `GET /v1/runners` has not answered yet. */
+  pending: boolean
+  /** `GET /v1/runners` failed, with no answer before. */
+  failed: boolean
+  /**
+   * `GET /v1/runners` answered after `GET /v1/runners/access`: its line
+   * state is the newer one.
+   */
+  hubNewer: boolean
+  /** Reads `GET /v1/runners` again. */
+  retry: () => void
+  now: number
+}) {
   const [removing, setRemoving] = React.useState(false)
   const remove = useRemoveRunner()
+  // The line state of the newer of the two answers, so the pill and the
+  // numbers never disagree for a whole read.
+  const open = hub !== undefined && hubNewer ? hub.open : row.lineOpen
+  // The name of its last `hello`, else the name of the pairing.
+  const name = hub?.name ?? row.name
   return (
     <section
       data-machine="runner"
@@ -885,16 +998,13 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
     >
       <CardHead
         icon={LaptopIcon}
-        name={row.name}
-        sub={runnerSub(row, now)}
+        name={name}
+        sub={runnerSub(row, hub, now)}
         state={
           row.expired ? (
             <StatePill on={false} label="Expired" />
           ) : (
-            <StatePill
-              on={row.lineOpen}
-              label={row.lineOpen ? "Online" : "Offline"}
-            />
+            <StatePill on={open} label={open ? "Online" : "Offline"} />
           )
         }
         menu={
@@ -904,7 +1014,7 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
               render={
                 <button
                   type="button"
-                  aria-label={`Actions for ${row.name}`}
+                  aria-label={`Actions for ${name}`}
                   className={cardMenuTrigger}
                 />
               }
@@ -923,11 +1033,40 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
           </DropdownMenu>
         }
       />
+      {pending ? (
+        <StatsSkeleton />
+      ) : failed ? (
+        <NoticeRow
+          tone="plain"
+          action={
+            <Button variant="ghost" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          }
+        >
+          <span data-slot="runner-numbers-failed">
+            The numbers did not load.
+          </span>
+        </NoticeRow>
+      ) : (
+        <Stats cells={hubMachineCells(hub?.machine ?? null, open)} />
+      )}
+      {hub !== undefined && needsUpdate(hub, hubVersion) && (
+        <NoticeRow tone="attn">
+          <span data-slot="runner-update">
+            Update this Mac. Its runner speaks protocol v{hub.version}, and the
+            hub speaks v{hubVersion}.
+          </span>
+        </NoticeRow>
+      )}
+      {hub !== undefined && !open && hub.waiting > 0 && (
+        <WaitingCommands runner={hub} />
+      )}
       <AlertDialog open={removing} onOpenChange={setRemoving}>
         <AlertDialogContent data-slot="remove-runner-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle className="break-all">
-              Remove {row.name} from the hub?
+              Remove {name} from the hub?
             </AlertDialogTitle>
             <AlertDialogDescription>
               Its line closes, and it can open no line again until it pairs
@@ -965,7 +1104,8 @@ function PairedRunnerCard({ row, now }: { row: RunnerAccessRow; now: number }) {
  * cards above, so a late answer moves nothing that shows.
  */
 function PairedRunnerCards() {
-  const { data, isError } = useQuery(runnersAccessQuery)
+  const { data, isError, dataUpdatedAt } = useQuery(runnersAccessQuery)
+  const hub = useQuery(hubRunnersQuery)
   const client = useQueryClient()
   const now = useNow()
   if (data === undefined && isError) {
@@ -994,7 +1134,17 @@ function PairedRunnerCards() {
   return (
     <>
       {data.map((row) => (
-        <PairedRunnerCard key={row.runner} row={row} now={now} />
+        <PairedRunnerCard
+          key={row.runner}
+          row={row}
+          hub={hub.data?.runners.find((each) => each.id === row.runner)}
+          hubVersion={hub.data?.version}
+          pending={hub.isPending}
+          failed={hub.data === undefined && hub.isError}
+          hubNewer={hub.dataUpdatedAt >= dataUpdatedAt}
+          retry={() => void hub.refetch()}
+          now={now}
+        />
       ))}
     </>
   )
@@ -1089,7 +1239,9 @@ function RemovedRunnerCard({
 function RemovedRunnerCards() {
   const { data } = useQuery(hubRunnersQuery)
   const now = useNow()
-  const removed = (data ?? []).filter((row) => row.removed && row.threads > 0)
+  const removed = (data?.runners ?? []).filter(
+    (row) => row.removed && row.threads > 0,
+  )
   return (
     <>
       {removed.map((runner) => (

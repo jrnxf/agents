@@ -18,7 +18,6 @@ import {
   gitStep,
   STEP_HELD,
   formatTokens,
-  formatUsd,
   keptStops,
   pullRequestPanel,
   pullRequestAction,
@@ -27,7 +26,7 @@ import {
   runningTurnStart,
   shortAge,
   splitPath,
-  stepsText,
+  spentText,
   taskRows,
   threadSpent,
   threadStartOf,
@@ -51,6 +50,7 @@ import {
   githubSignInOf,
   TASK_STOP_WAIT_MS,
   taskStoppedEventSchema,
+  type ThreadSpent,
 } from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
@@ -1214,6 +1214,7 @@ function Changes({
       aria-label="Changes"
       tabIndex={-1}
       data-slot="thread-panel-changes"
+      data-panel="changes"
       className="@container/changes flex flex-col outline-none"
     >
       <SectionLabel
@@ -1837,27 +1838,33 @@ function Detail({
 
 function Details({
   log,
-  turns,
+  spentOfSummary,
   place,
   branch,
   model,
 }: {
   log: ThreadLog
-  turns: readonly ThreadTurn[]
+  /** The `spent` of the summary of the thread, when its source gives one. */
+  spentOfSummary: ThreadSpent | undefined
   place: string
   branch: string | undefined
   model: string | null
 }) {
+  const tail = log.before !== null
   const spent = React.useMemo(
-    () => threadSpent(log.entries, turns),
-    [log.entries, turns],
+    () => threadSpent(spentOfSummary, log.entries, tail),
+    [spentOfSummary, log.entries, tail],
   )
   const context = React.useMemo(
     () => contextUse(log.entries, model),
     [log.entries, model],
   )
   return (
-    <section aria-label="Details" className="flex flex-col">
+    <section
+      aria-label="Details"
+      data-panel="details"
+      className="flex flex-col"
+    >
       <SectionLabel>Details</SectionLabel>
       <dl>
         <Detail label="Runs on">{place}</Detail>
@@ -1867,14 +1874,12 @@ function Details({
           </Detail>
         )}
         {model !== null && <Detail label="Model">{modelLabelOf(model)}</Detail>}
-        {/* A tail (thread protocol 5.13) holds only the last turns, so its
-            sum is not the spend of the thread: the row waits for the page
-            that reaches `seq` 1. */}
-        {log.before === null && (
+        {/* A tail (thread protocol 5.13) holds only the last turns. With
+            no `spent` in the summary, the row waits for the page that
+            reaches `seq` 1. */}
+        {spent !== null && (
           <Detail label="Spent" className="num">
-            {[formatUsd(spent.usd), stepsText(spent.steps)]
-              .filter((part) => part !== null)
-              .join(" · ")}
+            {spentText(spent)}
           </Detail>
         )}
         {context !== null && (
@@ -2353,7 +2358,7 @@ export function ThreadPanel({
       </p>
       <Details
         log={log}
-        turns={turns}
+        spentOfSummary={summary?.spent}
         place={place}
         branch={start?.place.branch ?? summary?.place.branch}
         model={model}

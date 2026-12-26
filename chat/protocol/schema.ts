@@ -995,6 +995,7 @@ export const placeFileSchema = z.looseObject({
   uncommitted: z.literal(true).optional(),
   unreadable: z.literal(true).optional(),
   unsearchable: z.literal(true).optional(),
+  stagedRemoval: z.literal(true).optional(),
 })
 
 export const placeFileListSchema = z.looseObject({

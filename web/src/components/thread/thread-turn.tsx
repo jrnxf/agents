@@ -9,6 +9,7 @@ import {
   deliveryOf,
   deviceOf,
   fromLine,
+  runnerNameOf,
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
@@ -70,7 +71,7 @@ import { useThreadActions } from "./thread-actions"
 import { ChildCard } from "./thread-cards"
 import { ThreadFiles } from "./thread-files"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
-import { useThreadViewEntries } from "./thread-log-context"
+import { useThreadViewEntries, useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { ThreadCallDetail, useWholeText } from "./whole-text"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -256,11 +257,26 @@ function Fold({
   turn,
   fold,
   steps,
+  holding,
 }: {
   turn: ThreadTurn
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
+  /** The live row holds its label: the line says "Working" until it goes. */
+  holding: boolean
 }) {
+  // While a label holds (up to 600ms after a card shows), the live row
+  // still shimmers under the line, so the line shimmers too.
+  const waiting = fold.live && turn.waiting && !holding
+  // Screen readers hear the change of the line once: the text of a button
+  // that changes is not read out. Nothing is said before a first wait.
+  const [waited, setWaited] = React.useState(waiting)
+  if (waiting && !waited) setWaited(true)
+  const said = waiting
+    ? "Waiting for you"
+    : waited && fold.live
+      ? "Working"
+      : ""
   return (
     <Collapsible className="flex flex-col" disabled={steps.length === 0}>
       <CollapsibleTrigger
@@ -278,7 +294,18 @@ function Fold({
           aria-hidden
           className="size-3.5 transition-transform duration-120 ease-out group-data-[panel-open]/fold:rotate-90 motion-reduce:transition-none"
         />
-        {fold.live ? (
+        {waiting ? (
+          // A card waits for the owner: the turn is stopped, so the line is
+          // still, and its time holds (the model leaves the wait out of
+          // `workMs`). Codex CLI pauses its timer, Gemini CLI holds a still
+          // glyph and the time, Claude Code and Cursor change the words.
+          <span>
+            Waiting for you
+            <span className="ml-1.5 meta-size num">
+              {formatLiveDuration(fold.workMs)}
+            </span>
+          </span>
+        ) : fold.live ? (
           <span>
             <Shimmer duration={1.5} strong className="text-muted-foreground">
               Working
@@ -318,6 +345,9 @@ function Fold({
       <CollapsibleContent className="-mx-2">
         <FoldSteps turn={turn} steps={steps} />
       </CollapsibleContent>
+      <span role="status" className="sr-only">
+        {said}
+      </span>
     </Collapsible>
   )
 }
@@ -585,26 +615,53 @@ function LiveStep({ draw, close }: { draw: LiveDraw; close: boolean }) {
   )
 }
 
-/**
- * The delivery line of a message that this device sent through the hub:
- * "Taken by the Mac 14:21" (spec 5.10). Another device sent the rest, or
- * no hub held them, so they show none.
- */
-function TakenLine({ draft }: { draft: string | undefined }) {
+/** The command of this device that sent a message, if this device sent it. */
+function useOwnSent(draft: string | undefined) {
   const actions = useThreadActions()
   const sent = useSentCommands(actions?.threadId ?? null)
+  return draft === undefined ? undefined : sent.find((s) => s.draft === draft)
+}
+
+/**
+ * The delivery line of a message that this device sent through the hub:
+ * "From your phone · Taken by Studio Mac 14:21" (spec 5.10, round 12). The
+ * name of the Mac comes from `owner.name` of the session state, as the
+ * composer reads it, else "the Mac". Another device sent the rest, or no hub
+ * held them, so they show none.
+ */
+function TakenLine({
+  message,
+}: {
+  message: { draftId?: string | undefined; from?: unknown }
+}) {
+  const own = useOwnSent(message.draftId)
+  const log = useThreadViewLog()
   const entries = useThreadViewEntries()
-  const own =
-    draft === undefined ? undefined : sent.find((s) => s.draft === draft)
-  if (own === undefined || entries === null) return null
+  if (own === undefined) return null
+  const device = deviceOf(message)
+  const from = device === null ? null : fromLine(device)
+  // Outside a thread view no entries tell the delivery, so the device alone
+  // keeps its place under the message.
+  if (entries === null) {
+    return from === null ? null : (
+      <span
+        data-slot="thread-delivery-from"
+        className="-mt-2 self-end meta-size text-muted-foreground"
+      >
+        {from}
+      </span>
+    )
+  }
   return (
     <DeliveryLine
       // Close under the message, as round 12 draws it.
       className="-mt-2"
+      from={from}
       delivery={deliveryOf(own, {
         mailbox: [],
         queued: [],
         entries,
+        name: runnerNameOf(log?.state),
       })}
     />
   )
@@ -613,11 +670,18 @@ function TakenLine({ draft }: { draft: string | undefined }) {
 /**
  * "From your phone" over a message of another device of the owner (hub copy
  * spec 6.1.4). Each device shows it, the Mac too. A message of the Mac has
- * no `from`, so it shows none.
+ * no `from`, so it shows none. The device that sent it shows the device
+ * under the message instead (`TakenLine`), by the same rule, so the line
+ * has one place.
  */
-function DeviceLine({ message }: { message: { from?: unknown } }) {
+function DeviceLine({
+  message,
+}: {
+  message: { draftId?: string | undefined; from?: unknown }
+}) {
+  const own = useOwnSent(message.draftId)
   const device = deviceOf(message)
-  if (device === null) return null
+  if (device === null || own !== undefined) return null
   return (
     <span
       data-slot="thread-message-from"
@@ -1070,7 +1134,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
               )}
             </div>
           )}
-          <TakenLine draft={message.draftId} />
+          <TakenLine message={message} />
         </React.Fragment>
       ))}
       {turn.startLines.map((line, index) => (
@@ -1082,6 +1146,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
           turn={turn}
           fold={holding ? { ...turn.fold, live: true } : turn.fold}
           steps={turn.steps}
+          holding={holding}
         />
       )}
       <ChildSteps steps={turn.steps} summaries={summaries} />

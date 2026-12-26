@@ -15,7 +15,7 @@ import {
   type AccessKind,
   type DeviceClient,
   type DeviceRow,
-  type HubRunner,
+  type HubRunnerList,
   type Pairing,
   type PairingStatus,
   type RunnerAccessRow,
@@ -62,12 +62,15 @@ export const runnersAccessQuery = queryOptions({
 
 /**
  * `GET /v1/runners`: each runner that ever opened a line to the hub, with
- * its counts and its removal mark (hub copy spec 5.12).
+ * its line, its last numbers, its counts and its removal mark, and the
+ * highest version of the hub (hub copy spec 5.12). A `machine` frame comes
+ * each 60s, so Machines reads it again each 15s, as the Host card does.
  */
 export const hubRunnersQuery = queryOptions({
   queryKey: hubRunnersKey,
-  queryFn: async ({ signal }): Promise<HubRunner[]> =>
-    hubRunnerListSchema.parse(await api.get("/v1/runners", signal)).runners,
+  queryFn: async ({ signal }): Promise<HubRunnerList> =>
+    hubRunnerListSchema.parse(await api.get("/v1/runners", signal)),
+  refetchInterval: 15_000,
   // A removal or a pairing from the host command line sends the page no
   // event, so the list reads again each time the window comes back.
   refetchOnWindowFocus: "always",
@@ -133,10 +136,23 @@ export function useDeleteRunnerCopy() {
     mutationFn: (runner: string) =>
       api.delete<undefined>(`/v1/runners/${encodeURIComponent(runner)}/copy`),
     onSuccess: (_, runner) => {
-      client.setQueryData<HubRunner[]>(hubRunnersKey, (rows) =>
-        rows?.map((each) =>
-          each.id === runner ? { ...each, threads: 0, waiting: 0 } : each,
-        ),
+      client.setQueryData<HubRunnerList>(hubRunnersKey, (list) =>
+        list === undefined
+          ? undefined
+          : {
+              ...list,
+              runners: list.runners.map((each) =>
+                each.id === runner
+                  ? {
+                      ...each,
+                      threads: 0,
+                      waiting: 0,
+                      waitingThreads: [],
+                      waitingThreadsMore: 0,
+                    }
+                  : each,
+              ),
+            },
       )
     },
   })

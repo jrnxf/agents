@@ -205,7 +205,8 @@ describe("readChanges", () => {
   // Bug: git diff --numstat stops at a tracked file that it cannot read
   // (mode 000), so the read threw and the view showed nothing, while git
   // status warns and goes on. And a folder that the runner cannot search
-  // listed its files as deleted.
+  // listed its files as deleted: an unchanged file there is no change, so
+  // the commit dialog counted it as a file to commit from a terminal.
   test.skipIf(process.getuid?.() === 0)(
     "lists the changes with no counts when git cannot read a file or a folder",
     async () => {
@@ -225,13 +226,6 @@ describe("readChanges", () => {
         expect(changes?.uncommitted.files).toEqual([
           { path: ".gitattributes", added: 0, removed: 0, uncounted: true },
           { path: "a.txt", added: 2, removed: 1 },
-          {
-            path: "sub/f.txt",
-            added: 0,
-            removed: 0,
-            uncounted: true,
-            unsearchable: true,
-          },
         ])
       } finally {
         chmodSync(join(folder, ".gitattributes"), 0o644)
@@ -268,6 +262,32 @@ describe("readChanges", () => {
               unsearchable: true,
             },
           ])
+        } finally {
+          chmodSync(join(folder, "sub"), 0o755)
+        }
+      },
+    )
+  }
+
+  // Bug: a branch with no commit ahead and a closed folder of unchanged
+  // files listed those files in the branch view, so the panel offered
+  // "Create PR" for a branch with nothing to send.
+  for (const mode of [0o644, 0o000]) {
+    test.skipIf(process.getuid?.() === 0)(
+      `the branch view leaves out unchanged files of a folder at mode ${mode.toString(8).padStart(3, "0")}`,
+      async () => {
+        const folder = repository()
+        mkdirSync(join(folder, "sub"))
+        writeFileSync(join(folder, "sub", "f.txt"), "f\n")
+        git(folder, "add", "-A")
+        git(folder, "commit", "-q", "-m", "sub")
+        git(folder, "switch", "-q", "-c", "feature")
+        chmodSync(join(folder, "sub"), mode)
+        try {
+          const changes = await readChanges(folder)
+
+          expect(changes?.uncommitted.files).toEqual([])
+          expect(changes?.branch?.files).toEqual([])
         } finally {
           chmodSync(join(folder, "sub"), 0o755)
         }
@@ -316,7 +336,7 @@ describe("readChanges", () => {
             uncounted: true as const,
             unsearchable: true as const,
           }
-          expect(changes?.uncommitted.files).toEqual([row])
+          expect(changes?.uncommitted.files).toEqual([])
           expect(changes?.branch?.files).toEqual([row])
         } finally {
           chmodSync(join(folder, "sub"), 0o755)
@@ -361,6 +381,8 @@ describe("readChanges", () => {
               removed: 0,
               uncounted: true as const,
               unsearchable: true as const,
+              // The index lacks the file, so a commit can take its removal.
+              ...(kind === "removal" ? { stagedRemoval: true as const } : {}),
             }
             expect(changes?.uncommitted.files).toEqual([row])
             expect(changes?.branch?.files).toEqual([
@@ -436,6 +458,32 @@ describe("readChanges", () => {
       expect(readFileSync(join(folder, ".git", "index")).equals(index)).toBe(
         true,
       )
+    } finally {
+      await dropChangesMemo(memo)
+    }
+  })
+
+  // The first read of a memo refreshes its copy of the index. A file edited
+  // in the second that git wrote the index, to the same size, keeps the stat
+  // of its entry: only the racy rule makes git hash it.
+  test("a read with a memo lists a file edited in the second that git wrote the index", async () => {
+    const folder = repository()
+    // Git cannot set the change time of a file back.
+    git(folder, "config", "core.trustctime", "false")
+    const at = 1_000_000_000
+    utimesSync(join(folder, "a.txt"), at, at)
+    git(folder, "update-index", "-q", "--refresh")
+    utimesSync(join(folder, ".git", "index"), at + 0.5, at + 0.5)
+    writeFileSync(join(folder, "a.txt"), "one\nTWO\n")
+    utimesSync(join(folder, "a.txt"), at, at)
+    const memo = newChangesMemo()
+    try {
+      for (let read = 0; read < 2; read++) {
+        const changes = await readChanges(folder, { memo })
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "a.txt", added: 1, removed: 1 },
+        ])
+      }
     } finally {
       await dropChangesMemo(memo)
     }

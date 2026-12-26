@@ -4,7 +4,8 @@
 // meet only in the dialog, so only a real browser proves the wiring from a
 // click to the paths of `git.commit`.
 //
-// The bug: an unticked file goes into the owner's commit.
+// The bugs: an unticked file goes into the owner's commit. A file in a
+// folder that git cannot search is ticked, so git refuses the whole commit.
 //
 // The test builds a page of the real dialog (support/owner-commit-harness.tsx)
 // and mounts it in a page of the service, as the diff notes test does.
@@ -54,6 +55,10 @@ test("an unticked file stays out of the owner's commit", async ({ page }) => {
   await openHarness(page)
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("heading")).toHaveText("Commit 3 files")
+  // The file in a closed folder is out of the list, and the note counts it.
+  await expect(
+    dialog.getByText("1 more file is not in this list:", { exact: false }),
+  ).toHaveText("1 more file is not in this list: its folder is not readable.")
   // The draft fills the box: the owner keeps its text.
   await expect(
     dialog.getByRole("textbox", { name: "Commit message" }),

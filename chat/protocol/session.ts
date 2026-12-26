@@ -514,6 +514,13 @@ export type PlaceFile = {
    * that mark.
    */
   unsearchable?: true
+  /**
+   * With `unsearchable`: `HEAD` holds the file and the index lacks it (a
+   * staged removal, such as the source of a `git mv` out of the folder).
+   * The next commit removes the file, whatever the work tree holds, as
+   * `git commit` does. An owner commit can take it.
+   */
+  stagedRemoval?: true
 }
 
 /**

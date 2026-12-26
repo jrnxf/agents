@@ -14,8 +14,25 @@
 // - `quiet`: the banner says why the list is empty, so "No threads yet."
 //   does not show (5.5).
 import {
+  defaultDropAnimationSideEffects,
+  DndContext,
+  DragOverlay,
+  MouseSensor,
+  TouchSensor,
+  useDraggable,
+  useSensor,
+  useSensors,
+  type DragStartEvent,
+  type DropAnimation,
+} from "@dnd-kit/core"
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers"
+import { getEventCoordinates } from "@dnd-kit/utilities"
+import {
   foldedAncestor,
   modelLabel,
+  capOrder,
+  moveGroup,
+  orderGroups,
   providerLabelOf,
   needsYouGroups,
   type OpenCard,
@@ -35,11 +52,14 @@ import { Link, useNavigate } from "@tanstack/react-router"
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual"
 import {
   ChevronDownIcon,
+  EllipsisIcon,
   GitForkIcon,
+  GripVerticalIcon,
   InboxIcon,
   Settings2Icon,
 } from "lucide-react"
 import * as React from "react"
+import { flushSync } from "react-dom"
 
 import { useReportShown, useThreadListSnapshot } from "@/app/thread-list"
 import {
@@ -61,6 +81,12 @@ import { RepoMark } from "@/components/repo-mark"
 import { useRowActions } from "@/components/row-menu"
 import { ShownText } from "@/components/shown-text"
 import { TaskMark } from "@/components/task-mark"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SearchRow, SidebarTop } from "@/components/window-bar"
 import { GROUP_FLASH_MS, useGroupFlasher } from "@/components/workspace/parts"
@@ -83,6 +109,18 @@ export type SidebarSlots = {
 const FOLDS_KEY = "agents:sidebar-folds"
 
 /**
+ * The key of the order of the groups of this device (app shape issue 06),
+ * next to their folds. It holds the group keys, first group first.
+ */
+const ORDER_KEY = "agents:sidebar-order"
+
+/**
+ * The most group keys the order keeps: a key with no group goes first, then
+ * a key at the end.
+ */
+const ORDER_MAX = 200
+
+/**
  * The key of the folded parents of this device (thread tools spec 5.7). A
  * parent is open by default, so the list holds the folded ones.
  */
@@ -91,17 +129,61 @@ const CHILD_FOLDS_KEY = "agents:sidebar-child-folds"
 /** The most folded parents the device keeps: the oldest fold goes first. */
 const CHILD_FOLDS_MAX = 200
 
-function readFolds(key: string): ReadonlySet<string> {
+/** The keys kept on this device under `key`, each once, in their order. */
+function readKeys(key: string): readonly string[] {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "[]")
-    return new Set(
-      Array.isArray(kept)
-        ? kept.filter((key): key is string => typeof key === "string")
-        : [],
-    )
+    return Array.isArray(kept)
+      ? [
+          ...new Set(
+            kept.filter((key): key is string => typeof key === "string"),
+          ),
+        ]
+      : []
   } catch {
-    return new Set()
+    return []
   }
+}
+
+function readFolds(key: string): ReadonlySet<string> {
+  return new Set(readKeys(key))
+}
+
+/**
+ * The order of the groups that the owner set on this device (app shape
+ * issue 06): a drag of a group header, or "Move up" and "Move down" in its
+ * menu. A group that the order does not name goes first.
+ */
+function useGroupOrder() {
+  const [order, setOrder] = React.useState(() => readKeys(ORDER_KEY))
+  /**
+   * Moves the group `key` to the index `to` of the groups that show. `all`
+   * holds every group, shown or not.
+   */
+  const move = React.useCallback(
+    (
+      all: readonly string[],
+      shown: readonly string[],
+      key: string,
+      to: number,
+    ) => {
+      setOrder((before) => {
+        const next = capOrder(
+          moveGroup(before, all, shown, key, to),
+          new Set(all),
+          ORDER_MAX,
+        )
+        try {
+          localStorage.setItem(ORDER_KEY, JSON.stringify(next))
+        } catch {
+          // No storage: the order lasts until a reload.
+        }
+        return next
+      })
+    },
+    [],
+  )
+  return { order, move }
 }
 
 /**
@@ -552,38 +634,232 @@ function TreeRows({
   )
 }
 
-function GroupHeader({
+/** The commands of the menu of a group header, with their stable ids. */
+/**
+ * dnd-kit says nothing: its words name the raw key of a group. The sidebar
+ * speaks the moves itself, with the name that the header shows.
+ */
+const quietAnnouncements = {
+  onDragStart: () => undefined,
+  onDragOver: () => undefined,
+  onDragEnd: () => undefined,
+  onDragCancel: () => undefined,
+}
+
+const groupMoves = [
+  { id: "group-move-up", label: "Move up", by: -1 },
+  { id: "group-move-down", label: "Move down", by: 1 },
+] as const
+
+/**
+ * The time and the curve of a group drop: the lifted header and the rows
+ * that make room for it move together.
+ */
+const DROP_MS = 200
+const DROP_EASE = "cubic-bezier(0.25, 1, 0.5, 1)"
+
+const dropAnimation: DropAnimation = {
+  duration: DROP_MS,
+  easing: DROP_EASE,
+  sideEffects: defaultDropAnimationSideEffects({
+    styles: { active: { opacity: "0" } },
+  }),
+}
+
+/** The point of a right-click, as the anchor of the menu. */
+function pointAnchor(x: number, y: number) {
+  return {
+    getBoundingClientRect: () =>
+      DOMRect.fromRect({ x, y, width: 0, height: 0 }),
+  }
+}
+
+/** The face of a group header: the mark, the name, the count and the fold. */
+function GroupFace({
   group,
   folded,
   count,
-  onToggle,
 }: {
   group: ThreadGroup
   folded: boolean
   count: number
-  onToggle: () => void
 }) {
   const label = repositoryLabel(group.place) ?? "No folder"
   return (
-    <button
-      type="button"
-      data-slot="group-header"
-      aria-expanded={!folded}
-      onClick={onToggle}
-      className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
+    <>
       {/* With no hub, the mark sends no request (MarkHubContext). */}
       <RepoMark label={label} repository={group.place.repository} />
       <span className="truncate">{label}</span>
-      <span className="ml-auto meta-size font-normal num">{count}</span>
-      <ChevronDownIcon
+      <span
+        data-slot="group-meta"
+        className="ml-auto flex items-center gap-0.5 not-pointer-coarse:group-hover/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger]:focus-visible]/header:invisible not-pointer-coarse:group-has-[[data-slot=group-menu-trigger][data-popup-open]]/header:invisible"
+      >
+        <span className="meta-size font-normal num">{count}</span>
+        <ChevronDownIcon
+          aria-hidden
+          className={cn(
+            "size-3 shrink-0 transition-transform duration-120 ease-out motion-reduce:transition-none",
+            folded && "-rotate-90",
+          )}
+        />
+      </span>
+    </>
+  )
+}
+
+const headerClass =
+  "flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground outline-none"
+
+/** The header under the pointer while the owner drags it (app shape 06). */
+function LiftedHeader({
+  group,
+  folded,
+  count,
+}: {
+  group: ThreadGroup
+  folded: boolean
+  count: number
+}) {
+  return (
+    <div
+      data-slot="group-lifted"
+      className={cn(
+        headerClass,
+        // The room of the menu trigger on a touch screen, as in the row.
+        "relative cursor-grabbing bg-sidebar-accent shadow-lg pointer-coarse:pr-8",
+      )}
+    >
+      <GripVerticalIcon
         aria-hidden
-        className={cn(
-          "ml-0.5 size-3 shrink-0 transition-transform duration-120 ease-out motion-reduce:transition-none",
-          folded && "-rotate-90",
-        )}
+        className="absolute -left-0.5 size-3 text-muted-foreground"
       />
-    </button>
+      <GroupFace group={group} folded={folded} count={count} />
+    </div>
+  )
+}
+
+function GroupHeader({
+  group,
+  folded,
+  count,
+  index,
+  total,
+  onToggle,
+  onMove,
+}: {
+  group: ThreadGroup
+  folded: boolean
+  count: number
+  /** The place of the group among the groups that show. */
+  index: number
+  total: number
+  onToggle: () => void
+  /** Moves the group by one place: -1 up, 1 down. */
+  onMove: (by: -1 | 1) => void
+}) {
+  const label = repositoryLabel(group.place) ?? "No folder"
+  const { setNodeRef, listeners, isDragging, active } = useDraggable({
+    id: group.key,
+  })
+  const [open, setOpen] = React.useState(false)
+  const [point, setPoint] = React.useState<ReturnType<
+    typeof pointAnchor
+  > | null>(null)
+  return (
+    <div
+      ref={setNodeRef}
+      data-slot="group-row"
+      data-group={group.key}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        // A right-click or a long-press during a drag opens no menu over
+        // the lifted header.
+        if (active !== null) return
+        setPoint(pointAnchor(event.clientX, event.clientY))
+        setOpen(true)
+      }}
+      className={cn("group/header relative", isDragging && "opacity-40")}
+    >
+      <button
+        type="button"
+        data-slot="group-header"
+        aria-expanded={!folded}
+        onClick={onToggle}
+        {...listeners}
+        className={cn(
+          headerClass,
+          // A touch screen has no hover, so the menu trigger shows at all
+          // times, in its own room at the right of the count and the fold.
+          "hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:pr-8",
+        )}
+      >
+        <GroupFace group={group} folded={folded} count={count} />
+      </button>
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next)
+          if (!next) setPoint(null)
+        }}
+      >
+        <DropdownMenuTrigger
+          data-slot="group-menu-trigger"
+          render={
+            <button
+              type="button"
+              aria-label={`Actions for ${label}`}
+              className="pointer-events-none absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/header:pointer-events-auto group-hover/header:opacity-100 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:pointer-events-auto data-popup-open:bg-sidebar-accent data-popup-open:text-foreground data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [&_svg]:size-4"
+            />
+          }
+        >
+          <EllipsisIcon aria-hidden />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          data-slot="group-menu"
+          align="end"
+          {...(point === null ? {} : { anchor: point, align: "start" })}
+          className="w-auto min-w-40"
+        >
+          {groupMoves.map((move) => (
+            <DropdownMenuItem
+              key={move.id}
+              data-command={move.id}
+              disabled={index + move.by < 0 || index + move.by >= total}
+              onClick={() => onMove(move.by)}
+            >
+              {move.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
+
+/**
+ * The words of a screen reader about a move of a group (app shape issue
+ * 06). The count makes the same words twice read as new.
+ */
+function MoveStatus({
+  sayToRef,
+}: {
+  sayToRef: React.RefObject<(text: string) => void>
+}) {
+  const [spoken, setSpoken] = React.useState({ text: "", n: 0 })
+  React.useLayoutEffect(() => {
+    sayToRef.current = (text) =>
+      setSpoken((before) => ({ text, n: before.n + 1 }))
+  }, [sayToRef])
+  return (
+    <div
+      data-slot="group-move-status"
+      role="status"
+      aria-live="assertive"
+      aria-atomic="true"
+      className="sr-only"
+    >
+      <span key={spoken.n}>{spoken.text}</span>
+    </div>
   )
 }
 
@@ -691,14 +967,41 @@ export function ThinSidebar({
   const snapshot = useThreadListSnapshot()
   const { folds, toggle } = useFolds(FOLDS_KEY)
   const childFolds = useFolds(CHILD_FOLDS_KEY, CHILD_FOLDS_MAX)
-  // The filter shows the threads of the one count (spec 5.10).
+  const groupOrder = useGroupOrder()
+  // The filter shows the threads of the one count (spec 5.10). The groups
+  // keep the order of this device (app shape issue 06).
   const groups = React.useMemo(
     () =>
-      needsOnly
-        ? needsYouGroups(snapshot.groups, snapshot.needsYou)
-        : snapshot.groups,
-    [needsOnly, snapshot.groups, snapshot.needsYou],
+      orderGroups(
+        needsOnly
+          ? needsYouGroups(snapshot.groups, snapshot.needsYou)
+          : snapshot.groups,
+        groupOrder.order,
+      ),
+    [needsOnly, snapshot.groups, snapshot.needsYou, groupOrder.order],
   )
+  const shownKeys = React.useMemo(
+    () => groups.map((group) => group.key),
+    [groups],
+  )
+  const allKeys = React.useMemo(
+    () => snapshot.groups.map((group) => group.key),
+    [snapshot.groups],
+  )
+  /** The name of a group as the header shows it, for a screen reader. */
+  const labelOf = React.useCallback(
+    (key: string) => {
+      const group = snapshot.groups.find((other) => other.key === key)
+      return group === undefined
+        ? key
+        : (repositoryLabel(group.place) ?? "No folder")
+    },
+    [snapshot.groups],
+  )
+  // What a screen reader says about a move of a group (app shape issue 06).
+  // The words live in a small part of their own, so a word draws only it.
+  const sayToRef = React.useRef<(text: string) => void>(() => {})
+  const say = React.useCallback((text: string) => sayToRef.current(text), [])
   // The one count of spec 5.10: threads and waiting run profiles.
   const needsCount = snapshot.counts.needYou
   const profileWaits = needsOnly ? snapshot.profileWaits : []
@@ -906,13 +1209,17 @@ export function ThinSidebar({
   // the ref at its next scroll or change, the first time that the item can
   // leave the view.
   const pinned = React.useRef<string | null>(null)
+  // The group header that the owner drags stays in the page too, until its
+  // drop ends: the drop animation flies to it.
+  const dragged = React.useRef<string | null>(null)
   const rangeExtractor = React.useCallback(
     (range: Parameters<typeof defaultRangeExtractor>[0]) => {
       const indexes = defaultRangeExtractor(range)
-      const key = pinned.current
-      const index = key === null ? -1 : (indexOfKey.get(key) ?? -1)
-      if (index < 0 || indexes.includes(index)) return indexes
-      return [...indexes, index].toSorted((a, b) => a - b)
+      const extra = [pinned.current, dragged.current]
+        .map((key) => (key === null ? -1 : (indexOfKey.get(key) ?? -1)))
+        .filter((index) => index >= 0 && !indexes.includes(index))
+      if (extra.length === 0) return indexes
+      return [...new Set([...indexes, ...extra])].toSorted((a, b) => a - b)
     },
     [indexOfKey],
   )
@@ -973,6 +1280,251 @@ export function ThinSidebar({
       requestAnimationFrame(() => find()?.scrollIntoView({ block: "nearest" }))
     }
   })
+  // The order of the groups (app shape issue 06). A move keeps the place of
+  // each item before it, so the items that change place slide from there
+  // (FLIP). The header that the owner dropped is left out: the drop
+  // animation of its lifted copy brings it in.
+  const flipFrom = React.useRef<Map<string, number> | null>(null)
+  const moveGroupTo = React.useCallback(
+    (key: string, to: number, dropped: boolean) => {
+      const cache = virtualizer.measurementsCache
+      const skip = dropped ? `group:${key}` : null
+      flipFrom.current = new Map(
+        items.flatMap((item, index): [string, number][] => {
+          const start = cache[index]?.start
+          return item.key === skip || start === undefined
+            ? []
+            : [[item.key, start]]
+        }),
+      )
+      groupOrder.move(allKeys, shownKeys, key, to)
+      const total = shownKeys.length
+      const place = Math.max(0, Math.min(to, total - 1)) + 1
+      say(`Moved ${labelOf(key)} to place ${place} of ${total}.`)
+    },
+    [virtualizer, items, groupOrder, allKeys, shownKeys, labelOf, say],
+  )
+  React.useLayoutEffect(() => {
+    const from = flipFrom.current
+    if (from === null) return
+    flipFrom.current = null
+    const list = listNode.current
+    if (list === null || reducedMotion()) return
+    for (const virtual of virtualizer.getVirtualItems()) {
+      const key = items[virtual.index]?.key
+      const before = key === undefined ? undefined : from.get(key)
+      if (key === undefined || before === undefined) continue
+      const dy = before - virtual.start
+      if (dy === 0) continue
+      list
+        .querySelector(`[data-item="${CSS.escape(key)}"]`)
+        ?.animate(
+          [{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+          { duration: DROP_MS, easing: DROP_EASE },
+        )
+    }
+  })
+
+  // The drag of a group header. A press that moves 4px starts it with a
+  // mouse, a hold of 250ms with a finger. Escape puts the header back.
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 250, tolerance: 5 },
+    }),
+  )
+  /** The group that the owner drags, and the gap that it would drop in. */
+  const [drag, setDrag] = React.useState<{
+    key: string
+    slot: number | null
+  } | null>(null)
+  /**
+   * The pointer of the drag, as a client y. It comes from the pointer
+   * itself: the delta of dnd-kit adds the scroll of the list, which the
+   * rect of the list already holds.
+   */
+  const dragY = React.useRef<number | null>(null)
+  /** The gap under the pointer: 0 is over the first group. */
+  const slotAt = React.useCallback(
+    (clientY: number) => {
+      const list = listNode.current
+      if (list === null) return null
+      const y = clientY - list.getBoundingClientRect().top + listTop
+      const cache = virtualizer.measurementsCache
+      let slot = 0
+      for (const [index, item] of items.entries()) {
+        if (item.kind !== "group") continue
+        const top = cache[index]?.start ?? 0
+        const bottom = cache[item.last]?.end ?? top
+        if (y < (top + bottom) / 2) return slot
+        slot += 1
+      }
+      return slot
+    },
+    [items, listTop, virtualizer],
+  )
+  /** The gap that `drag` holds, so an aim at the same gap does no work. */
+  const aimed = React.useRef<number | null>(null)
+  const aim = React.useCallback(
+    (now = false) => {
+      const slot = dragY.current === null ? null : slotAt(dragY.current)
+      if (slot === aimed.current) return
+      aimed.current = slot
+      const set = () =>
+        setDrag((before) =>
+          before === null || before.slot === slot
+            ? before
+            : { ...before, slot },
+        )
+      // The rows move with a scroll in this frame, so the line moves in the
+      // same frame: a render after the paint would leave it a group off.
+      if (now) flushSync(set)
+      else set()
+    },
+    [slotAt],
+  )
+  // The pointer moves, the list scrolls under a still pointer near its
+  // edge, or the groups change (a new repository, a group that leaves the
+  // Needs you set, a row that gets its real height): aim again, so the line
+  // stays under the pointer. Each render of a drag aims: the sizes of the
+  // rows reach the virtualizer after the groups change.
+  const dragging = drag !== null
+  React.useLayoutEffect(() => {
+    if (dragging) aim()
+  })
+  React.useEffect(() => {
+    const nav = navRef.current
+    if (!dragging || nav === null) return
+    const aimNow = () => aim(true)
+    const onPointer = (event: PointerEvent) => {
+      dragY.current = event.clientY
+      aimNow()
+    }
+    const onTouch = (event: TouchEvent) => {
+      const touch = event.touches[0]
+      if (touch === undefined) return
+      dragY.current = touch.clientY
+      aimNow()
+    }
+    nav.addEventListener("scroll", aimNow, { passive: true })
+    window.addEventListener("pointermove", onPointer, { passive: true })
+    window.addEventListener("touchmove", onTouch, { passive: true })
+    return () => {
+      nav.removeEventListener("scroll", aimNow)
+      window.removeEventListener("pointermove", onPointer)
+      window.removeEventListener("touchmove", onTouch)
+    }
+  }, [dragging, aim])
+  // Escape during a drag only puts the header back. The sheet would close
+  // and the shell would turn the filter off (its Esc, spec 5.16), so the
+  // sidebar takes the key first. The drag stops on the `code` of a key, and
+  // Base UI and the shell read its `key`: a key with the code alone reaches
+  // the drag only.
+  React.useEffect(() => {
+    if (!dragging) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" }))
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [dragging])
+  const dragFrom = drag === null ? -1 : shownKeys.indexOf(drag.key)
+  /** The gap of a drop, or null where the drop moves nothing. */
+  const dropOf = (slot: number | null) =>
+    slot === null || dragFrom < 0 || slot === dragFrom || slot === dragFrom + 1
+      ? null
+      : slot
+  const dropSlot = dropOf(drag?.slot ?? null)
+  /** The place among the groups that show where a drop puts the group. */
+  const placeOf = (slot: number | null) => {
+    const drop = dropOf(slot)
+    if (drop === null) return dragFrom
+    return drop > dragFrom ? drop - 1 : drop
+  }
+  const lineTop = (() => {
+    if (dropSlot === null) return null
+    const key = shownKeys[dropSlot]
+    if (key === undefined) return virtualizer.getTotalSize() + 2
+    const index = indexOfKey.get(`group:${key}`)
+    const measured =
+      index === undefined ? undefined : virtualizer.measurementsCache[index]
+    return measured === undefined ? null : measured.start - listTop + 3
+  })()
+  // The place under the pointer, for a screen reader.
+  const dragPlace = drag === null || dragFrom < 0 ? null : placeOf(drag.slot)
+  const dragKey = drag?.key ?? null
+  const spokenPlace = React.useRef<number | null>(null)
+  React.useEffect(() => {
+    if (dragKey === null || dragPlace === null) {
+      spokenPlace.current = null
+      return
+    }
+    if (spokenPlace.current === null) {
+      spokenPlace.current = dragPlace
+      return
+    }
+    if (spokenPlace.current === dragPlace) return
+    spokenPlace.current = dragPlace
+    say(
+      `${labelOf(dragKey)} is over place ${dragPlace + 1} of ${shownKeys.length}.`,
+    )
+  }, [dragKey, dragPlace, shownKeys.length, labelOf, say])
+  /** The timer that lets the dropped header leave the page. */
+  const unpin = React.useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  )
+  React.useEffect(() => () => clearTimeout(unpin.current), [])
+  const endDrag = () => {
+    setDrag(null)
+    dragY.current = null
+    // The header stays in the page until its drop animation ends.
+    clearTimeout(unpin.current)
+    unpin.current = setTimeout(() => {
+      dragged.current = null
+    }, DROP_MS + 50)
+  }
+  const onDragStart = (event: DragStartEvent) => {
+    const key = String(event.active.id)
+    clearTimeout(unpin.current)
+    dragged.current = `group:${key}`
+    dragY.current = getEventCoordinates(event.activatorEvent)?.y ?? null
+    const slot = dragY.current === null ? null : slotAt(dragY.current)
+    aimed.current = slot
+    setDrag({ key, slot })
+    const from = shownKeys.indexOf(key)
+    say(
+      `Picked up ${labelOf(key)}, place ${from + 1} of ${shownKeys.length}. Move the pointer up or down, then let go. Escape cancels.`,
+    )
+  }
+  const onDragEnd = () => {
+    if (drag !== null) {
+      // The gap under the pointer now, with the groups of now: the drop
+      // lands where the line shows.
+      const slot = dropOf(dragY.current === null ? null : slotAt(dragY.current))
+      if (slot === null) {
+        say(
+          `${labelOf(drag.key)} is back at place ${dragFrom + 1} of ${shownKeys.length}.`,
+        )
+      } else {
+        moveGroupTo(drag.key, placeOf(slot), true)
+      }
+    }
+    endDrag()
+  }
+  const onDragCancel = () => {
+    if (drag !== null) {
+      say(
+        `Move cancelled. ${labelOf(drag.key)} stays at place ${dragFrom + 1} of ${shownKeys.length}.`,
+      )
+    }
+    endDrag()
+  }
+  const liftedGroup =
+    drag === null ? undefined : groups.find((group) => group.key === drag.key)
+
   // The rows in view get their tail streams first (spec 5.10).
   const shown: string[] = []
   const range = virtualizer.range
@@ -1064,7 +1616,7 @@ export function ThinSidebar({
         }
       }}
       className={cn(
-        "flex min-h-0 flex-col bg-sidebar text-ui leading-5",
+        "@container/sidebar flex min-h-0 flex-col bg-sidebar text-ui leading-5",
         className,
       )}
     >
@@ -1073,124 +1625,164 @@ export function ThinSidebar({
         {banded && <KeyHint />}
       </SearchRow>
       {slots.banner}
-      <nav
-        ref={navRef}
-        tabIndex={-1}
-        aria-label="Threads"
-        className="relative mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
+      <DndContext
+        sensors={sensors}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDragCancel={onDragCancel}
+        accessibility={{ announcements: quietAnnouncements }}
       >
-        <button
-          type="button"
-          data-slot="needs-you-row"
-          aria-pressed={needsOnly}
-          aria-keyshortcuts={keyAria(keyRow("needs-you").chord)}
-          title={`Show only the threads that need you (${keyLabel(keyRow("needs-you").chord)})`}
-          onClick={() => onNeedsOnly(!needsOnly)}
-          className={cn(navRow, "shrink-0")}
+        <nav
+          ref={navRef}
+          tabIndex={-1}
+          aria-label="Threads"
+          className="relative mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-3 outline-none"
         >
-          <InboxIcon aria-hidden />
-          Needs you
-          {needsCount > 0 && (
-            <span
-              data-slot="needs-you-count"
-              className="ml-auto inline-flex h-5 items-center rounded-full bg-attn-soft px-1.75 meta-size font-semibold text-attn num"
-            >
-              {needsCount}
-            </span>
-          )}
-        </button>
-        {snapshot.loaded && (
-          <ProfileWaitRows
-            waits={profileWaits}
-            mark={full ? mark : null}
-            onOpen={full ? openRow : undefined}
-            onNavigate={onRowNavigate}
-          />
-        )}
-        {!snapshot.loaded ? (
-          <SkeletonRows />
-        ) : groups.length === 0 ? (
-          slots.quiet !== true &&
-          profileWaits.length === 0 && (
-            <p
-              data-slot="sidebar-empty"
-              className="px-2 py-1 text-xs text-muted-foreground"
-            >
-              {needsOnly ? "Nothing needs you." : "No threads yet."}
-            </p>
-          )
-        ) : (
-          <div
-            ref={listRef}
-            data-slot="thread-list"
-            className="relative -mt-2 h-(--list-height) shrink-0"
-            style={
-              {
-                "--list-height": `${virtualizer.getTotalSize()}px`,
-              } as React.CSSProperties
-            }
+          <button
+            type="button"
+            data-slot="needs-you-row"
+            aria-pressed={needsOnly}
+            aria-keyshortcuts={keyAria(keyRow("needs-you").chord)}
+            title={`Show only the threads that need you (${keyLabel(keyRow("needs-you").chord)})`}
+            onClick={() => onNeedsOnly(!needsOnly)}
+            className={cn(navRow, "shrink-0")}
           >
-            {flashBox !== null && flash !== null && (
-              <div
-                key={flash.n}
-                aria-hidden
-                data-slot="group-flash"
-                className="pointer-events-none absolute inset-x-0 top-(--flash-top) h-(--flash-height)"
-                style={
-                  {
-                    "--flash-top": `${flashBox.top}px`,
-                    "--flash-height": `${flashBox.height}px`,
-                  } as React.CSSProperties
-                }
-              />
+            {/* The narrow sheet (139px at a 195px window) has no room for
+                the mark, the words and the count on one line. */}
+            <InboxIcon aria-hidden className="@max-[9rem]/sidebar:hidden" />
+            <span className="min-w-0 truncate">Needs you</span>
+            {needsCount > 0 && (
+              <span
+                data-slot="needs-you-count"
+                className="ml-auto inline-flex h-5 shrink-0 items-center rounded-full bg-attn-soft px-1.75 meta-size font-semibold text-attn num"
+              >
+                {needsCount}
+              </span>
             )}
-            {virtualItems.map((virtual) => {
-              const item = items[virtual.index]
-              if (item === undefined) return null
-              return (
+          </button>
+          {snapshot.loaded && (
+            <ProfileWaitRows
+              waits={profileWaits}
+              mark={full ? mark : null}
+              onOpen={full ? openRow : undefined}
+              onNavigate={onRowNavigate}
+            />
+          )}
+          {!snapshot.loaded ? (
+            <SkeletonRows />
+          ) : groups.length === 0 ? (
+            slots.quiet !== true &&
+            profileWaits.length === 0 && (
+              <p
+                data-slot="sidebar-empty"
+                className="px-2 py-1 text-xs text-muted-foreground"
+              >
+                {needsOnly ? "Nothing needs you." : "No threads yet."}
+              </p>
+            )
+          ) : (
+            <div
+              ref={listRef}
+              data-slot="thread-list"
+              className="relative -mt-2 h-(--list-height) shrink-0"
+              style={
+                {
+                  "--list-height": `${virtualizer.getTotalSize()}px`,
+                } as React.CSSProperties
+              }
+            >
+              {flashBox !== null && flash !== null && (
                 <div
-                  key={virtual.key}
-                  data-index={virtual.index}
-                  ref={virtualizer.measureElement}
-                  onFocus={() => {
-                    pinned.current = item.key
-                  }}
-                  onBlur={(event) => {
-                    // A blur to nowhere (the window) keeps the item, so the
-                    // focus is still there when the window comes back.
-                    if (event.relatedTarget === null) return
-                    if (pinned.current === item.key) pinned.current = null
-                  }}
-                  className={cn(
-                    "absolute top-0 left-0 flex w-full translate-y-(--item-y) flex-col gap-0.5",
-                    item.kind === "node" ? "pt-0.5" : "pt-2",
-                  )}
+                  key={flash.n}
+                  aria-hidden
+                  data-slot="group-flash"
+                  className="pointer-events-none absolute inset-x-0 top-(--flash-top) h-(--flash-height)"
                   style={
                     {
-                      "--item-y": `${virtual.start - listTop}px`,
+                      "--flash-top": `${flashBox.top}px`,
+                      "--flash-height": `${flashBox.height}px`,
                     } as React.CSSProperties
                   }
-                >
-                  {item.kind === "group" ? (
-                    <GroupHeader
-                      group={item.group}
-                      folded={item.folded}
-                      count={item.group.count}
-                      onToggle={() => toggle(item.group.key)}
-                    />
-                  ) : (
-                    <TreeRows
-                      node={item.node}
-                      folds={needsOnly ? null : childFolds}
-                      renderRow={renderRow}
-                    />
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </nav>
+                />
+              )}
+              {virtualItems.map((virtual) => {
+                const item = items[virtual.index]
+                if (item === undefined) return null
+                return (
+                  <div
+                    key={virtual.key}
+                    data-index={virtual.index}
+                    data-item={item.key}
+                    ref={virtualizer.measureElement}
+                    onFocus={() => {
+                      pinned.current = item.key
+                    }}
+                    onBlur={(event) => {
+                      // A blur to nowhere (the window) keeps the item, so the
+                      // focus is still there when the window comes back.
+                      if (event.relatedTarget === null) return
+                      if (pinned.current === item.key) pinned.current = null
+                    }}
+                    className={cn(
+                      "absolute top-0 left-0 flex w-full translate-y-(--item-y) flex-col gap-0.5",
+                      item.kind === "node" ? "pt-0.5" : "pt-2",
+                    )}
+                    style={
+                      {
+                        "--item-y": `${virtual.start - listTop}px`,
+                      } as React.CSSProperties
+                    }
+                  >
+                    {item.kind === "group" ? (
+                      <GroupHeader
+                        group={item.group}
+                        folded={item.folded}
+                        count={item.group.count}
+                        index={shownKeys.indexOf(item.group.key)}
+                        total={shownKeys.length}
+                        onToggle={() => toggle(item.group.key)}
+                        onMove={(by) => {
+                          const from = shownKeys.indexOf(item.group.key)
+                          moveGroupTo(item.group.key, from + by, false)
+                        }}
+                      />
+                    ) : (
+                      <TreeRows
+                        node={item.node}
+                        folds={needsOnly ? null : childFolds}
+                        renderRow={renderRow}
+                      />
+                    )}
+                  </div>
+                )
+              })}
+              {lineTop !== null && (
+                <div
+                  aria-hidden
+                  data-slot="group-drop-line"
+                  className="pointer-events-none absolute inset-x-2 top-(--line-top) h-0.5 rounded-full bg-foreground/70"
+                  style={
+                    { "--line-top": `${lineTop}px` } as React.CSSProperties
+                  }
+                />
+              )}
+            </div>
+          )}
+        </nav>
+        <DragOverlay
+          modifiers={[restrictToVerticalAxis]}
+          dropAnimation={reducedMotion() ? null : dropAnimation}
+        >
+          {liftedGroup !== undefined && (
+            <LiftedHeader
+              group={liftedGroup}
+              folded={folds.has(liftedGroup.key)}
+              count={liftedGroup.count}
+            />
+          )}
+        </DragOverlay>
+      </DndContext>
+      <MoveStatus sayToRef={sayToRef} />
       <div
         data-slot="sidebar-foot"
         className="flex shrink-0 flex-col gap-0.5 border-t p-2"

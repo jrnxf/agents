@@ -903,6 +903,8 @@ export const hubRunners = pgTable("hub_runners", {
     .notNull(),
   machine: json("machine"),
   removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
+  /** The `change` of the last open or close of its line (hub copy issue 13). */
+  lineChange: bigint("line_change", { mode: "number" }).default(0).notNull(),
 })
 
 /** The copy of one thread of a runner. */

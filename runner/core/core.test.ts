@@ -60,6 +60,7 @@ import type {
   Command,
   Entry,
   Note,
+  Receipt,
   ResultEvent,
   SendHow,
   SessionState,
@@ -644,7 +645,9 @@ describe("the thread host", () => {
       expect(own.at(-1)?.event.type).toBe("result")
     }
     expect(h.turns).toContain(1)
-    expect(h.turns.at(-1)).toBe(0)
+    // The count runs in a later task (setImmediate), so it can land after
+    // the state reads idle.
+    await waitFor(() => h.turns.at(-1) === 0, "the turn count ends at 0")
   })
 
   // Bug: the background shells of a turn outlive Claude Code (runner issue
@@ -2056,6 +2059,62 @@ describe("the runner core", () => {
     )
     // The new host recovers: still no Stop.
     expect(cancels).toEqual([false])
+  })
+
+  // Bug: a message sent during the reopen hold is refused with HostStopped.
+  // The state keeps Send on, so the owner loses the message. Claude Code
+  // keeps a queued message and sends it when it can.
+  test("a message sent during the reopen hold runs after the thread opens again", async () => {
+    const h = harness()
+    await cutTurn(h)
+    await h.runner.stop()
+    // Only the first message fails its step: the queued one must not.
+    const side = new Database(join(h.folder, STORE_FILE))
+    side.exec(
+      `CREATE TRIGGER crash BEFORE INSERT ON receipts WHEN NEW.body LIKE '%break-me%' BEGIN SELECT RAISE(ABORT, 'crash'); END`,
+    )
+    side.close()
+    let stopped = (): void => undefined
+    const hang = new Promise<void>((resolve) => (stopped = resolve))
+    h.wrap = (fake) => ({
+      ...beforeResume(fake, () => undefined),
+      async stop(turn) {
+        await hang
+        await fake.stop(turn)
+      },
+    })
+    const runner = await h.start()
+    await runner.ready
+    await driver(h).held()
+    const first = driver(h)
+    let queued: Promise<Receipt> | undefined
+    try {
+      await expect(runner.command(send(h, "break-me"))).rejects.toThrow("crash")
+      // The app offers Send: the state keeps it on.
+      expect(runner.state(h.thread)?.can.send).not.toBe(false)
+      queued = runner.command(send(h, "c"))
+      // A refusal would reject before the old host stops.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    } finally {
+      stopped()
+    }
+    const receipt = await queued
+    expect(receipt.state).toBe("accepted")
+    // The resumed turn ends, and the queued message starts the next one.
+    await waitFor(() => driver(h) !== first, "the thread opens again")
+    await driver(h).held()
+    driver(h).release()
+    await waitFor(
+      () =>
+        driver(h) !== first &&
+        driver(h).requests.some(
+          (one) =>
+            one.kind !== "stop" &&
+            one.kind !== "resume" &&
+            one.message.text === "c",
+        ),
+      "the queued message reaches the new host",
+    )
   })
 
   // Bug: the hold hides a failure of the resumed turn, so the owner gets
@@ -4110,6 +4169,72 @@ describe("the summary facts", () => {
       limit: null,
       stateSince: expect.any(Number),
     })
+  })
+})
+
+// The "needs you" mark of a summary (protocol spec 5.18): the rule of the
+// screens on the summary alone, with the seen mark of the runner.
+describe("the needs-you mark", () => {
+  const row = (h: Harness) => h.runner.threads().find((t) => t.id === h.thread)
+
+  // Bug: the runner marked each failed thread as needing the owner, even
+  // after the owner saw it, so the push of the hub and its list kept it.
+  test("the runner marks a failure that the owner saw as needing the owner", async () => {
+    const h = harness()
+    h.script = endsWith(failedResult)
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await stateIs(h, "failed")
+    expect(row(h)?.needsYou).toBe(true)
+
+    const list = runner.followThreads(null)
+    const marks: boolean[] = []
+    void (async () => {
+      for await (const frame of list.frames) {
+        if (frame.type === "thread" && frame.summary.id === h.thread) {
+          marks.push(frame.summary.needsYou)
+        }
+      }
+    })()
+    await waitFor(() => marks.at(-1) === true, "the list shows the failure")
+
+    runner.markSeen(h.thread, row(h)?.seq ?? 0)
+    await waitFor(() => marks.at(-1) === false, "the list sends the seen mark")
+    list.close()
+    expect(row(h)?.state).toBe("failed")
+    expect(row(h)?.needsYou).toBe(false)
+  })
+
+  // Bug: the runner marked no turn that a limit stopped, so the push of the
+  // hub said nothing while the row of the app said "Needs you".
+  test("a turn that a limit stopped needs the owner until its reset time", async () => {
+    const h = harness()
+    const resetsAt = 1_800_000_000
+    let clock = resetsAt * 1000 - 50
+    h.now = () => clock
+    h.script = endsWith(failedResult, [
+      {
+        kind: "event",
+        event: {
+          type: "rate_limit.sample",
+          window: "five_hour",
+          utilization: 1,
+          resetsAt,
+          status: "rejected",
+        },
+      },
+    ])
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await entryOf(h, (entry) => entry.event.type === "result")
+    await stateIs(h, "idle")
+    expect(row(h)?.needsYou).toBe(true)
+
+    // The reset passes with no new entry: the runner sends the summary
+    // again at the reset time.
+    runner.markSeen(h.thread, row(h)?.seq ?? 0)
+    clock = resetsAt * 1000 + 1
+    await waitFor(() => row(h)?.needsYou === false, "the mark after the reset")
   })
 })
 
