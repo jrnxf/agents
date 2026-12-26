@@ -172,14 +172,12 @@ export function createFileSender(options: FileSenderOptions): FileSender {
       } else if (outcome === "pause") {
         paused = true
       } else {
-        // A file that a proxy refuses, or whose put ran out of time, goes to
-        // the end, so it holds back no other file. It keeps its hold, up to
-        // the cap of each kind.
+        // A file whose put failed goes to the end, so it holds back no other
+        // file: a proxy refused it, its put ran out of time, or the hub did
+        // not answer. It keeps its hold, up to the cap of each kind.
         if (outcome === "later") refusals.set(id, refused)
         if (outcome === "late") lates.set(id, late)
-        if (outcome === "later" || outcome === "late") {
-          queue.push(queue.shift() ?? id)
-        }
+        queue.push(queue.shift() ?? id)
         failures += 1
         await wait(Math.min(retry.maxMs, retry.firstMs * 2 ** (failures - 1)))
       }
