@@ -16,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -470,6 +471,43 @@ describe("the owner commit", () => {
     }
     expect(marked(marks)).toEqual([])
     expect(git(clone, "rev-parse", "feat", "work")).toBe(`${before}\n${before}`)
+  })
+
+  // The bug: each failed `update-index` said "is a folder, or git cannot
+  // read it", so a path beyond a link or in a submodule named no cause.
+  test("a ticked path beyond a linked folder says it is a folder", async () => {
+    const folder = repository()
+    mkdirSync(join(folder, "real"))
+    writeFileSync(join(folder, "real", "r.txt"), "r\n")
+    symlinkSync("real", join(folder, "link"))
+    const sub = join(folder, "sub")
+    mkdirSync(sub)
+    git(sub, "init", "-q", "-b", "main")
+    writeFileSync(join(sub, "s.txt"), "s\n")
+    git(sub, "add", "-A")
+    git(sub, "commit", "-q", "-m", "sub")
+    git(folder, "add", "sub")
+    git(folder, "commit", "-q", "-m", "submodule")
+    writeFileSync(join(sub, "new.txt"), "new\n")
+    mkdirSync(join(folder, "dir"))
+    writeFileSync(join(folder, "dir", "f.txt"), "f\n")
+    const before = head(folder)
+
+    expect(await commit(folder, ["b.txt", "link/r.txt"])).toEqual({
+      code: "git_failed",
+      message:
+        "link/r.txt is beyond link, a link to a folder. Commit it from a terminal.",
+    })
+    expect(await commit(folder, ["sub/new.txt"])).toEqual({
+      code: "git_failed",
+      message:
+        "sub/new.txt is in the submodule sub. Commit it in the submodule from a terminal.",
+    })
+    expect(await commit(folder, ["dir"])).toEqual({
+      code: "git_failed",
+      message: "dir is a folder. Tick the files in it.",
+    })
+    expect(head(folder)).toBe(before)
   })
 
   test("a message at the cap commits, and one over it is refused", async () => {
