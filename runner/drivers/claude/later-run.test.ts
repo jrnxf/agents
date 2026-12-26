@@ -583,6 +583,30 @@ describe("the deny rules that the driver reads as it starts", () => {
     }
   })
 
+  test("a .gitmodules path that is not UTF-8 names no other folder", async () => {
+    // Bug: the path was decoded with loss, so `sub\xff` got the rule of
+    // `sub\uFFFD`, a folder that it does not name, and no warning.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-bytes-")))
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      const repo = join(root, "repo")
+      mkdirSync(repo)
+      git(repo, "init", "-q")
+      writeFileSync(
+        join(repo, ".gitmodules"),
+        Buffer.from('[submodule "s"]\n\tpath = sub\xff\n', "latin1"),
+      )
+
+      const rules = await readCheckoutDeny(repo, join(root, "home"), {})
+
+      expect(rules.filter((rule) => rule.includes("\uFFFD"))).toEqual([])
+      expect(String(warn.mock.calls.at(-1)?.[0])).toContain("sub\uFFFD")
+    } finally {
+      warn.mockRestore()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test("a checkout with a core.hooksPath gets a rule for the folder that it names", async () => {
     // Bug: a thread writes a hook in the folder that the repository's
     // core.hooksPath names, here `.githooks` in the work tree, and git runs

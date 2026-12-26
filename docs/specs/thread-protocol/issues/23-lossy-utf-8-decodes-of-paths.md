@@ -1,6 +1,6 @@
 # Three paths that the runner decodes as UTF-8 with loss
 
-Status: open. Found in a review of build 3. Each item is read, not measured.
+Status: item 1 done in the pull request of the branch `fix/gitmodules-utf8`. Items 2 and 3 open. Found in a review of build 3. Item 1 measured on main 28ed344b1: a `.gitmodules` path `sub\xff` gave `paths: ["sub\uFFFD"]`, and the deny rules of the Claude driver named that folder with no warning. Now `submodulePaths` decodes each entry with `fatal: true`, and one that fails goes to `refused`, so the driver warns. Items 2 and 3 are read, not measured: a Mac disk refuses a file name that is not UTF-8, so they need a Linux host.
 
 Spec: [the thread protocol](../spec.md), section 5.25 (the file list) and section 5.3 (the changes of the place). Item 1 belongs to [the runner](../../runner/spec.md). This folder holds the issue because two of the three items are here.
 

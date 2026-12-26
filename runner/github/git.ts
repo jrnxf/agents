@@ -210,6 +210,8 @@ export async function git(
     env?: Record<string, string>
     /** Text or bytes for the stdin of git, such as a commit message. */
     input?: string | Uint8Array
+    /** Takes the stdout as bytes, as it comes, in place of `out`. */
+    onStdout?: (chunk: Uint8Array) => void
   } = {},
 ): Promise<LimitedRun> {
   const env = {
@@ -865,24 +867,54 @@ function fileValues(out: string): string[] {
  * and empty part resolved. A path that is absolute, that leaves the work
  * tree, that is the top itself (`.`, `sub/..`), or that is in the top
  * `.git` (`.git/x`, also `.GIT/x`, as a Mac disk ignores case) goes to
- * `refused` as written. Both lists are empty when the file is missing or
- * git fails.
+ * `refused` as written, and so does a path that is not UTF-8. Both lists
+ * are empty when the file is missing or git fails.
  */
 export async function submodulePaths(
   top: string,
 ): Promise<{ paths: string[]; refused: string[] }> {
-  const done = await git(top, [
-    "config",
-    "--file",
-    join(top, ".gitmodules"),
-    "--null",
-    "--get-regexp",
-    "^submodule\\..*\\.path$",
-  ]).catch(() => null)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const done = await git(
+    top,
+    [
+      "config",
+      "--file",
+      join(top, ".gitmodules"),
+      "--null",
+      "--get-regexp",
+      "^submodule\\..*\\.path$",
+    ],
+    {
+      onStdout: (chunk) => {
+        size += chunk.length
+        if (size <= OUTPUT_TAIL_BYTES) chunks.push(chunk)
+      },
+    },
+  ).catch(() => null)
   const paths: string[] = []
   const refused: string[] = []
-  if (done?.code !== 0) return { paths, refused }
-  for (const entry of done.out.split("\0")) {
+  // A longer output is cut, as `gitOnce` cuts one, so it counts as a fail.
+  if (done?.code !== 0 || size > OUTPUT_TAIL_BYTES) return { paths, refused }
+  // A path on disk is bytes. Each entry decodes on its own, and one that is
+  // not UTF-8 goes to `refused`: decoded with loss, it would name another
+  // folder.
+  const strict = new TextDecoder("utf-8", { fatal: true })
+  const loose = new TextDecoder()
+  const bytes = Buffer.concat(chunks)
+  for (let at = 0; at < bytes.length;) {
+    const nul = bytes.indexOf(0, at)
+    const raw = bytes.subarray(at, nul === -1 ? bytes.length : nul)
+    at = nul === -1 ? bytes.length : nul + 1
+    let entry: string
+    try {
+      entry = strict.decode(raw)
+    } catch {
+      const text = loose.decode(raw)
+      const end = text.indexOf("\n")
+      refused.push(end === -1 ? text : text.slice(end + 1))
+      continue
+    }
     const end = entry.indexOf("\n")
     const value = end === -1 ? "" : entry.slice(end + 1)
     if (value === "") continue
