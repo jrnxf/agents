@@ -50,6 +50,18 @@ const HOOKS_LINE =
   "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push."
 const UNSIGNED_LINE = "This commit is not signed."
 
+// The layout of both dialogs, as the start dialog has it: the header and
+// the footer stay, and only the body scrolls, so the title and Cancel stay
+// in view on a short screen.
+const DIALOG =
+  "max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
+// The body scrolls from edge to edge of the dialog. Its padding keeps the
+// focus ring of the first field (4px) and the hit area of the Draft switch
+// (8px under it) inside, so the body does not scroll when all of it fits.
+// No part of it shrinks, so a skeleton keeps the height of its field.
+const BODY =
+  "-mx-4 -mt-1 -mb-2 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pt-1 pb-2 [&>*]:shrink-0"
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -301,76 +313,80 @@ function CommitForm({
           Pick the files of the commit and write its message.
         </DialogDescription>
       </DialogHeader>
-      <ul
-        data-slot="git-commit-files"
-        className="-mx-1 flex max-h-48 flex-col overflow-y-auto"
-      >
-        {listed.map((file) => {
-          const { name, folder } = splitPath(file.path)
-          return (
-            <li key={file.path}>
-              <label className="flex h-7 cursor-default items-center gap-2 rounded-md px-1 hover:bg-muted">
-                <Checkbox
-                  aria-label={file.path}
-                  checked={ticked.has(file.path)}
-                  onCheckedChange={(on) =>
-                    setTicked((before) => {
-                      const next = new Set(before)
-                      if (on) next.add(file.path)
-                      else next.delete(file.path)
-                      return next
-                    })
-                  }
-                />
-                <span className="min-w-0 truncate">
-                  {name}
-                  {folder !== "" && (
-                    <span className="ml-1.5 text-muted-foreground">
-                      {folder}
-                    </span>
-                  )}
-                </span>
-              </label>
-            </li>
-          )
-        })}
-      </ul>
-      {left > 0 && (
-        <p className="-mt-2 text-xs text-muted-foreground">
-          {left === 1
-            ? "1 more file is not in this list. Commit it from a terminal."
-            : `${left} more files are not in this list. Commit them from a terminal.`}
-        </p>
-      )}
-      <div className="flex flex-col gap-1">
-        {state === "drafting" ? (
-          <MessageSkeleton subject />
-        ) : (
-          <Textarea
-            aria-label="Commit message"
-            value={message}
-            onChange={(event) => setMessage(event.target.value)}
-            className="field-sizing-fixed h-32 resize-none"
-          />
+      <div data-slot="git-commit-body" className={BODY}>
+        {/* The list gives up its room first on a short screen, down to two
+          rows, so the body scrolls only when even that does not fit. */}
+        <ul
+          data-slot="git-commit-files"
+          className={`-mx-1 flex max-h-48 shrink! flex-col overflow-y-auto ${listed.length > 1 ? "min-h-14" : ""}`}
+        >
+          {listed.map((file) => {
+            const { name, folder } = splitPath(file.path)
+            return (
+              <li key={file.path}>
+                <label className="flex h-7 cursor-default items-center gap-2 rounded-md px-1 hover:bg-muted">
+                  <Checkbox
+                    aria-label={file.path}
+                    checked={ticked.has(file.path)}
+                    onCheckedChange={(on) =>
+                      setTicked((before) => {
+                        const next = new Set(before)
+                        if (on) next.add(file.path)
+                        else next.delete(file.path)
+                        return next
+                      })
+                    }
+                  />
+                  <span className="min-w-0 truncate">
+                    {name}
+                    {folder !== "" && (
+                      <span className="ml-1.5 text-muted-foreground">
+                        {folder}
+                      </span>
+                    )}
+                  </span>
+                </label>
+              </li>
+            )
+          })}
+        </ul>
+        {left > 0 && (
+          <p className="-mt-2 text-xs text-muted-foreground">
+            {left === 1
+              ? "1 more file is not in this list. Commit it from a terminal."
+              : `${left} more files are not in this list. Commit them from a terminal.`}
+          </p>
         )}
-        <DraftNote
-          kind="commit"
-          draft={draft}
-          state={state}
-          onAgain={ask}
-          away={away}
-          canAgain={paths.length > 0 && waits === null && !away}
-        />
+        <div className="flex flex-col gap-1">
+          {state === "drafting" ? (
+            <MessageSkeleton subject />
+          ) : (
+            <Textarea
+              aria-label="Commit message"
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              className="field-sizing-fixed h-32 resize-none"
+            />
+          )}
+          <DraftNote
+            kind="commit"
+            draft={draft}
+            state={state}
+            onAgain={ask}
+            away={away}
+            canAgain={paths.length > 0 && waits === null && !away}
+          />
+        </div>
+        <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+          <p>{HOOKS_LINE}</p>
+          <p>{UNSIGNED_LINE}</p>
+        </div>
+        {(failure ?? waits) !== null && (
+          <p role="alert" className="text-xs text-fail">
+            {failure ?? waits}
+          </p>
+        )}
       </div>
-      <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <p>{HOOKS_LINE}</p>
-        <p>{UNSIGNED_LINE}</p>
-      </div>
-      {(failure ?? waits) !== null && (
-        <p role="alert" className="text-xs text-fail">
-          {failure ?? waits}
-        </p>
-      )}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={commit} disabled={!canCommit}>
@@ -407,10 +423,7 @@ export function CommitDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-slot="git-commit-dialog"
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
-      >
+      <DialogContent data-slot="git-commit-dialog" className={DIALOG}>
         <CommitForm
           {...form}
           onDone={(state, command) => {
@@ -503,45 +516,51 @@ function PullRequestForm({
             : "The current branch into its base branch"}
         </DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-2">
-        {state === "drafting" ? (
-          <>
-            <Skeleton data-slot="git-draft-skeleton" className="h-8 w-full" />
-            <MessageSkeleton subject={false} />
-          </>
-        ) : (
-          <>
-            <Input
-              aria-label="Title"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-            <Textarea
-              aria-label="Body"
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              className="field-sizing-fixed h-32 resize-none"
-            />
-          </>
+      <div data-slot="git-pr-body" className={BODY}>
+        <div className="flex flex-col gap-2">
+          {state === "drafting" ? (
+            <>
+              <Skeleton data-slot="git-draft-skeleton" className="h-8 w-full" />
+              <MessageSkeleton subject={false} />
+            </>
+          ) : (
+            <>
+              <Input
+                aria-label="Title"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+              />
+              <Textarea
+                aria-label="Body"
+                value={text}
+                onChange={(event) => setText(event.target.value)}
+                className="field-sizing-fixed h-32 resize-none"
+              />
+            </>
+          )}
+          <DraftNote
+            kind="pr"
+            draft={draft}
+            state={state}
+            onAgain={ask}
+            away={away}
+            canAgain={waits === null && !away}
+          />
+        </div>
+        <label htmlFor={switchId} className="flex items-center gap-2 text-sm">
+          <Switch
+            id={switchId}
+            checked={isDraft}
+            onCheckedChange={setIsDraft}
+          />
+          Draft
+        </label>
+        {(failure ?? waits) !== null && (
+          <p role="alert" className="text-xs text-fail">
+            {failure ?? waits}
+          </p>
         )}
-        <DraftNote
-          kind="pr"
-          draft={draft}
-          state={state}
-          onAgain={ask}
-          away={away}
-          canAgain={waits === null && !away}
-        />
       </div>
-      <label htmlFor={switchId} className="flex items-center gap-2 text-sm">
-        <Switch id={switchId} checked={isDraft} onCheckedChange={setIsDraft} />
-        Draft
-      </label>
-      {(failure ?? waits) !== null && (
-        <p role="alert" className="text-xs text-fail">
-          {failure ?? waits}
-        </p>
-      )}
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
         <Button onClick={create} disabled={!canCreate}>
@@ -574,10 +593,7 @@ export function PullRequestDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-slot="git-pr-dialog"
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
-      >
+      <DialogContent data-slot="git-pr-dialog" className={DIALOG}>
         <PullRequestForm
           {...form}
           onDone={(state, command) => {
