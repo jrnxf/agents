@@ -755,7 +755,10 @@ describe("the deny rules that the driver reads as it starts", () => {
       )
       expect(intoGit).toEqual([])
       expect(said).toContain(
-        `so it gets no exact rule: ${paths.slice(1).join(", ")}`,
+        `so it gets no exact rule: ${paths
+          .slice(1)
+          .map((path) => JSON.stringify(path))
+          .join(", ")}`,
       )
 
       const nested = [
