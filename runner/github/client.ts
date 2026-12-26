@@ -215,7 +215,11 @@ export type PullRequestComments = {
   /** More review threads follow after the last one. */
   more: boolean
   reviews: RawReview[]
+  /** Each review of the pull request, the ones not read too. */
+  reviewsTotal: number
   conversation: RawComment[]
+  /** Each conversation comment, the ones not read too. */
+  conversationTotal: number
 }
 
 /** A review thread by its id, as the check of an id reads it. */
@@ -475,8 +479,8 @@ export const COMMENTS_QUERY = `query($owner: String!, $name: String!, $number: I
           last: comments(last: ${THREAD_LAST}) { nodes { ...said } }
         } }
       }
-      reviews(last: ${REVIEWS_READ}) { nodes { ...said state submittedAt } }
-      comments(last: ${CONVERSATION_COMMENTS}) { nodes { ...said } }
+      reviews(last: ${REVIEWS_READ}) { totalCount nodes { ...said state submittedAt } }
+      comments(last: ${CONVERSATION_COMMENTS}) { totalCount nodes { ...said } }
     }
   }
 }
@@ -778,6 +782,22 @@ export function commentsOf(answer: unknown): PullRequestComments | null {
       state: REVIEW_STATE[String(node.state)] ?? "commented",
     })),
     conversation: nodesOf(pr.comments).map(commentOf),
+    ...totals(pr),
+  }
+}
+
+/** The counts of the reviews and the conversation, at least those read. */
+function totals(pr: Node) {
+  const count = (value: unknown) => {
+    const total = asNode(value)?.totalCount
+    return Math.max(
+      typeof total === "number" ? total : 0,
+      nodesOf(value).length,
+    )
+  }
+  return {
+    reviewsTotal: count(pr.reviews),
+    conversationTotal: count(pr.comments),
   }
 }
 

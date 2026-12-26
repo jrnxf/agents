@@ -1344,3 +1344,34 @@ test("pr.resolve cannot open a resolved thread again, and refuses one that is re
     expect.stringContaining("unresolveReviewThread"),
   ])
 })
+
+test("reviews and comments past the newest ones leave with no count", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+  const state = reviewState()
+  const pull = state.pulls?.["acme/widgets#42"] ?? {}
+  // GitHub gives the newest 50 of 70 reviews, and the newest 30 of 45
+  // conversation comments.
+  pull.reviews = {
+    totalCount: 70,
+    nodes: Array.from({ length: 50 }, (_, n) => ({
+      ...said({ login: "alice", body: `Review ${n}.` }),
+      state: "COMMENTED",
+    })),
+  }
+  pull.comments = {
+    totalCount: 45,
+    nodes: Array.from({ length: 30 }, (_, n) =>
+      said({ login: "alice", body: `Comment ${n}.` }),
+    ),
+  }
+  s.gh.set(state)
+
+  const read = await call(s, id, "comments", { number: 42 })
+
+  expect(read.value).toMatchObject({
+    reviewsLeftOut: 30 + 20,
+    conversationLeftOut: 15,
+  })
+  expect((read.value as { reviews: unknown[] }).reviews).toHaveLength(20)
+})

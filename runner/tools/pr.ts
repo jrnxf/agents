@@ -612,15 +612,26 @@ export const prComments = defineTool({
       // A page after the first one gives only threads: the reviews and the
       // conversation came with the first page.
       const first = input.cursor === undefined
+      const withText = read.reviews.filter(
+        (review) => review.body.trim() !== "",
+      )
       let reviews = first
-        ? read.reviews
-            .filter((review) => review.body.trim() !== "")
+        ? withText
             .slice(-COMMENT_REVIEWS)
             .map((review) => ({ ...commentView(review), state: review.state }))
         : []
       let conversation = first ? read.conversation.map(commentView) : []
-      let reviewsLeftOut = 0
-      let conversationLeftOut = 0
+      // What the agent does not see: the reviews with a text past the
+      // newest ones, the older reviews that were not read (some may have no
+      // text), and the older conversation comments that were not read.
+      let reviewsLeftOut = first
+        ? withText.length -
+          reviews.length +
+          (read.reviewsTotal - read.reviews.length)
+        : 0
+      let conversationLeftOut = first
+        ? read.conversationTotal - read.conversation.length
+        : 0
       /** The answer with the first `count` threads. */
       const answer = (count: number) => {
         const kept = threads.slice(0, count)
