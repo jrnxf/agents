@@ -105,7 +105,7 @@ test("a batch that fails half way leaves a copy that leads the log", async () =>
 
   // The entries are in. The write of the new `seq` fails.
   const failing = hookedDb(db, (text) => {
-    if (text.startsWith('update "thread_copies"')) {
+    if (text.startsWith('insert into "thread_copies"')) {
       throw new Error("the connection dropped")
     }
   })

@@ -13,6 +13,7 @@
 
 import {
   type Command,
+  type FrameRead,
   type HubFrame,
   helloVersions,
   type IndexThread,
@@ -36,13 +37,15 @@ import { refreshCredentialUse } from "../access/credential"
 import { joinLine, lineCheck } from "../access/line"
 import { hubIdReader } from "../db/access"
 import {
-  copyEntries,
+  type CopyFrame,
+  copyFrames,
   copyGone,
   copyIndex,
-  copyState,
+  copyNewIndex,
   openRunner,
   readUnchangedIndex,
   takeRunnerSeen,
+  takeRunnerSeens,
 } from "../db/copy"
 import { missingRunnerFiles } from "../db/hub-files"
 import { heardRunner, readSeenMarks, storeMachine } from "../db/hub-line"
@@ -95,6 +98,30 @@ export const MACHINE_MAX_BYTES = 16 * 1024
 // The causes that the hub logs for one line. A runner that sends many
 // refused thread ids would else grow the set with no end.
 const LOGGED_CAUSES_MAX = 100
+
+/** The frames that the hub follows in one transaction (`copyRun`). */
+type RunFrame = Extract<
+  RunnerFrame,
+  { type: "entries" | "state" | "ping" | "pong" }
+>
+
+function isRunFrame(frame: RunnerFrame): frame is RunFrame {
+  return (
+    frame.type === "entries" ||
+    frame.type === "state" ||
+    frame.type === "ping" ||
+    frame.type === "pong"
+  )
+}
+
+// The value of the text of a frame, or a value that no frame schema takes.
+function parseText(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
+}
 
 /** A close code of the line and its reason. */
 export type LineClose = { code: number; reason: string }
@@ -193,9 +220,11 @@ export type Line = {
   // The runner of the line, set when the hub sends `welcome`. Null before.
   runner: string | null
   closed: boolean
-  // The frames of the line, read one at a time in order.
+  // The reads of the frames of the line, one at a time in order.
   chain: Promise<void>
-  // The frames in `chain` that the hub has not read to the end.
+  // The frames that came and wait for the next read of `chain`.
+  inbox: string[]
+  // The frames that the hub has not read to the end.
   waiting: number
   // Closes a line with no `welcome`. Null after the `welcome` or the close.
   helloTimer: ReturnType<typeof setTimeout> | null
@@ -442,12 +471,18 @@ export function createLineServer(options: LineServerOptions): LineServer {
   ): Promise<void> {
     const taken: IndexThread[] = []
     // The threads that have not changed since the last line need no
-    // transaction each (the reconnect of a runner with many threads).
-    const unchanged = await readUnchangedIndex(db, runner, threads)
+    // transaction each (the reconnect of a runner with many threads), and
+    // the threads that the hub holds no row of take theirs in one (the
+    // first sync into a fresh hub).
+    const read = await readUnchangedIndex(db, runner, threads)
+    if (line.closed) return
+    const added = await copyNewIndex(db, runner, read.absent)
     if (line.closed) return
     for (const item of threads) {
       const result =
-        unchanged.get(item.thread) ?? (await copyIndex(db, runner, item))
+        read.unchanged.get(item.thread) ??
+        added.get(item.thread) ??
+        (await copyIndex(db, runner, item))
       if (line.closed) return
       if (result.kind === "refused") {
         logOnce(
@@ -470,11 +505,31 @@ export function createLineServer(options: LineServerOptions): LineServer {
       taken.map((item) => item.thread),
     )
     if (line.closed) return
+    // The marks to take of the threads that the index names once, in one
+    // transaction. A thread named twice takes its marks one at a time.
+    const named = new Map<string, number>()
+    for (const item of taken) {
+      named.set(item.thread, (named.get(item.thread) ?? 0) + 1)
+    }
+    const seens = await takeRunnerSeens(
+      db,
+      runner,
+      taken.flatMap((item) => {
+        const theirs = item.summary.seenSeq ?? 0
+        return named.get(item.thread) === 1 &&
+          theirs > (marks.get(item.thread) ?? 0)
+          ? [{ thread: item.thread, seq: theirs }]
+          : []
+      }),
+    )
+    if (line.closed) return
     for (const item of taken) {
       const theirs = item.summary.seenSeq ?? 0
       let held = marks.get(item.thread) ?? 0
       if (theirs > held) {
-        const taken = await takeRunnerSeen(db, runner, item.thread, theirs)
+        const taken =
+          seens.get(item.thread) ??
+          (await takeRunnerSeen(db, runner, item.thread, theirs))
         if (line.closed) return
         // A refused mark is skipped. The other threads of the index go on.
         if (taken.kind === "refused") {
@@ -519,39 +574,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
   async function frame(
     line: Line,
     runner: string,
-    each: RunnerFrame,
+    each: Exclude<RunnerFrame, RunFrame>,
   ): Promise<void> {
     switch (each.type) {
       case "index":
         await index(line, runner, each.threads)
         return
-      case "entries": {
-        const result = await copyEntries(db, runner, each)
-        if (result.kind === "refused") {
-          logOnce(
-            line,
-            `entries:${each.thread}:${result.reason.code}`,
-            result.reason.message,
-          )
-          return
-        }
-        if (result.added > 0 || result.dropped) bus.publish(each.thread)
-        for (const reply of result.reply) send(line, reply)
-        return
-      }
-      case "state": {
-        const result = await copyState(db, runner, each)
-        if (result.kind === "refused") {
-          logOnce(
-            line,
-            `state:${each.thread}:${result.reason.code}`,
-            result.reason.message,
-          )
-        } else if (result.kind === "stored") {
-          bus.publish(each.thread)
-        }
-        return
-      }
       case "gone": {
         const result = await copyGone(db, runner, each.thread, now())
         if (result.kind === "refused") {
@@ -610,11 +638,6 @@ export function createLineServer(options: LineServerOptions): LineServer {
         }
         await storeMachine(db, runner, each, now())
         return
-      case "ping":
-        send(line, { type: "pong" })
-        return
-      case "pong":
-        return
       case "receipt":
         // Only a command of this runner settles (spec 5.8).
         await mailbox.receipt(
@@ -631,8 +654,133 @@ export function createLineServer(options: LineServerOptions): LineServer {
     }
   }
 
-  async function read(line: Line, text: string): Promise<void> {
+  /**
+   * Follows a run of `entries`, `state`, `ping` and `pong` frames in one
+   * transaction (`copyFrames`), then sends the replies and the `pong`
+   * frames in the order of the frames. A `pong` tells the runner that the
+   * hub read each frame before its `ping`, so it goes after the commit and
+   * after the write of the last use (`heard`).
+   */
+  async function copyRun(
+    line: Line,
+    runner: string,
+    run: readonly RunFrame[],
+  ): Promise<void> {
+    const copies = run.filter(
+      (each): each is CopyFrame =>
+        each.type === "entries" || each.type === "state",
+    )
+    const results =
+      copies.length === 0 ? [] : await copyFrames(db, runner, copies)
     if (line.closed) return
+    await heard(line, runner)
+    if (line.closed) return
+    let at = 0
+    for (const each of run) {
+      if (each.type === "ping") {
+        send(line, { type: "pong" })
+        continue
+      }
+      if (each.type === "pong") continue
+      const result = results[at]
+      at += 1
+      if (result === undefined) continue
+      if (result.kind === "refused") {
+        logOnce(
+          line,
+          `${each.type}:${each.thread}:${result.reason.code}`,
+          result.reason.message,
+        )
+        continue
+      }
+      if (result.kind === "followed") {
+        if (result.added > 0 || result.dropped) bus.publish(each.thread)
+        for (const reply of result.reply) send(line, reply)
+      } else if (result.kind === "stored") {
+        bus.publish(each.thread)
+      }
+    }
+  }
+
+  /**
+   * Reads the frames that wait in the inbox, in order. A run of frames that
+   * `copyRun` takes goes in one transaction: a runner with many threads
+   * sends an `entries` and a `state` frame for each, and its window keeps
+   * up to `LINE_WINDOW` of them waiting here.
+   */
+  async function drain(line: Line): Promise<void> {
+    const texts = line.inbox.splice(0)
+    let left = texts.length
+    let run: RunFrame[] = []
+    const done = (count: number) => {
+      line.waiting -= count
+      left -= count
+    }
+    const flush = async (runner: string) => {
+      if (run.length === 0) return
+      const each = run
+      run = []
+      if (!line.closed) await copyRun(line, runner, each)
+      done(each.length)
+    }
+    try {
+      for (const text of texts) {
+        const runner = line.runner
+        if (line.closed) {
+          done(1)
+          continue
+        }
+        if (runner === null) {
+          await readHello(line, text)
+          done(1)
+          continue
+        }
+        const parsed = readFrame(runnerFrameSchema, parseText(text))
+        if (parsed.kind === "frame" && isRunFrame(parsed.frame)) {
+          run.push(parsed.frame)
+          continue
+        }
+        await flush(runner)
+        if (!line.closed) await act(line, runner, parsed)
+        done(1)
+      }
+      const runner = line.runner
+      if (runner !== null) await flush(runner)
+    } finally {
+      line.waiting -= left
+    }
+  }
+
+  async function act(
+    line: Line,
+    runner: string,
+    parsed: FrameRead<RunnerFrame>,
+  ): Promise<void> {
+    if (parsed.kind === "invalid") {
+      closeLine(line, LINE_CLOSE.frameInvalid)
+      return
+    }
+    if (parsed.kind === "unknown") {
+      // A frame of a newer runner (protocol rule 7).
+      logOnce(
+        line,
+        `type:${parsed.type}`,
+        `skips frames of type ${parsed.type}.`,
+      )
+      return
+    }
+    if (isRunFrame(parsed.frame)) {
+      await copyRun(line, runner, [parsed.frame])
+      return
+    }
+    await frame(line, runner, parsed.frame)
+    if (!line.closed) await heard(line, runner)
+  }
+
+  // Before `welcome`, only `hello` (spec 5.2). The hub reads the frames in
+  // order, so a frame that the runner sent right after its `hello` comes
+  // after the `welcome` of that `hello`.
+  async function readHello(line: Line, text: string): Promise<void> {
     let value: unknown
     try {
       value = JSON.parse(text)
@@ -640,35 +788,12 @@ export function createLineServer(options: LineServerOptions): LineServer {
       closeLine(line, LINE_CLOSE.frameInvalid)
       return
     }
-    const runner = line.runner
-    if (runner === null) {
-      // Before `welcome`, only `hello` (spec 5.2). The hub reads the frames
-      // in order, so a frame that the runner sent right after its `hello`
-      // comes after the `welcome` of that `hello`.
-      const first = lineHelloSchema.safeParse(value)
-      if (first.success) {
-        await hello(line, first.data)
-      } else {
-        closeLine(line, LINE_CLOSE.frameInvalid)
-      }
-      return
-    }
-    const result = readFrame(runnerFrameSchema, value)
-    if (result.kind === "invalid") {
+    const first = lineHelloSchema.safeParse(value)
+    if (first.success) {
+      await hello(line, first.data)
+    } else {
       closeLine(line, LINE_CLOSE.frameInvalid)
-      return
     }
-    if (result.kind === "unknown") {
-      // A frame of a newer runner (protocol rule 7).
-      logOnce(
-        line,
-        `type:${result.type}`,
-        `skips frames of type ${result.type}.`,
-      )
-      return
-    }
-    await frame(line, runner, result.frame)
-    if (!line.closed) await heard(line, runner)
   }
 
   const websocket: Bun.WebSocketHandler<Line> = {
@@ -701,14 +826,14 @@ export function createLineServer(options: LineServerOptions): LineServer {
         return
       }
       line.waiting += 1
+      line.inbox.push(message)
+      // A read that waits in the chain takes this frame too.
+      if (line.inbox.length > 1) return
       line.chain = line.chain
-        .then(() => read(line, message))
+        .then(() => drain(line))
         .catch((error: unknown) => {
           log(`a frame failed: ${String(error)}`)
           closeLine(line, LINE_CLOSE_INTERNAL)
-        })
-        .finally(() => {
-          line.waiting -= 1
         })
     },
     drain(socket) {
@@ -763,6 +888,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
         runner: null,
         closed: false,
         chain: Promise.resolve(),
+        inbox: [],
         waiting: 0,
         helloTimer: null,
         held: false,
