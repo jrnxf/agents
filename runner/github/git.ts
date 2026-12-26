@@ -998,27 +998,58 @@ function fileValues(out: string): string[] {
  * and empty part resolved. A path that is absolute, that leaves the work
  * tree, that is the top itself (`.`, `sub/..`), or that is in the top
  * `.git` (`.git/x`, also `.GIT/x`, as a Mac disk ignores case) goes to
- * `refused` as written. Both lists are empty when the file is missing or
- * git fails.
+ * `refused` as written, and so does a path that is not UTF-8. Both lists
+ * are empty when the file is missing or git fails.
  */
 export async function submodulePaths(
   top: string,
 ): Promise<{ paths: string[]; refused: string[] }> {
-  const done = await git(top, [
-    "config",
-    "--file",
-    join(top, ".gitmodules"),
-    "--null",
-    "--get-regexp",
-    "^submodule\\..*\\.path$",
-  ]).catch(() => null)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const done = await git(
+    top,
+    [
+      "config",
+      "--file",
+      join(top, ".gitmodules"),
+      "--null",
+      "--get-regexp",
+      "^submodule\\..*\\.path$",
+    ],
+    {
+      onStdout: (chunk) => {
+        size += chunk.length
+        if (size <= OUTPUT_TAIL_BYTES) chunks.push(chunk)
+      },
+    },
+  ).catch(() => null)
   const paths: string[] = []
   const refused: string[] = []
-  if (done?.code !== 0) return { paths, refused }
-  for (const entry of done.out.split("\0")) {
-    const end = entry.indexOf("\n")
-    const value = end === -1 ? "" : entry.slice(end + 1)
-    if (value === "") continue
+  // A longer output is cut, as `gitOnce` cuts one, so it counts as a fail.
+  if (done?.code !== 0 || size > OUTPUT_TAIL_BYTES) return { paths, refused }
+  // A path on disk is bytes. Each value decodes on its own, and one that is
+  // not UTF-8 goes to `refused`: decoded with loss, it would name another
+  // folder. The key (`submodule.<name>.path`) only labels the entry, so a
+  // name that is not UTF-8 keeps a good path.
+  // `ignoreBOM` keeps a leading U+FEFF: dropped, the path would name
+  // another folder.
+  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  const loose = new TextDecoder("utf-8", { ignoreBOM: true })
+  const bytes = Buffer.concat(chunks)
+  for (let at = 0; at < bytes.length;) {
+    const nul = bytes.indexOf(0, at)
+    const raw = bytes.subarray(at, nul === -1 ? bytes.length : nul)
+    at = nul === -1 ? bytes.length : nul + 1
+    // Each entry is `key\nvalue`, or only `key` for a key with no value.
+    const end = raw.indexOf(0x0a)
+    if (end === -1 || end === raw.length - 1) continue
+    let value: string
+    try {
+      value = strict.decode(raw.subarray(end + 1))
+    } catch {
+      refused.push(loose.decode(raw.subarray(end + 1)))
+      continue
+    }
     const parts: string[] = []
     for (const part of value.split("/")) {
       if (part === "" || part === ".") continue
