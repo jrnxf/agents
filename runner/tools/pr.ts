@@ -1080,10 +1080,23 @@ export const prRerun = defineTool({
           )
         }
       }
+      // A rerun of a job also runs the jobs that need it, which were
+      // skipped or cancelled. So each job of the run that did not pass can
+      // run again: each one counts for the macOS card.
       const macs: string[] = []
-      for (const target of targets) {
-        const labels = await pulls.github.jobLabels(repository, target.job)
-        if (labels.some((label) => /macos/i.test(label))) macs.push(target.name)
+      for (const run of runs) {
+        const jobs = await pulls.github.runJobs(repository, run)
+        for (const job of jobs) {
+          const passed =
+            job.conclusion === "success" || job.conclusion === "neutral"
+          const target = targets.some((one) => one.job === job.id)
+          if (
+            (target || !passed) &&
+            job.labels.some((label) => /macos/i.test(label))
+          ) {
+            macs.push(job.name)
+          }
+        }
       }
       if (macs.length > 0) {
         if (signal.aborted) return fail("The calling turn ended.")

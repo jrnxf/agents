@@ -236,6 +236,15 @@ export type ThreadOwner = {
   canUnresolve: boolean
 }
 
+/** One job of a workflow run. */
+export type RunJob = {
+  id: number
+  name: string
+  /** `success`, `failure`, `skipped` and so on, or null while it runs. */
+  conclusion: string | null
+  labels: string[]
+}
+
 /** One check run of the head commit, with its job and its workflow run. */
 export type CheckRunRef = {
   name: string
@@ -376,8 +385,11 @@ export type GithubClient = {
     repository: Repository,
     run: number,
   ): Promise<{ attempt: number; status: string }>
-  /** The runner labels of a job of GitHub Actions. */
-  jobLabels(repository: Repository, job: number): Promise<string[]>
+  /**
+   * The jobs of the latest attempt of a workflow run, at most 100, each
+   * with its conclusion and its runner labels.
+   */
+  runJobs(repository: Repository, run: number): Promise<RunJob[]>
   /** Runs the failed jobs of a workflow run again, or one job. */
   rerun(
     repository: Repository,
@@ -1409,28 +1421,42 @@ export function makeGithubClient(
       return { attempt, status }
     },
 
-    async jobLabels(repository, job) {
-      checkNumber(job)
+    async runJobs(repository, runId) {
+      checkNumber(runId)
       const done = await run(
         [
           "api",
           "--hostname",
           HOST,
           "--",
-          `repos/${formatRepository(repository)}/actions/jobs/${job}`,
+          `repos/${formatRepository(repository)}/actions/runs/${runId}/jobs?per_page=100`,
         ],
         "pipe",
       )
       if (done.code !== 0) throw new GithubError(failureOf(done))
-      let labels: unknown = null
+      let jobs: unknown = null
       try {
-        labels = asNode(JSON.parse(done.out) as unknown)?.labels
+        jobs = asNode(JSON.parse(done.out) as unknown)?.jobs
       } catch {
-        labels = null
+        jobs = null
       }
-      return Array.isArray(labels)
-        ? labels.filter((label): label is string => typeof label === "string")
-        : []
+      return (Array.isArray(jobs) ? jobs : []).flatMap((value): RunJob[] => {
+        const job = asNode(value)
+        const id = lineOf(job?.id)
+        if (job === null || id === null) return []
+        const labels = Array.isArray(job.labels) ? job.labels : []
+        return [
+          {
+            id,
+            name: typeof job.name === "string" ? job.name : "",
+            conclusion:
+              typeof job.conclusion === "string" ? job.conclusion : null,
+            labels: labels.filter(
+              (label): label is string => typeof label === "string",
+            ),
+          },
+        ]
+      })
     },
 
     async rerun(repository, target) {

@@ -9,7 +9,7 @@
 // answers `gh run view --job=<id> --log-failed` from `logs`. A query or a
 // body through stdin is in the call too. A GraphQL call through stdin
 // answers the review thread reads and writes from `threads`, `gh run view
-// <id> --json=...` answers from `runs`, and the jobs route from `jobs`.
+// <id> --json=...` answers from `runs`, and the jobs route from `runJobs`.
 import { appendFileSync, chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -44,8 +44,11 @@ export type FakeGhState = {
   >
   /** The workflow runs by id. */
   runs?: Record<string, { attempt: number; status: string }>
-  /** The runner labels of each job by id. */
-  jobs?: Record<string, string[]>
+  /** The jobs of each workflow run by id. */
+  runJobs?: Record<
+    string,
+    { id: number; name: string; conclusion: string | null; labels: string[] }[]
+  >
   /**
    * The writes that fail: `reply:<thread>`, `resolve:<thread>`, or
    * `comment`.
@@ -238,9 +241,9 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(JSON.stringify(run))
     return 0
   }
-  const job = /\/actions\/jobs\/([0-9]+)$/.exec(args.at(-1) ?? "")?.[1]
-  if (args[0] === "api" && job !== undefined) {
-    process.stdout.write(JSON.stringify({ labels: state.jobs?.[job] ?? [] }))
+  const runId = /\/actions\/runs\/([0-9]+)\/jobs/.exec(args.at(-1) ?? "")?.[1]
+  if (args[0] === "api" && runId !== undefined) {
+    process.stdout.write(JSON.stringify({ jobs: state.runJobs?.[runId] ?? [] }))
     return 0
   }
   if (args[0] === "run" && args[1] === "view") {

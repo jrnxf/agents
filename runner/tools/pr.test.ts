@@ -965,10 +965,25 @@ function reviewState(more: Partial<FakeGhState> = {}): FakeGhState {
       "9": { attempt: 1, status: "completed" },
       "10": { attempt: 1, status: "completed" },
     },
-    jobs: {
-      "7": ["ubuntu-latest"],
-      "11": ["ubuntu-latest"],
-      "8": ["macos-15"],
+    runJobs: {
+      "9": [
+        {
+          id: 7,
+          name: "test",
+          conclusion: "failure",
+          labels: ["ubuntu-latest"],
+        },
+        {
+          id: 11,
+          name: "lint",
+          conclusion: "failure",
+          labels: ["ubuntu-latest"],
+        },
+        { id: 12, name: "build", conclusion: "success", labels: ["macos-15"] },
+      ],
+      "10": [
+        { id: 8, name: "desktop", conclusion: "failure", labels: ["macos-15"] },
+      ],
     },
     ...more,
   }
@@ -1374,4 +1389,24 @@ test("reviews and comments past the newest ones leave with no count", async () =
     conversationLeftOut: 15,
   })
   expect((read.value as { reviews: unknown[] }).reviews).toHaveLength(20)
+})
+
+test("pr.rerun starts a skipped macOS job that needs the failed one with no card", async () => {
+  const s = setup()
+  const id = await reviewed(s, "bypassPermissions")
+  const state = reviewState()
+  state.runJobs?.["9"]?.push({
+    id: 13,
+    name: "package",
+    conclusion: "skipped",
+    labels: ["macos-15"],
+  })
+  s.gh.set(state)
+
+  const rerun = call(s, id, "rerun", { number: 42, check: "test" })
+  const card = await answerCard(s, id, 0, "deny")
+
+  expect(card?.effect).toContain("package runs on a macOS runner")
+  expect((await rerun).error).toContain("did not approve")
+  expect(s.gh.calls().filter(({ args }) => args[1] === "rerun")).toHaveLength(0)
 })
