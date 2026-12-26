@@ -13,6 +13,7 @@
 
 import {
   type Command,
+  type CommandType,
   type FrameRead,
   type HubFrame,
   helloVersions,
@@ -25,10 +26,12 @@ import {
   type LineSnapshot,
   pickVersion,
   PROTOCOL_VERSION,
+  RUNNER_FEATURES,
   readFrame,
   frameBytes,
   type RunnerFrame,
   runnerFrameSchema,
+  unknownCommandsOf,
   type VersionRange,
 } from "@jrnxf/tiller/chat/protocol"
 
@@ -229,6 +232,8 @@ export type Line = {
   // The runner of the line, set when the hub sends `welcome`. Null before.
   runner: string | null
   closed: boolean
+  // The command types that the runner does not know, from its `hello`.
+  unknownCommands: readonly CommandType[]
   // The reads of the frames of the line, one at a time in order.
   chain: Promise<void>
   // The frames that came and wait for the next read of `chain`.
@@ -300,6 +305,11 @@ export type LineServerOptions = {
 // How long a stop waits for the close of each line.
 const CLOSE_WAIT_MS = 1_000
 
+/** The features that this hub knows. Any other name does nothing here. */
+function featuresOf({ features = [] }: LineHello): string[] {
+  return Object.values(RUNNER_FEATURES).filter((one) => features.includes(one))
+}
+
 export function createLineServer(options: LineServerOptions): LineServer {
   const { db } = options
   const check = options.check ?? defaultLineCheck
@@ -348,7 +358,11 @@ export function createLineServer(options: LineServerOptions): LineServer {
 
   const mailbox = createHubMailbox({
     db,
-    line: { isReady, sendCommand },
+    line: {
+      isReady,
+      unknownCommands: (runner) => lines.get(runner)?.unknownCommands ?? [],
+      sendCommand,
+    },
     bus,
     log,
   })
@@ -432,7 +446,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     stopHelloTimer(line)
     const changed = await openRunner(
       db,
-      { id: frame.runner, name, version },
+      { id: frame.runner, name, version, features: featuresOf(frame) },
       at,
     )
     // A line that cleared the removal mark changes the owner of each copy.
@@ -440,6 +454,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     if (line.closed) return
     const old = lines.get(frame.runner)
     if (old !== undefined && old !== line) closeLine(old, LINE_CLOSE.replaced)
+    line.unknownCommands = unknownCommandsOf(frame.features)
     lines.set(frame.runner, line)
     line.runner = frame.runner
     // The list streams send each copy of the runner again with
@@ -912,6 +927,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
         socket: null,
         runner: null,
         closed: false,
+        unknownCommands: [],
         chain: Promise.resolve(),
         inbox: [],
         waiting: 0,

@@ -6,6 +6,7 @@
 import { z } from "zod"
 
 import { automationTriggerSchema } from "./automation"
+import { REMINDER_TEXT_MAX } from "./commands"
 import { threadPlaceSchema } from "./schema"
 
 const MINUTE = 60_000
@@ -26,7 +27,6 @@ const choice = z
   .refine((value) => !value.includes("\0"), "A value holds a NUL.")
 const id = choice.min(1)
 
-export const REMINDER_TEXT_MAX = 200
 export const AUTOMATION_PROMPT_MAX = 10_000
 
 const name = text("The name", 80).trim()

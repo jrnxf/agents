@@ -331,6 +331,15 @@ test("an automation that moved to another Mac still works on the old one", async
   expect(
     await read(await send(device, "PATCH", path, { runner: "mac-b", thread })),
   ).toMatchObject({ runner: "mac-b", thread: null })
+  // The folder of a thread cannot change either.
+  await db.query("UPDATE automations SET thread = $2 WHERE id = $1", [
+    id,
+    thread,
+  ])
+  const place = { folder: "/home/user/api" }
+  expect(
+    await read(await send(device, "PATCH", path, { place })),
+  ).toMatchObject({ place, thread: null })
   // Its new Mac can change it, though its maker is on the old one.
   await read(await send(macB, "PATCH", path, { name: "Moved" }))
 })

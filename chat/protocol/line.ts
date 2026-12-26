@@ -5,7 +5,7 @@
 // that it does not know (rule 7). The rules of the copy are in `copy.ts`.
 import { z } from "zod"
 
-import { commandSchema, receiptSchema } from "./commands"
+import { type CommandType, commandSchema, receiptSchema } from "./commands"
 import { isFileId } from "./files"
 import { deltaEventSchema, openStateSchema, sessionInfoSchema } from "./schema"
 import { entrySchema, logIdSchema, threadSummarySchema } from "./thread"
@@ -26,6 +26,30 @@ const seq = z.number().int().nonnegative()
 
 // --- Runner to hub ----------------------------------------------------------
 
+/**
+ * The features that a runner can name in its `hello`. `turn.setup`: the
+ * fields `session` and `options` of `message.send`. `reminder.post`: the
+ * command of that name.
+ */
+export const RUNNER_FEATURES = {
+  turnSetup: "turn.setup",
+  reminderPost: "reminder.post",
+} as const
+
+/**
+ * The command types that the hub must hold back from a runner with these
+ * features. A runner closes its line on a command that it does not know, and
+ * the hub sends the command again on each new line, so one such command would
+ * keep the runner off the hub.
+ */
+export function unknownCommandsOf(
+  features: readonly string[] | undefined,
+): CommandType[] {
+  return features?.includes(RUNNER_FEATURES.reminderPost) === true
+    ? []
+    : ["reminder.post"]
+}
+
 /** The first frame of the runner on a line. */
 export const lineHelloSchema = z
   .looseObject({
@@ -41,6 +65,13 @@ export const lineHelloSchema = z
     runner: z.string().min(1),
     /** The name of the runner, for the owner. */
     name: z.string(),
+    /**
+     * What this runner knows beyond the first form of its protocol version
+     * (`RUNNER_FEATURES`). A new optional field of a command needs no new
+     * version, but an older runner drops it in silence, so the hub sends it
+     * only to a runner that names it here. With no field, it knows none.
+     */
+    features: z.array(z.string()).optional(),
   })
   // Two values that differ would give two readers two answers.
   .refine(

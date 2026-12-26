@@ -902,6 +902,8 @@ export const hubRunners = pgTable("hub_runners", {
     .defaultNow()
     .notNull(),
   machine: json("machine"),
+  /** What the runner named in its last `hello` (`RUNNER_FEATURES`). */
+  features: json("features").$type<string[]>().default([]).notNull(),
   removedAt: timestamp("removed_at", { withTimezone: true, mode: "date" }),
   /** The `change` of the last open or close of its line (hub copy issue 13). */
   lineChange: bigint("line_change", { mode: "number" }).default(0).notNull(),

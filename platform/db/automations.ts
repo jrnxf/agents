@@ -132,6 +132,17 @@ export type AutomationWriteOptions = {
   check?: (after: AutomationRecord) => void
 }
 
+/** Stores the thread that the first run of an automation makes. */
+export async function setAutomationThreadIn(
+  tx: Orm,
+  id: string,
+  thread: string,
+): Promise<void> {
+  await run(
+    tx.update(automations).set({ thread }).where(eq(automations.id, id)),
+  )
+}
+
 type Row = typeof automations.$inferSelect
 type Fields = Partial<typeof automations.$inferInsert>
 

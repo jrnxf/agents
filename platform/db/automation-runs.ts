@@ -74,8 +74,10 @@ export type RunNowJob = {
 
 const DETAIL_MAX = 200
 
+// One line. A text column refuses U+0000.
 function detailOf(text: string | undefined): string | null {
-  return text === undefined ? null : text.slice(0, DETAIL_MAX)
+  const line = text?.replaceAll("\u0000", "").replace(/\s+/g, " ").trim()
+  return line ? line.slice(0, DETAIL_MAX) : null
 }
 
 /** The end of a row: its last due time. */
@@ -290,14 +292,18 @@ export async function readRunTimesIn(
   return rows.map((row) => row.dueAt)
 }
 
-/** The name of a runner, and when the hub last heard it. */
+/** The name of a runner, when the hub last heard it, and what it knows. */
 export async function readRunnerIn(
   tx: Orm,
   id: string,
-): Promise<{ name: string; heardAt: Date } | null> {
+): Promise<{ name: string; heardAt: Date; features: string[] } | null> {
   const [row] = await run(
     tx
-      .select({ name: hubRunners.name, heardAt: hubRunners.heardAt })
+      .select({
+        name: hubRunners.name,
+        heardAt: hubRunners.heardAt,
+        features: hubRunners.features,
+      })
       .from(hubRunners)
       .where(eq(hubRunners.id, id)),
   )
@@ -337,6 +343,95 @@ export async function setRunCommandIn(
   await run(
     tx.update(automationRuns).set(sent).where(eq(automationRuns.id, id)),
   )
+}
+
+const openRun = and(
+  isNull(automationRuns.endedAt),
+  or(isNull(automationRuns.outcome), eq(automationRuns.outcome, "waits")),
+)
+
+/** The runs that have a command and no end, of one thread or of them all. */
+export async function readOpenRuns(
+  db: Pick<Db, "orm">,
+  thread?: string,
+): Promise<AutomationRunRow[]> {
+  return run(
+    db.orm
+      .select()
+      .from(automationRuns)
+      .where(
+        and(
+          thread === undefined
+            ? isNotNull(automationRuns.thread)
+            : eq(automationRuns.thread, thread),
+          openRun,
+        ),
+      ),
+  )
+}
+
+/** Sets when a run started, and how late. A null takes the start back. */
+export async function startRunIn(
+  tx: Orm,
+  id: string,
+  startedAt: Date | null,
+  lateMs: number | null,
+): Promise<void> {
+  await run(
+    tx
+      .update(automationRuns)
+      .set({ startedAt, lateMs })
+      .where(eq(automationRuns.id, id)),
+  )
+}
+
+/**
+ * Ends a run with the end of its turn: `failed` is the cause, or null for a
+ * run that did its work. `detail` is the start of its answer or its error.
+ */
+export async function endRunIn(
+  tx: Orm,
+  id: string,
+  end: { failed: string | null; detail: string | undefined },
+  at: Date,
+): Promise<void> {
+  const outcome: Outcome = end.failed === null ? "ran" : "failed"
+  await run(
+    tx
+      .update(automationRuns)
+      .set({
+        outcome,
+        reason: end.failed,
+        detail: detailOf(end.detail),
+        endedAt: at,
+      })
+      .where(eq(automationRuns.id, id)),
+  )
+}
+
+const UNARCHIVE_NAMESPACE = "c4cf2ab6-04b6-4a83-9d6e-5f0d6d1f8c1e"
+
+/**
+ * The id of the command that takes the archive mark off the thread of a run.
+ * It comes from the id of the run, which is the id of its message, so a take
+ * back finds both.
+ */
+export function unarchiveIdOf(runId: string): string {
+  return Bun.randomUUIDv5(runId, UNARCHIVE_NAMESPACE)
+}
+
+/** Takes the commands of a run out of the mailbox, also refused ones. */
+export async function removeCommandsIn(
+  tx: Orm,
+  runId: string,
+): Promise<boolean> {
+  let removed = false
+  for (const command of [runId, unarchiveIdOf(runId)]) {
+    // One that is sent or gone stays as it is.
+    const moved = await moveMailboxIn(tx, { type: "take_back", command })
+    if (moved.kind === "moved" && moved.changes.length > 0) removed = true
+  }
+  return removed
 }
 
 /** Ends a run as failed, with a code and a sentence. */
@@ -471,6 +566,7 @@ export async function takeBackRunIn(
     command: row.command,
   })
   if (move.kind === "refused") return false
+  await removeCommandsIn(tx, row.id)
   const missed: Passed = {
     automationId: row.automationId,
     by: row.by as AutomationRunBy,
