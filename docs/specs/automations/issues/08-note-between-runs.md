@@ -1,6 +1,6 @@
 # The note between runs
 
-Status: built in PR NNNN. Changed from the plan:
+Status: built in PR 1068. Changed from the plan:
 
 - The tool is `note` on the tool server `run`, which only a turn of an automation gets. An empty note is refused, and the note before it stays.
 - The tracker stores the note when the run ends, not while it works. A run ends once, so a second copy of its entries never stores the note again. A run that failed leaves its note too.
