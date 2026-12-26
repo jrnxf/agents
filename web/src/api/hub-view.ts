@@ -14,12 +14,16 @@ function codeOf(fragment: string): string {
   return decoded.trim()
 }
 
+/** The path of the pairing link: `https://<hub>/pair#<code>`. */
+const PAIR_LINK_PATH = /^\/pair\/?$/
+
 /**
  * A pasted pairing link, `https://<hub>/pair#<code>`, split into the URL of
  * the hub and the code. The URL keeps only the origin: the code sits in the
  * fragment, and a fragment never goes to a server (spec rule 1), so it must
- * not land in the URL field, which the app sends to `GET /v1/info`. Null for
- * a value that is not a link with a code.
+ * not land in the URL field, which the app sends to `GET /v1/info`. The main
+ * process pairs with the origin of a hub too. Null for a value that is not
+ * a pairing link with a code.
  */
 export function splitPairLink(
   value: string,
@@ -32,6 +36,7 @@ export function splitPairLink(
   } catch {
     return null
   }
+  if (!PAIR_LINK_PATH.test(link.pathname)) return null
   const code = codeOf(link.hash.slice(1))
   if (code === "") return null
   return { url: link.origin, code }
@@ -58,7 +63,7 @@ const REFUSAL_LINE = new Map<string, string>([
 const UPDATE_CODES = new Set(["version_hub", "version_runner"])
 
 /** The origin of a URL, so a slash at the end makes no other hub. */
-function originOf(url: string): string {
+export function originOf(url: string): string {
   try {
     return new URL(url).origin
   } catch {

@@ -9,7 +9,7 @@ import { Field } from "@base-ui/react/field"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
-import { hubStatus, splitPairLink } from "@/api/hub-view"
+import { hubStatus, originOf, splitPairLink } from "@/api/hub-view"
 import { syncHubSource } from "@/api/thread-sources"
 import { useHubRefusedDevice } from "@/app/thread-list"
 import {
@@ -47,15 +47,6 @@ const HUB_POLL_MS = 5_000
 /** The line of a call of the main process that threw. */
 const CALL_FAILED = "The app could not reach the hub. Try again."
 
-/** The origin of a URL that the main process took, as it reads it. */
-function originOf(url: string): string {
-  try {
-    return new URL(url).origin
-  } catch {
-    return url
-  }
-}
-
 /** The Hub group of Settings, in the shell only. */
 export function HubSettings() {
   if (shell === undefined) return null
@@ -68,21 +59,47 @@ export function HubSettings() {
 
 function HubRows({ api }: { api: ShellApi }) {
   const client = useQueryClient()
-  const { data } = useQuery({
+  const { data, isError, refetch } = useQuery({
     queryKey: hubKey,
-    queryFn: () => api.getHub(),
+    // An old or a stub shell can answer with nothing: no hub then.
+    queryFn: async (): Promise<HubState> =>
+      (await api.getHub()) ?? { state: "none", runner: { state: "none" } },
     refetchInterval: HUB_POLL_MS,
   })
   const listRefused = useHubRefusedDevice()
   // "Pair again" opens the form over a paired hub, with its URL.
   const [again, setAgain] = React.useState<string | null>(null)
+  // After a pairing, the hub source of the thread list still says refused
+  // until `syncHubSource` starts it again. Its refusal counts once it has
+  // cleared.
+  const [repaired, setRepaired] = React.useState(false)
+  if (repaired && !listRefused) setRepaired(false)
 
-  const show = (hub: HubState) => {
+  const show = async (hub: HubState) => {
+    // A read of the poll that left before the change must not land after it.
+    await client.cancelQueries({ queryKey: hubKey })
     client.setQueryData(hubKey, hub)
     // The thread lists add or drop the hub source with no reload.
     void syncHubSource()
   }
 
+  if (data === undefined && isError) {
+    return (
+      <SettingRow
+        data-slot="hub-failed"
+        title="The hub state did not load"
+        description={
+          <span role="alert" className="text-destructive">
+            The app did not answer. Try again.
+          </span>
+        }
+      >
+        <Button variant="outline" size="sm" onClick={() => void refetch()}>
+          Try again
+        </Button>
+      </SettingRow>
+    )
+  }
   if (data === undefined) {
     return (
       <div data-slot="hub-skeleton" aria-hidden>
@@ -98,13 +115,14 @@ function HubRows({ api }: { api: ShellApi }) {
         initialUrl={again ?? ""}
         onPaired={(hub) => {
           setAgain(null)
-          show(hub)
+          setRepaired(listRefused)
+          void show(hub)
         }}
         {...(again === null ? {} : { onCancel: () => setAgain(null) })}
       />
     )
   }
-  const status = hubStatus(data, listRefused)
+  const status = hubStatus(data, listRefused && !repaired)
   return (
     <>
       <SettingRow
@@ -112,7 +130,11 @@ function HubRows({ api }: { api: ShellApi }) {
         title={data.hub.name}
         description={<span className="break-all">{data.url}</span>}
       >
-        <LeaveButton api={api} name={data.hub.name} onLeft={show} />
+        <LeaveButton
+          api={api}
+          name={data.hub.name}
+          onLeft={(hub) => void show(hub)}
+        />
       </SettingRow>
       <SettingRow
         data-slot="hub-status"
@@ -173,10 +195,14 @@ function PairHubForm({
     if (initialUrl !== "") codeField.current?.focus()
   }, [initialUrl])
 
-  /** A pasted link fills both fields, in either field. */
+  /**
+   * A pasted link fills both fields, in either field. Only a paste: a link
+   * typed one key at a time is not split at its first `#`.
+   */
   const take = (value: string, field: "url" | "code") => {
     setError(null)
-    const link = splitPairLink(value)
+    const before = field === "url" ? url : code
+    const link = value.length - before.length > 1 ? splitPairLink(value) : null
     if (link !== null) {
       setUrl(link.url)
       setCode(link.code)
@@ -211,7 +237,8 @@ function PairHubForm({
   const pair = async (name: string, origin: string) => {
     setStep({ step: "pairing", name, origin })
     try {
-      const answer = await api.pairHub(url.trim(), code.trim())
+      // The origin that the owner saw in "Pair with <name>?".
+      const answer = await api.pairHub(origin, code.trim())
       if (!answer.ok) {
         setError(answer.message)
         setStep({ step: "edit" })
@@ -268,6 +295,8 @@ function PairHubForm({
   return (
     <form
       data-slot="hub-pair-form"
+      // The app checks the URL and says what is wrong, not the browser.
+      noValidate
       className="flex flex-col gap-3 py-3"
       onSubmit={(event) => {
         event.preventDefault()
