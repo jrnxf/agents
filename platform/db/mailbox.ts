@@ -387,7 +387,12 @@ async function write(
       return true
     case "refused": {
       const held = mailbox.find((h) => h.command.id === change.command)
-      if (held?.state !== "refused") return true
+      // A refused line of a reminder left the mailbox (`moveMailbox`).
+      if (held === undefined) {
+        await run(tx.delete(mailboxCommands).where(where))
+        return true
+      }
+      if (held.state !== "refused") return true
       await run(
         tx
           .update(mailboxCommands)

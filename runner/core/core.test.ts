@@ -3771,6 +3771,49 @@ describe("the task turn", () => {
     })
   })
 
+  // The failure that the owner saw stays seen: a reminder is no new failure,
+  // so the thread does not count as "needs you" again.
+  test("a reminder starts a model turn", async () => {
+    const h = harness()
+    h.script = () => ({ steps: [], result: failedResult })
+    const runner = await h.start()
+    await runner.command(create(h, "a"))
+    await waitFor(
+      () => runner.threads()[0]?.state === "failed",
+      "the turn fails",
+    )
+    runner.markSeen(h.thread, runner.threads()[0]?.seq ?? 0)
+    const before = runner.threads()[0]
+    const requests = driver(h).requests.length
+    const post: Command = {
+      id: crypto.randomUUID(),
+      thread: h.thread,
+      type: "reminder.post",
+      text: "Check the deploy",
+      dueAt: 1_000,
+      automation: { id: crypto.randomUUID(), name: "Deploy" },
+    }
+
+    const receipt = await runner.command(post)
+    // The hub sends it again after a drop of the line.
+    expect(await runner.command(post)).toEqual(receipt)
+
+    const lines = (await storedLog(h)).filter(
+      (entry) => entry.event.type === "reminder",
+    )
+    expect(lines).toHaveLength(1)
+    expect(lines[0]?.turn).toBeUndefined()
+    expect(lines[0]?.event).toMatchObject({ text: "Check the deploy" })
+    const after = runner.threads()[0]
+    expect(driver(h).requests).toHaveLength(requests)
+    expect(after?.state).toBe("failed")
+    expect(after?.lastAt).toBe(lines[0]?.at ?? 0)
+    // Unread, and it asks for nothing.
+    expect(after?.seq).toBeGreaterThan(after?.seenSeq ?? 0)
+    expect(before?.needsYou).toBe(false)
+    expect(after?.needsYou).toBe(false)
+  })
+
   // The slash menu (thread screens issue 14): a new list of the driver
   // replaces the one before, and a new thread in the same place shows the
   // last list before its own driver gives one, so its menu is not empty.

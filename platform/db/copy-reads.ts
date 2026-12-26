@@ -24,7 +24,7 @@ import {
   lt,
   lte,
   max,
-  ne,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -76,7 +76,7 @@ async function readRows(
 
 /** The copy of one thread, gone or not, or null when the hub holds none. */
 export async function readCopyRow(
-  db: Db,
+  db: Pick<Db, "orm">,
   thread: string,
 ): Promise<CopyListRow | null> {
   const [row] = await readRows(db.orm, eq(threadCopies.threadId, thread), [], 1)
@@ -508,9 +508,10 @@ export async function readPushEntries(
 }
 
 /**
- * The `seq` of the newest entry of a copy that is not a `thread.update`,
- * or null for none. It keys a host stop (spec 5.11): a rename or a model
+ * The `seq` of the newest entry of a copy that is not a `thread.update` or
+ * the line of a reminder, or null for none. It keys a host stop (spec 5.11): a rename or a model
  * change on a stopped host writes a `thread.update`, which is no new fact.
+ * A reminder that comes then says nothing of the stop.
  */
 export async function readStopSeq(
   db: Db,
@@ -523,7 +524,7 @@ export async function readStopSeq(
       .where(
         and(
           eq(threadEntries.threadId, thread),
-          ne(threadEntries.type, "thread.update"),
+          notInArray(threadEntries.type, ["thread.update", "reminder"]),
         ),
       )
       .orderBy(desc(threadEntries.seq))

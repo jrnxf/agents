@@ -122,6 +122,7 @@ function post(as: SignedIn, command: { thread: string }): Promise<Response> {
 async function connect(
   credential: SignedIn,
   runner: string,
+  commands?: string[],
 ): Promise<FakeLineRunner> {
   const line = await connectFakeRunner(lineUrl, {
     authorization: credential.authorization,
@@ -130,6 +131,7 @@ async function connect(
       version: PROTOCOL_VERSION,
       runner,
       name: `Mac ${runner}`,
+      ...(commands === undefined ? {} : { commands }),
     },
   })
   await line.next("welcome")
@@ -570,4 +572,60 @@ test("a refused run says that the Mac refused the owner's message", async () => 
     reason,
   })
   line.close()
+})
+
+// Bug: a runner closes its line on a command type that it does not know, and
+// the hub sends the command again on each new line. So one reminder kept an
+// older Mac off the hub, and each message of the owner behind it waited.
+test("a reminder keeps an older Mac off the hub", async () => {
+  const runner = `mac-${crypto.randomUUID()}`
+  const credential = await signIn(db, { runner })
+  await closed(await connect(credential, runner), runner)
+  const device = await signIn(db)
+  const reminder: Command = {
+    id: crypto.randomUUID(),
+    thread: crypto.randomUUID(),
+    type: "reminder.post",
+    text: "Check the deploy",
+    dueAt: Date.now(),
+    automation: { id: crypto.randomUUID(), name: "Deploy" },
+  }
+  const stored = await moveMailboxRows(db, {
+    type: "store",
+    command: reminder,
+    runner,
+    at: Date.now(),
+  })
+  expect(stored.kind).toBe("moved")
+  const message = create(runner)
+  await post(device, message)
+
+  const older = await connect(credential, runner)
+  await commandOn(older, message.id)
+  await heard(older)
+  expect(commandsOf(older)).toEqual([message.id])
+  older.send({
+    type: "receipt",
+    thread: message.thread,
+    receipt: { command: message.id, state: "accepted" },
+  })
+  await heard(older)
+  await closed(older, runner)
+
+  // The Mac got its update.
+  const newer = await connect(credential, runner, ["reminder.post"])
+  expect(await commandOn(newer, reminder.id)).toEqual(reminder)
+  // The thread is gone on the Mac: no refused command stays behind.
+  newer.send({
+    type: "receipt",
+    thread: reminder.thread,
+    receipt: {
+      command: reminder.id,
+      state: "refused",
+      reason: { code: "thread_unknown", message: "No such thread." },
+    },
+  })
+  await heard(newer)
+  expect(await readMailbox(db, runner)).toEqual([])
+  newer.close()
 })

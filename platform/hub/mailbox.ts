@@ -30,6 +30,7 @@ import {
   type AutomationFrom,
   canonical,
   type Command,
+  type CommandType,
   commandErrorMessage,
   commandSchema,
   type DeviceFrom,
@@ -62,6 +63,13 @@ import type { CommandSend } from "./line"
 /** The most commands that the mailbox holds for one runner (spec 5.8). */
 export const MAILBOX_CAP = 1_000
 
+/**
+ * The commands of a runner past which the hub takes no line of a reminder.
+ * These lines are never taken back, so a frequent reminder of a Mac that is
+ * away for long would fill the mailbox, and the owner could send no message.
+ */
+export const REMINDER_CAP = MAILBOX_CAP / 2
+
 /** How long `POST /v1/threads/:thread/commands` waits for the receipt. */
 export const RECEIPT_WAIT_MS = 5_000
 
@@ -80,6 +88,8 @@ const CLOSE_WAIT_MS = 1_000
 export type MailboxLine = {
   /** True while the runner has a welcomed line that takes a command now. */
   isReady(runner: string): boolean
+  /** The command types that the runner of the line does not know. */
+  unknownCommands(runner: string): readonly CommandType[]
   /** Sends one command frame down the line of the runner. */
   sendCommand(runner: string, command: Command): CommandSend
 }
@@ -200,7 +210,10 @@ async function storeOfService(
   const moved = await moveMailboxIn(
     tx,
     { type: "store", command: sent, runner, at },
-    { cap: MAILBOX_CAP, lock: (locked) => lockRunner(locked, runner) },
+    {
+      cap: sent.type === "reminder.post" ? REMINDER_CAP : MAILBOX_CAP,
+      lock: (locked) => lockRunner(locked, runner),
+    },
   )
   if (moved.kind === "moved") return { kind: "held", runner, moved }
   if (moved.reason.code !== MAILBOX_REFUSAL.stored) return moved
@@ -358,20 +371,24 @@ export function createHubMailbox(options: HubMailboxOptions): HubMailbox {
 
   /**
    * Sends each waiting command of the runner, in order, while its line is
-   * ready. `page` is called after `OPEN_SEND_PAGE` sends, or at the end.
+   * ready. A command that the runner does not know waits for the line of a
+   * newer version of it. `page` is called after `OPEN_SEND_PAGE` sends, or
+   * at the end.
    */
   async function pass(runner: string, page?: () => void): Promise<void> {
     let count = 0
     try {
       for (;;) {
         if (closing || !line.isReady(runner)) return
-        const next = waitingFor(await readMailbox(db, runner), runner)
+        const skip = line.unknownCommands(runner)
+        const next = waitingFor(await readMailbox(db, runner), runner, skip)
         if (next.length === 0) return
         for (const command of next) {
           if (closing || !line.isReady(runner)) return
           const moved = await moveMailboxRows(db, {
             type: "send",
             command: command.id,
+            skip,
           })
           // A take back or a receipt moved it first. The next read finds
           // the order of now.

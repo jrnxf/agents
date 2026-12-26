@@ -23,6 +23,7 @@ import {
   type Log,
   MAX_BATCH_ENTRIES,
   nextBatch,
+  COMMAND_TYPES,
   PROTOCOL_VERSION,
   readFrame,
   type HubFrame,
@@ -686,6 +687,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
             type: "hello",
             version: PROTOCOL_VERSION,
             versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
+            commands: [...COMMAND_TYPES],
             runner: core.id,
             name,
           })

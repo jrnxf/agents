@@ -37,6 +37,12 @@ export const lineHelloSchema = z
      * with no field speaks only `version`. Read it with `helloVersions`.
      */
     versions: versionRangeSchema.optional(),
+    /**
+     * The type of each command that the runner knows. The hub holds back a
+     * command of another type (`unknownCommandsOf`). A runner with no field
+     * is older than `reminder.post`.
+     */
+    commands: z.array(z.string()).optional(),
     /** The id of the runner. */
     runner: z.string().min(1),
     /** The name of the runner, for the owner. */
