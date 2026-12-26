@@ -1,6 +1,6 @@
 # An empty strip of about 10px under the last line of a file diff card
 
-Status: open. Found in the repro of PR 835 (a deleted profile waits for approval). Not compared with main.
+Status: done in PR 0000. Measured on main in Chromium at 1280px and 390px: 6px between the header and the first line, 10px between the last line and the bottom edge. The cause is the bottom padding of `CodeBlockContent` (`py-2.5` of the small size), which the gap under the header (`pt-1.5`) did not match. The fix gives the content the same padding at the bottom as at the top when the block has a header. Found in the repro of PR 835 (a deleted profile waits for approval).
 
 Spec: [the run profile](../spec.md).
 
