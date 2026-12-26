@@ -217,7 +217,17 @@ export type StepWrite = {
    * each, with the `user.message` of the same step (runner spec 5.9).
    */
   holds?: readonly string[]
+  /**
+   * Changes the row of the worktree of the thread (runner issue 14): the
+   * snapshot and the time of the removal, after git is done.
+   */
+  worktree?: WorktreeChange
 }
+
+/** A change of the row of a worktree: a field that is left out stays. */
+export type WorktreeChange = Partial<
+  Pick<StoredWorktree, "snapshot" | "removedAt">
+>
 
 /** The serial lane of one thread (rule 3). */
 export type Lane = {
@@ -390,6 +400,11 @@ export type Store = {
   worktrees(): StoredWorktree[]
   /** The worktree of a thread, or null. */
   worktree(thread: string): StoredWorktree | null
+  /**
+   * Changes the row of the worktree of a thread outside a step: the runner
+   * found its folder gone (runner issue 14).
+   */
+  changeWorktree(thread: string, change: WorktreeChange): void
   /**
    * Adds a folder to the repository list, or finds its row. `trust: true`
    * sets the mark, and `false` takes it back. A `repository` that is not null
@@ -929,6 +944,16 @@ export function openStore(options: StoreOptions): Store {
             }))
             run(() => tx.insert(entries).values(rows).run())
             writeSearchRows(tx, thread, staged)
+          }
+          if (step.worktree !== undefined) {
+            const change = step.worktree
+            run(() =>
+              tx
+                .update(worktrees)
+                .set(change)
+                .where(eq(worktrees.thread, thread))
+                .run(),
+            )
           }
           if (step.receipt) {
             const { command, receipt } = step.receipt
@@ -1551,7 +1576,8 @@ export function openStore(options: StoreOptions): Store {
               .where(eq(attachmentRefs.owner, thread))
               .run(),
           )
-          // Runner spec 5.16. The folder and the ref go with issue 14.
+          // Runner spec 5.16. The thread host removed the folder and the ref
+          // before (issue 14).
           run(() =>
             tx.delete(worktrees).where(eq(worktrees.thread, thread)).run(),
           )
@@ -1578,6 +1604,16 @@ export function openStore(options: StoreOptions): Store {
         orm.select().from(worktrees).where(eq(worktrees.thread, thread)).get(),
       )
       return row ?? null
+    },
+
+    changeWorktree(thread, change) {
+      run(() =>
+        orm
+          .update(worktrees)
+          .set(change)
+          .where(eq(worktrees.thread, thread))
+          .run(),
+      )
     },
 
     putRepository({ folder, repository, trust }) {
