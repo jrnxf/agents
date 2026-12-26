@@ -10,18 +10,18 @@ const origin = "https://tiller.example.com"
 
 const kinds = (build: { dev: boolean; inShell: boolean; hub?: boolean }) =>
   threadSources(origin, { hub: false, http2: true, ...build }).map(
-    (source) => `${source.kind} ${source.baseUrl}`,
+    (source) =>
+      `${source.kind} ${source.baseUrl}${source.hostThreads === true ? " +host" : ""}`,
   )
 
 // Bug: the browser app loses the host threads, because the sidebar reads
 // only the runner list, which the service does not serve (decision 0008);
 // or it lists no hub, so the phone shows no thread of a Mac; or the shell
-// with no hub lists one, and the bridge answers 404 under a banner.
-test("the browser reads the host and its hub, and the shell reads the hub only once paired", () => {
-  expect(kinds({ dev: false, inShell: false })).toEqual([
-    `host ${origin}`,
-    `hub ${origin}`,
-  ])
+// with no hub lists one, and the bridge answers 404 under a banner. The
+// host threads come in the list of the hub (hub copy issue 14), and only
+// the browser keeps them: the shell reads no host path.
+test("the browser reads its hub with the host threads, and the shell reads the hub only once paired", () => {
+  expect(kinds({ dev: false, inShell: false })).toEqual([`hub ${origin} +host`])
   expect(kinds({ dev: false, inShell: true })).toEqual([
     "runner app://app/runner",
   ])
@@ -37,8 +37,8 @@ test("the browser reads the host and its hub, and the shell reads the hub only o
       hub: false,
       http2,
     }).map((source) => source.tailCap)
-  expect(caps(false)).toEqual([undefined, 2])
-  expect(caps(true)).toEqual([undefined, undefined])
+  expect(caps(false)).toEqual([2])
+  expect(caps(true)).toEqual([undefined])
 })
 
 // Bug: a dev build lists fake rows in the shell, whose thread view reads
@@ -46,8 +46,7 @@ test("the browser reads the host and its hub, and the shell reads the hub only o
 // the browser.
 test("a dev build adds the fake source in the browser only", () => {
   expect(kinds({ dev: true, inShell: false })).toEqual([
-    `host ${origin}`,
-    `hub ${origin}`,
+    `hub ${origin} +host`,
     `runner ${FAKE_BASE}`,
   ])
   expect(kinds({ dev: true, inShell: true })).toEqual([
