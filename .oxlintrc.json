@@ -175,7 +175,12 @@
             ],
             "patterns": [
               {
-                "group": ["@/components/**", "**/components/**"],
+                "group": [
+                  "@/components",
+                  "@/components/**",
+                  "**/components",
+                  "**/components/**"
+                ],
                 "message": "The API layer reads data. It does not import the screens: move the helper to @/lib, or do the screen work in the caller."
               }
             ]

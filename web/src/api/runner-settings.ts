@@ -92,7 +92,11 @@ export type RunnerSettingsView = {
   failed: boolean
   /** Reads the settings again. */
   retry(): void
-  /** Sends a change. It rejects when the runner does not save it. */
+  /**
+   * Sends a change. It rejects when the runner does not save it, so a
+   * screen takes `useSavedRunnerSettings` of `mac-settings.tsx`, which
+   * shows the toast.
+   */
   change(patch: RunnerSettingsPatch): Promise<void>
 }
 
