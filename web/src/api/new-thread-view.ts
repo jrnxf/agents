@@ -1,11 +1,7 @@
 // What the new thread page shows of the agents: the agents that the
 // composer names, the chips that start a run with no text, and the
 // repository of each agent.
-import {
-  type EffortFace,
-  effortShown,
-  modelShown,
-} from "@/components/new-thread/pickers"
+import { type EffortFace, effortShown, modelShown } from "@/lib/picker-faces"
 import { AUTO, openingEffort, openingModel } from "@/lib/thread-defaults"
 
 import type {

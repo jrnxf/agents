@@ -24,7 +24,6 @@ import {
 import * as React from "react"
 
 import { FAKE_BASE, fakeSource, toBridge } from "./thread-sources"
-import { toast } from "@/components/ui/toast"
 import { shell } from "@/lib/shell"
 
 /**
@@ -93,7 +92,8 @@ export type RunnerSettingsView = {
   failed: boolean
   /** Reads the settings again. */
   retry(): void
-  change(patch: RunnerSettingsPatch): void
+  /** Sends a change. It rejects when the runner does not save it. */
+  change(patch: RunnerSettingsPatch): Promise<void>
 }
 
 /** The settings of the runner of the app, for the screens. */
@@ -107,15 +107,8 @@ export function useRunnerSettings(): RunnerSettingsView {
     void refetch()
   }, [refetch])
   const change = React.useCallback(
-    (patch: RunnerSettingsPatch) => {
-      changeRunnerSettings(client, appRunnerSettingsPath, patch).catch(() => {
-        toast.add({
-          title: "The runner did not save the setting.",
-          description: "Try again.",
-          timeout: 8_000,
-        })
-      })
-    },
+    (patch: RunnerSettingsPatch) =>
+      changeRunnerSettings(client, appRunnerSettingsPath, patch),
     [client],
   )
   return { values: data, failed: isError && data === undefined, retry, change }
