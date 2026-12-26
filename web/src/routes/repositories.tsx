@@ -307,10 +307,12 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
       )
     }
     // The new row comes from the list read again. A read that fails keeps
-    // the last rows and the button, and says so here.
+    // the last rows and the button, and says so here, unless the add
+    // failed first: its line says more, and a runner that is down fails
+    // both.
     await queries.invalidateQueries(protocolRepositoriesQuery)
     const read = queries.getQueryState(protocolRepositoriesQuery.queryKey)
-    if (read?.status === "error") {
+    if (outcome.kind !== "close" && read?.status === "error") {
       setLine(
         `${LIST_FAILED} ${read.error instanceof Error ? read.error.message : String(read.error)}`,
       )
