@@ -34,6 +34,7 @@ import {
   useTerminalOpen,
   writeHeight,
 } from "@/lib/terminal"
+import { cn } from "@/lib/utils"
 
 import type * as TerminalViewModule from "./terminal-view"
 import type { ProtocolClient, TerminalClient } from "@/api/protocol-client"
@@ -407,7 +408,7 @@ function DrawerBody({
   // One status region that stays mounted: its text changes when the line
   // comes and goes, so a screen reader hears each change once. "Reachable
   // again" is only for the shown tab that gets its first frame after a failed
-  // read. A tab change or a close clears the text.
+  // read. A change of the shown tab clears the text.
   const [back, setBack] = React.useState<string | null>(null)
   const [saidFor, setSaidFor] = React.useState(active)
   if (saidFor !== active) {
@@ -462,49 +463,87 @@ function DrawerBody({
         <div className="@container/terminal-head flex h-10 shrink-0 items-center gap-1 px-2">
           {/* The tabs give way to the line of an unreachable runner, so the
               count, Try now and hide stay in the drawer. */}
-          <TabsList size="sm" className="min-w-0">
-            {tabs.map((tab) => (
-              // Each tab is a container of a fixed width that shrinks, so its
-              // label follows its width, not its own text. A tab too narrow
-              // for its whole name shows only its number, as Chrome shrinks a
-              // tab to its icon. The name stays in the title and the label.
-              <div
-                key={tab.id}
-                className="@container/terminal-tab relative flex w-28 min-w-12 shrink items-center"
-              >
-                <TabsTab
-                  value={tab.id}
-                  className="min-w-0 shrink"
-                  aria-label={`Terminal ${tab.n}`}
-                  title={`Terminal ${tab.n}`}
+          <TabsList size="sm" className="min-w-0 overflow-clip">
+            {tabs.map((tab) => {
+              const shown = tab.id === active
+              return (
+                // Each tab is a container of a fixed width that shrinks, so
+                // its label follows its width, not its own text. A tab too
+                // narrow for its whole name shows only its number, and only
+                // the shown tab keeps its X, as Chrome does with narrow tabs.
+                // The shown tab drops its X too below 2.875rem, the room for
+                // its padding, its number, the gap and the X. Its floor leaves
+                // the list the gaps of the other tabs (3 × 0.125rem).
+                // A tab clips its own content, so it never covers its
+                // neighbors. The list clips last, so no tab covers + and the
+                // line.
+                <div
+                  key={tab.id}
+                  className={cn(
+                    "@container/terminal-tab relative flex w-28 shrink items-center overflow-clip [overflow-clip-margin:2px]",
+                    shown ? "min-w-[min(3rem,100%-0.375rem)]" : "min-w-0",
+                  )}
                 >
-                  <span className="truncate @max-[6.75rem]/terminal-tab:hidden">
-                    Terminal {tab.n}
-                  </span>
-                  <span className="hidden num @max-[6.75rem]/terminal-tab:inline">
-                    {tab.n}
-                  </span>
-                  {/* Room for the X, which sits over the end of the tab. */}
-                  <span aria-hidden className="w-4" />
-                </TabsTab>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        className="absolute end-0.5"
-                        aria-label={`End Terminal ${tab.n}`}
-                        onClick={() => end(tab.id)}
-                      />
-                    }
+                  <Tooltip
+                    onOpenChange={(open, details) => {
+                      // The name only when the tab shows its number.
+                      const name =
+                        details.trigger?.querySelector("[data-tab-name]")
+                      if (open && name && name.getClientRects().length > 0) {
+                        details.cancel()
+                      }
+                    }}
                   >
-                    <XIcon />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">End the shell</TooltipContent>
-                </Tooltip>
-              </div>
-            ))}
+                    <TabsTab
+                      value={tab.id}
+                      className="min-w-0 shrink"
+                      aria-label={`Terminal ${tab.n}`}
+                      render={<TooltipTrigger />}
+                    >
+                      <span
+                        data-tab-name
+                        className="truncate @max-[6.75rem]/terminal-tab:hidden"
+                      >
+                        Terminal {tab.n}
+                      </span>
+                      <span className="hidden num @max-[6.75rem]/terminal-tab:inline">
+                        {tab.n}
+                      </span>
+                      {/* Room for the X, which sits over the end of the tab. */}
+                      <span
+                        aria-hidden
+                        className={
+                          shown
+                            ? "w-4 @max-[2.875rem]/terminal-tab:hidden"
+                            : "w-4 @max-[6.75rem]/terminal-tab:hidden"
+                        }
+                      />
+                    </TabsTab>
+                    <TooltipContent side="top">Terminal {tab.n}</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className={
+                            shown
+                              ? "absolute end-0.5 @max-[2.875rem]/terminal-tab:hidden"
+                              : "absolute end-0.5 @max-[6.75rem]/terminal-tab:hidden"
+                          }
+                          aria-label={`End Terminal ${tab.n}`}
+                          onClick={() => end(tab.id)}
+                        />
+                      }
+                    >
+                      <XIcon />
+                    </TooltipTrigger>
+                    <TooltipContent side="top">End the shell</TooltipContent>
+                  </Tooltip>
+                </div>
+              )
+            })}
           </TabsList>
           <Tooltip>
             <TooltipTrigger
@@ -666,18 +705,18 @@ function UnreachableLine({ at, tryNow }: { at: number; tryNow: () => void }) {
     >
       <TriangleAlertIcon aria-hidden className="size-3.5 text-attn" />
       <span aria-hidden className="truncate">
-        <span className="@min-[40rem]/terminal-head:hidden">
+        <span className="@min-[57rem]/terminal-head:hidden">
           Not reachable ·
         </span>
-        <span className="hidden @min-[40rem]/terminal-head:inline">
+        <span className="hidden @min-[57rem]/terminal-head:inline">
           The runner is not reachable.
         </span>
       </span>
       <span aria-hidden className="whitespace-nowrap num">
-        <span className="@min-[40rem]/terminal-head:hidden">
+        <span className="@min-[57rem]/terminal-head:hidden">
           {seconds > 0 ? `${seconds}s` : "now"}
         </span>
-        <span className="hidden @min-[40rem]/terminal-head:inline">
+        <span className="hidden @min-[57rem]/terminal-head:inline">
           {again}
         </span>
       </span>
