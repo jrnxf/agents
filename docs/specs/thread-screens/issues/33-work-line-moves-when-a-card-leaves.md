@@ -1,6 +1,6 @@
 # The work line moves down when the owner answers a card
 
-Status: open. Found in the review of PR 1016. Not built.
+Status: built in PR 1033. Found in the review of PR 1016.
 
 Spec: [the screens of a thread](../spec.md), section 5.3, the conversation, and section 5.4, the steps.
 
