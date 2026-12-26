@@ -1,6 +1,6 @@
 # The proxy redaction has no test row for closing text before the head
 
-Status: open. Found in a follow-up list after PR 774. Not built.
+Status: done in PR 964. Found in a follow-up list after PR 774. A mutation of `end < start` to `end === -1` in `hideProxyUser` fails only the new row.
 
 Spec: [the runner](../spec.md).
 
