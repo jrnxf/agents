@@ -1,6 +1,6 @@
 # Three follow-ups of the tests gate of preflight
 
-Status: done. Measured with Bun 1.4.5 on a Mac, preflight run on a test project:
+Status: done in PR 963. Measured with Bun 1.4.5 on a Mac, preflight run on a test project:
 
 - Item 1: the gate asks bun for a JUnit report in a new temp folder. Bun writes it only at the end of the run. The fake test (summary lines, then `process.exit(0)`) passed before and fails now. A test with only `process.exit(0)` fails, before and after. A run of good tests passes. The report path is not in the `process.argv` of a test. With `--parallel=4` and two or more files, a `process.exit` in a worker already fails the run ("worker crashed"). With one file, it did not.
 - Item 2: `run` calls `bunCounts` once.
