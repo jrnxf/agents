@@ -46,12 +46,15 @@ function kill(pid: number) {
 }
 
 /** Whether pid 1 runs as the user of the test, as in some containers. */
-/** Whether pid 1 is ours, or ps cannot tell: the test of another user skips. */
+/**
+ * Whether pid 1 is ours, as in some containers: the tests of another user
+ * skip. A ps that shows no pid 1 (`hidepid`) leaves it another user's, as
+ * signal 0 still gives EPERM. A ps that does not run skips them.
+ */
 function pidOneIsOurs(): boolean {
   try {
     const ps = Bun.spawnSync([tools.systemTool("ps"), "-o", "uid=", "-p", "1"])
-    const uid = ps.stdout.toString().trim()
-    return uid === "" || uid === String(process.geteuid?.())
+    return ps.stdout.toString().trim() === String(process.geteuid?.())
   } catch {
     return true
   }
