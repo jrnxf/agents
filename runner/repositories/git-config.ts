@@ -1263,7 +1263,7 @@ const LOAD_OPTION =
  * of the text would count from a folder that the check does not know.
  */
 const MOVE_WORD =
-  /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--bare|--directory(=.*)?|--ch(d|di|dir)?(=.*)?|-exec|-execdir|-ok|-okdir)$/
+  /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--bare|--mirror|--separate-git-dir(=.*)?|--directory(=.*)?|--ch(d|di|dir)?(=.*)?|-exec|-execdir|-ok|-okdir)$/
 
 /** An environment word: a name, then `=` or `+=`. */
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s
@@ -1584,12 +1584,17 @@ function runShape(
       if (program.includes("/") || program.startsWith("~")) run(program)
       if (RUNS_UNSEEN.test(name) || SHELL_CHANGE.test(name)) blocked = true
       if (CWD_TOOL.test(name)) cwdCode = true
-      // An editor reads its input as keys (`git show x | vim`), and an
-      // option can make it read commands or load a script (`-es`, `-S x`,
-      // `+cmd`). Options that only open files (`-f`, `-d`, `-O`) pass.
+      // An editor reads its input as keys (`git show x | vim`, `vim <x`, a
+      // pager or a filter, where git gives it data), and an option can make
+      // it read commands or load a script (`-es`, `-S x`, `+cmd`). Options
+      // that only open files (`-f`, `-d`, `-O`) pass, in an editor key or
+      // an alias.
       if (
         /^([gmern]?vim?|[gnr]?view|[gn]?vimdiff)$/.test(name) &&
-        (/\|/.test(text) ||
+        (/[|<]/.test(text) ||
+          !/^(alias\.|(core|sequence)\.editor$|(diff|merge)tool\.)/i.test(
+            key,
+          ) ||
           later.some(
             (word) =>
               /^[-+]/.test(word) &&
@@ -1681,6 +1686,14 @@ function runShape(
       // count in any part.
       for (const input of inputs) run(input)
       for (const word of later) {
+        // The program can give a word to a shell (`hyperfine 'tools/a\c'`,
+        // `tmux new-window 'vim $(git diff --name-only)'`). A word that the
+        // shell would change, by a quote, an escape, a brace or a command,
+        // is read as code too. A plain `$1` or `${name}` the rule reads
+        // already.
+        if (/[`\\'"{]|\$\(/.test(word.replace(/\$\{[\w@*#]+\}/g, ""))) {
+          read(word, depth + 1)
+        }
         const value = valueOf(word)
         if (value !== null) run(value)
         else if (!word.startsWith("-") && !placeholderIn(word)) run(word)

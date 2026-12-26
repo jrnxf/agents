@@ -1017,6 +1017,13 @@ test("each word of a program that is not a data program may be a file it runs", 
     // The eleventh review: an address in a word hides no other part.
     '!foo "curl https://x; sudo y"',
     "!git show HEAD | vimdiff",
+    // An unknown program can give a word to a shell, and vim reads data as
+    // keys.
+    "!hyperfine -r 1 '$(git log -1 --format=%s)'",
+    "!tmux new-window 'vim $(git diff --name-only)'",
+    "!exec <notes.txt; vim",
+    "!git clone --mirror ../src m",
+    "clone --separate-git-dir=gd ../src dst",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -1061,6 +1068,8 @@ test("each word of a program that is not a data program may be a file it runs", 
     ["!awk -f lib /dev/null", "lib.awk"],
     ["!ssh -Fssh_config host", "ssh_config"],
     ["!ssh -4Fcfg host", "cfg"],
+    ["!hyperfine -r 1 'tools/a\\c'", "tools/ac"],
+    ["!hyperfine -r 1 'tools/a\"\"c'", "tools/ac"],
   ]) {
     expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
       value,
@@ -1109,6 +1118,8 @@ test("each word of a program that is not a data program may be a file it runs", 
   }
   // Git gives the value of a trailer to its command as a last word.
   expect(ask("trailer.see.cmd", "env")).toMatchObject({ blocked: true })
+  expect(ask("core.pager", "vim")).toMatchObject({ blocked: true })
+  expect(ask("core.editor", "vim -f")).toMatchObject({ blocked: false })
   // An option prefix names the file the option runs.
   expect(ask("alias.x", "!less --lesskey-fil=keys")?.runs).toEqual(["keys"])
   // A comment ends at the end of its line.
