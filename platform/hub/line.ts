@@ -40,6 +40,7 @@ import {
   copyGone,
   copyIndex,
   copyState,
+  readUnchangedIndex,
   takeRunnerSeen,
 } from "../db/copy"
 import { missingRunnerFiles } from "../db/hub-files"
@@ -438,8 +439,13 @@ export function createLineServer(options: LineServerOptions): LineServer {
     threads: readonly IndexThread[],
   ): Promise<void> {
     const taken: IndexThread[] = []
+    // The threads that have not changed since the last line need no
+    // transaction each (the reconnect of a runner with many threads).
+    const unchanged = await readUnchangedIndex(db, runner, threads)
+    if (line.closed) return
     for (const item of threads) {
-      const result = await copyIndex(db, runner, item)
+      const result =
+        unchanged.get(item.thread) ?? (await copyIndex(db, runner, item))
       if (line.closed) return
       if (result.kind === "refused") {
         logOnce(
