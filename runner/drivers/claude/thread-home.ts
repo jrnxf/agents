@@ -12,6 +12,8 @@ import { chmodSync, lstatSync, mkdirSync, realpathSync } from "node:fs"
 import { lstat, realpath, rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
+import type { ThreadPlace } from "@jrnxf/tiller/chat/protocol"
+
 /** The folder of the own folders of the threads, beside the data folder. */
 export const HOMES_FOLDER = "homes"
 
@@ -22,6 +24,35 @@ const THREAD = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function threadHomeOf(dataFolder: string, thread: string): string {
   if (!THREAD.test(thread)) throw new Error(`"${thread}" is not a thread id.`)
   return join(dirname(dataFolder), HOMES_FOLDER, thread)
+}
+
+/**
+ * Where the Claude driver runs a thread of `place`. A thread with no folder
+ * runs in its own folder (runner spec 5.11). A worktree runs in its own
+ * folder, and takes its project settings, hooks and `.mcp.json` from its
+ * main checkout (runner spec 5.12, spec section 2).
+ */
+export function claudePlace(
+  place: ThreadPlace,
+  dataFolder: string,
+  thread: string,
+): {
+  cwd: string
+  folderless: boolean
+  folder?: string
+  projectConfigRoot?: string
+} {
+  if (place.folder === undefined) {
+    return { cwd: threadHomeOf(dataFolder, thread), folderless: true }
+  }
+  return {
+    cwd: place.folder,
+    folderless: false,
+    folder: place.folder,
+    ...(place.worktree === undefined
+      ? {}
+      : { projectConfigRoot: place.worktree.main }),
+  }
 }
 
 /** The runner cannot make the own folder of a thread, or it is not its own. */
