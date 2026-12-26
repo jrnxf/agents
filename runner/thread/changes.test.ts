@@ -1374,6 +1374,21 @@ describe("the commands of the place", () => {
     expect(existsSync(marker)).toBe(true)
   })
 
+  // The bug: an E2BIG from long filter driver names blames hooks, so the
+  // owner removes `hook.*` keys that are not the cause.
+  test("an E2BIG from long filter driver names blames hooks", async () => {
+    const folder = repository()
+    // 600 drivers of 1000 bytes: 2400 off keys, about 2.4 MiB.
+    let drivers = ""
+    for (let i = 0; i < 600; i += 1) {
+      drivers += `[filter "${String(i).padStart(1000, "f")}"]\n\tclean = cat\n`
+    }
+    appendFileSync(join(folder, ".git/config"), drivers)
+    writeFileSync(join(folder, "a.txt"), "one\n")
+
+    await expect(readChanges(folder)).rejects.toThrow("`filter.*` keys")
+  })
+
   // The bug: a read of a partial clone fetches a missing object, and the
   // fetch runs the upload-pack command of the config of the place.
   test("a read fetches no missing object", async () => {
