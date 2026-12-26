@@ -12,6 +12,7 @@ Status: built in PR 1058. Changed from the plan:
 - The `automation.link` entry has the turn of its call, unlike a `reminder` entry. It holds at most 2,000 characters of the prompt. A pause or a resume that changes nothing writes no entry.
 - The runner asks the service only over the credential of an open hub line. With no open line, the tool says that the hub cannot be reached.
 - The thread view shows nothing for the entry yet. The tool step shows as each step does. The receipt card is issue 11.
+- Each tool refuses an input field that it does not know. A real run gave `change` a field with another name, and the agent told the owner of a change that never came. `change` takes `text` for a reminder and `prompt` for an automation, as `remind` and `automate` do.
 - No migration.
 
 Wave 3. Spec: [automations](../spec.md), section 5.12.

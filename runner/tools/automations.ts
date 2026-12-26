@@ -310,22 +310,24 @@ function viewOf(automation: Automation) {
     id: automation.id,
     kind: automation.kind === "run" ? "automation" : "reminder",
     name: automation.name,
-    text: automation.prompt,
     state: automation.state,
     when: automation.words,
     ...(rule.type === "cron" ? { cron: rule.cron } : { at: rule.at }),
     timeZone: rule.timeZone,
     next: next.map((at) => timeText(at, rule.timeZone)),
   }
-  if (automation.kind === "reminder") return shared
+  if (automation.kind === "reminder") {
+    return { ...shared, text: automation.prompt }
+  }
   return {
     ...shared,
+    prompt: automation.prompt,
     result: automation.result,
     mode: automation.permissionMode,
     model: automation.model,
     place: automation.place?.repository ?? automation.place?.folder ?? null,
     quiet: automation.quiet,
-    runsPerDay: automation.dailyCap,
+    maxRunsPerDay: automation.dailyCap,
   }
 }
 
@@ -412,6 +414,10 @@ async function ownAutomation(
 }
 
 // --- The tools ---------------------------------------------------------------
+//
+// Each input is strict: a field that a tool does not know is an error for the
+// agent. Zod drops one with no word, and the agent then tells the owner of a
+// change that never came.
 
 // No length here: the hub refuses a long one with a sentence for the owner.
 const name = z
@@ -445,7 +451,7 @@ export const automationRemind = defineTool({
   name: "remind",
   description:
     "Makes a reminder: at its time, the owner gets a push with the text, and this thread gets a line. No agent runs. Give cron or at.",
-  input: z.object({
+  input: z.strictObject({
     name,
     text: z
       .string()
@@ -479,7 +485,7 @@ export const automationAutomate = defineTool({
   name: "automate",
   description:
     "Makes an automation: at its time, an agent does the work of the prompt with nobody present. It gets the place, the provider, the model and the mode of this thread, unless you name others. Give cron or at.",
-  input: z.object({
+  input: z.strictObject({
     name,
     prompt: z
       .string()
@@ -545,20 +551,26 @@ export const automationChange = defineTool({
   name: "change",
   description:
     "Changes a reminder or an automation that this thread made. Give only the fields that change. Give cron or at only for a new time.",
-  input: z.object({
+  input: z.strictObject({
     id,
     name: name.optional(),
-    text: z
+    text: z.string().optional().describe("The new text of a reminder."),
+    prompt: z
       .string()
       .optional()
-      .describe("The new text of a reminder, or the new prompt."),
+      .describe("The new prompt of an automation, whole."),
     ...timeFields,
     ...runFields,
     quiet: z
       .boolean()
       .optional()
       .describe("True: a run that finds nothing to report tells nobody."),
-    runsPerDay: z.number().optional().describe("The most runs in one day."),
+    maxRunsPerDay: z
+      .number()
+      .optional()
+      .describe(
+        "A safety limit on the runs of one day. It is not the schedule.",
+      ),
   }),
   // A reminder takes a change in each mode. `checkMode` holds an automation.
   changes: false,
@@ -566,6 +578,11 @@ export const automationChange = defineTool({
     return guarded(async () => {
       const { api } = accessOf(context)
       checkAsked(context)
+      if (input.text !== undefined && input.prompt !== undefined) {
+        refuse("Give text for a reminder or prompt for an automation.")
+      }
+      // The service keeps both in one field, so either name gives the words.
+      const words = input.prompt ?? input.text
       const before = await ownAutomation(context, input.id)
       const now = live(context)
       const own = ownThread(now)
@@ -602,7 +619,7 @@ export const automationChange = defineTool({
         Bun.deepEquals(place ?? before.place, home)
       const patch: AutomationPatch = {
         ...(input.name === undefined ? {} : { name: input.name }),
-        ...(input.text === undefined ? {} : { prompt: input.text }),
+        ...(words === undefined ? {} : { prompt: words }),
         ...(trigger === null ? {} : { trigger }),
         ...(place === undefined ? {} : { place }),
         ...(input.result === undefined ? {} : { result: input.result }),
@@ -616,9 +633,9 @@ export const automationChange = defineTool({
             }),
         ...(input.mode === undefined ? {} : { permissionMode: input.mode }),
         ...(input.quiet === undefined ? {} : { quiet: input.quiet }),
-        ...(input.runsPerDay === undefined
+        ...(input.maxRunsPerDay === undefined
           ? {}
-          : { dailyCap: input.runsPerDay }),
+          : { dailyCap: input.maxRunsPerDay }),
       }
       if (Object.keys(patch).length === 0) refuse("Give a field to change.")
       const after = valueOf(await api.change(before.id, patch))
@@ -631,7 +648,7 @@ export const automationPause = defineTool({
   name: "pause",
   description:
     "Pauses a reminder or an automation that this thread made. It does not fire until resume.",
-  input: z.object({ id }),
+  input: z.strictObject({ id }),
   changes: false,
   handler(input, context) {
     return guarded(async () => {
@@ -649,7 +666,7 @@ export const automationResume = defineTool({
   name: "resume",
   description:
     "Starts a paused reminder or automation of this thread again, at its next time.",
-  input: z.object({ id }),
+  input: z.strictObject({ id }),
   changes: false,
   handler(input, context) {
     return guarded(async () => {
@@ -672,7 +689,7 @@ export const automationDelete = defineTool({
   name: "delete",
   description:
     "Deletes a reminder or an automation that this thread made. The owner can take it back for 30 days.",
-  input: z.object({ id }),
+  input: z.strictObject({ id }),
   changes: false,
   handler(input, context) {
     return guarded(async () => {
@@ -690,7 +707,7 @@ export const automationList = defineTool({
   name: "list",
   description:
     "Gives the reminders and the automations that this thread made, with their state and next times. Gives the date and the time now in the time zone of the owner too.",
-  input: z.object({ timeZone: timeFields.timeZone }),
+  input: z.strictObject({ timeZone: timeFields.timeZone }),
   changes: false,
   handler({ timeZone }, context) {
     return guarded(async () => {

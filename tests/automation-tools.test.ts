@@ -365,7 +365,7 @@ test("a thread in a narrow mode makes an automation in a wider mode", async () =
     option: "permissionMode",
     value: "default",
   })
-  const text = { id: made.value.id, text: "Delete the build." }
+  const text = { id: made.value.id, prompt: "Delete the build." }
   expect((await call(s, thread, "change", text)).error).toContain(
     'wider than the mode "default"',
   )
@@ -429,7 +429,8 @@ test("a thread changes the reminder of another thread", async () => {
   const { value } = await call(s, maker, "remind", weekdays)
   const other = await startThread(s)
   for (const tool of ["change", "pause", "delete"]) {
-    const answer = await call(s, other, tool, { id: value.id, name: "Mine" })
+    const args = tool === "change" ? { name: "Mine" } : {}
+    const answer = await call(s, other, tool, { id: value.id, ...args })
     expect(answer.error).toContain("This thread did not make that automation")
   }
   expect((await call(s, other, "list")).value.automations).toEqual([])
@@ -454,6 +455,22 @@ test("a new hour moves a reminder in Paris time to New York", async () => {
     type: "cron",
     cron: "0 10 * * 1-5",
     timeZone: "Europe/Paris",
+  })
+})
+
+test("a change drops a field that it does not know, and says it is done", async () => {
+  const s = await setup()
+  const thread = await startThread(s)
+  const { value } = await call(s, thread, "remind", weekdays)
+  const answer = await call(s, thread, "change", {
+    id: value.id,
+    cron: "0 7 * * 1-5",
+    message: "Check the deploy and the docs.",
+  })
+  expect(answer.error).toContain("message")
+  expect((await s.automations())[0]).toMatchObject({
+    prompt: weekdays.text,
+    trigger: { rule: { cron: weekdays.cron } },
   })
 })
 
