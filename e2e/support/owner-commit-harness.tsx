@@ -43,6 +43,8 @@ const files = [
   file("src/splits/format.ts"),
   file("src/splits/list.tsx"),
   file(".env.local"),
+  // A file in a folder that git cannot search: git refuses a commit of it.
+  { ...file("vendor/keys/zone.txt"), uncounted: true, unsearchable: true },
 ]
 
 function Harness() {
