@@ -168,7 +168,7 @@ export function TerminalDrawer({
       data-slot="terminal-drawer"
       aria-label="Terminal"
       hidden={!open}
-      className="relative flex h-(--terminal-height) max-h-[75%] shrink-0 flex-col border-t bg-background"
+      className={`relative ${DRAWER_BOX}`}
       style={{ "--terminal-height": `${height}px` } as React.CSSProperties}
     >
       <HeightEdge height={height} onHeight={setHeight} />
@@ -300,6 +300,11 @@ class TerminalBoundary extends React.Component<
   }
 }
 
+// The box of the drawer, shared by its skeleton, so the skeleton keeps the
+// same room and the composer does not move when the drawer takes its place.
+const DRAWER_BOX =
+  "flex h-(--terminal-height) max-h-[75%] shrink-0 flex-col border-t bg-background"
+
 /**
  * The place of the drawer in the skeleton of a thread whose drawer shows,
  * at the height of the drawer, so the composer of the skeleton sits where
@@ -313,7 +318,7 @@ export function TerminalDrawerSkeleton({ threadId }: { threadId: string }) {
   return (
     <div
       aria-hidden
-      className="flex h-(--terminal-height) max-h-[75%] shrink-0 flex-col border-t bg-background"
+      className={DRAWER_BOX}
       style={{ "--terminal-height": `${height}px` } as React.CSSProperties}
     >
       <DrawerSkeleton />
