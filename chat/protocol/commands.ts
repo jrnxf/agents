@@ -58,7 +58,8 @@ export const threadCreateSchema = z.looseObject({
   /**
    * Who sent the first message, when it is not the owner. Only the tool
    * server and the watch set it (tools for threads spec 5.8). The hub sets
-   * the `device` kind on a message of the owner (hub copy spec 6.1.4).
+   * the `device` kind on a message of the owner (hub copy spec 6.1.4), and
+   * the `automation` kind on its own (automations spec 5.4).
    */
   from: messageFromSchema.optional(),
   /**
@@ -85,7 +86,8 @@ export const messageSendSchema = z.looseObject({
   /**
    * Who sent the message, when it is not the owner. Only the tool server
    * and the watch set it (tools for threads spec 5.8). The hub sets the
-   * `device` kind on a message of the owner (hub copy spec 6.1.4).
+   * `device` kind on a message of the owner (hub copy spec 6.1.4), and the
+   * `automation` kind on its own (automations spec 5.4).
    */
   from: messageFromSchema.optional(),
 })

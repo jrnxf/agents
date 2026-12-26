@@ -383,8 +383,8 @@ export type QueuedDraft = {
  * spec 5.2). A host run has none.
  *
  * `from` says who sent a message that is not the owner's words: another
- * thread or the watch of a pull request (tools for threads spec 5.8). A
- * message with `from` shows as a notice, never as a message of the owner.
+ * thread or the watch of a pull request (tools for threads spec 5.8), or an
+ * automation (automations spec 5.4). A message with `from` shows as a notice, never as a message of the owner.
  * One kind is the owner's words: `device`, a message that the owner sent
  * through the hub from one of their devices (hub copy spec 6.1.4). A screen
  * shows it as the owner's message, with the device ("From your phone").
@@ -437,6 +437,20 @@ export type DeviceFrom = {
 }
 
 /**
+ * A message that the service sent for a run of an automation (automations
+ * spec 5.4). No person sent it, so it is not the owner's words.
+ */
+export type AutomationFrom = {
+  kind: "automation"
+  /** The id of the automation. */
+  automation: string
+  /** The name of the automation when the run started. */
+  name: string
+  /** The id of the run. */
+  run: string
+}
+
+/**
  * A `from` of a kind that this reader does not know, from a newer runner.
  * The reader keeps it and shows a plain notice (rule 7). A reader older
  * than the `device` kind shows a device message so too: the accepted cost
@@ -448,7 +462,12 @@ export type OtherFrom = { kind: string }
  * Who sent a message that is not the owner's words. The one exception is
  * `DeviceFrom`: the owner's words, sent from a device through the hub.
  */
-export type MessageFrom = ThreadFrom | WatchFrom | DeviceFrom | OtherFrom
+export type MessageFrom =
+  | ThreadFrom
+  | WatchFrom
+  | DeviceFrom
+  | AutomationFrom
+  | OtherFrom
 
 export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
   return from.kind === "thread" && "thread" in from && "toolUseId" in from
@@ -456,6 +475,15 @@ export function isThreadFrom(from: MessageFrom): from is ThreadFrom {
 
 export function isWatchFrom(from: MessageFrom): from is WatchFrom {
   return from.kind === "watch" && "repository" in from && "number" in from
+}
+
+export function isAutomationFrom(from: MessageFrom): from is AutomationFrom {
+  return (
+    from.kind === "automation" &&
+    "automation" in from &&
+    "name" in from &&
+    "run" in from
+  )
 }
 
 /** A device message is the owner's message. Show it so, with the device. */

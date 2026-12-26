@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store and the API are built. The API has no `/run` route yet.
+Status: in progress. The automation store, the API and the service as a sender are built. The API has no `/run` route yet.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.

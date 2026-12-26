@@ -230,8 +230,9 @@ describe("threadTurns", () => {
     })
   })
 
-  test("a turn of text alone has no fold, while it runs and after it ends", () => {
-    // Bug: a reply to "hi" showed "Worked for 3s" with nothing under it.
+  test("a turn of text alone says Working from the send, and has no fold once its text comes", () => {
+    // Bugs: a reply to "hi" showed "Worked for 3s" with nothing under it,
+    // and a turn showed no live mark at all until its first step.
     const lines: Line[] = [
       { turn: "a", at: 0, body: message("hi") },
       { turn: "a", at: 0, body: runStart() },
@@ -243,10 +244,12 @@ describe("threadTurns", () => {
       clock,
     })
     expect(starts?.running).toBe(true)
-    expect(starts?.fold).toBeNull()
-    // The text step starts before its first word comes.
+    expect(starts?.fold).toMatchObject({ live: true, steps: 0 })
+    // The text step starts before its first word comes: the line stays.
     const opens = play([...lines.slice(0, 2), ...lines.slice(2, 3)])
-    expect(threadTurns({ log: opens, now: 2 * s, clock })[0]?.fold).toBeNull()
+    expect(
+      threadTurns({ log: opens, now: 2 * s, clock })[0]?.fold,
+    ).toMatchObject({ live: true })
     const [runs] = threadTurns({ log: play(lines), now: 3 * s, clock })
     expect(runs?.running).toBe(true)
     expect(runs?.fold).toBeNull()
