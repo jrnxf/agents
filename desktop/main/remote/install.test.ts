@@ -199,12 +199,12 @@ test("each install keeps every old runner version on the host", async () => {
   if (process.platform !== "linux") return
   const old = join(versions, "0.1.0-pre.1", "tiller-runner")
   mkdirSync(join(old, ".."))
-  copyFileSync("/bin/sleep", old)
+  // A copy of bun, as the sleep of the CI image is a multicall coreutils
+  // that refuses to run under another name.
+  copyFileSync(process.execPath, old)
   chmodSync(old, 0o700)
   utimesSync(join(old, ".."), 500, 500)
-  // The sleep of the CI image is a multicall binary that picks its program
-  // from argv[0], so the copy keeps that name.
-  const child = Bun.spawn([old, "30"], { argv0: "sleep" })
+  const child = Bun.spawn([old, "-e", "setTimeout(() => {}, 30_000)"])
   try {
     await Bun.sleep(100)
     expect(child.exitCode).toBeNull()
