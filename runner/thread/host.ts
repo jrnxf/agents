@@ -14,7 +14,7 @@
 import {
   decide,
   effortOption,
-  HIDDEN_CHAR,
+  quotedName,
   REFUSAL,
   type AttachmentCapability,
   type AttachmentRef,
@@ -72,6 +72,7 @@ import { notePlaces, withNotes } from "../notes/prompt"
 import { providerModes } from "../providers"
 import { makeQueue } from "../queue/queue"
 import { AskRefused, StartRefused, stoppedResult } from "../queue/types"
+import { failureText } from "../repositories/path"
 import { readLog } from "../restart/read-log"
 import {
   RESTART_NOTE,
@@ -759,8 +760,7 @@ const optionRefusal: Refusal = {
 
 const untrustedRefusal: Refusal = {
   code: REFUSAL.folderUntrusted,
-  message:
-    "This folder is not trusted, or it failed the trust check. Trust it again on the Mac.",
+  message: "This folder is not trusted. Trust it on the Mac.",
 }
 
 const missingRefusal: Refusal = {
@@ -774,24 +774,6 @@ function listed(words: readonly string[]): string {
   return words.length < 2
     ? last
     : `${words.slice(0, -1).join(", ")} and ${last}`
-}
-
-/**
- * The name as it is, or in double quotes with each hidden character as
- * `\uXXXX`, as git quotes a path (`core.quotePath`): a key or a file name
- * can hold a line break, a terminal escape or a bidi control.
- */
-function quoted(name: string): string {
-  if (!HIDDEN_CHAR.test(name)) return name
-  const body = name
-    .replaceAll(/["\\]/g, "\\$&")
-    .replaceAll(new RegExp(HIDDEN_CHAR.source, "gu"), (char) =>
-      // Each UTF-16 unit, as JSON writes it.
-      [...Array(char.length).keys()]
-        .map((at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`)
-        .join(""),
-    )
-  return `"${body}"`
 }
 
 /**
@@ -816,13 +798,13 @@ function lineParts(settings: readonly Setting[]): string[] {
   }
   return [...files].map(
     ([file, keys]) =>
-      `each ${listed(keys.map(quoted))} line from ${quoted(file)}`,
+      `each ${listed(keys.map(quotedName))} line from ${quotedName(file)}`,
   )
 }
 
 /** The unique keys of the settings, quoted, in config order. */
 function keysOf(settings: readonly Setting[]): string[] {
-  return [...new Set(settings.map((setting) => setting.key))].map(quoted)
+  return [...new Set(settings.map((setting) => setting.key))].map(quotedName)
 }
 
 /**
@@ -844,7 +826,15 @@ function fitting(settings: readonly Setting[]): Setting[] {
 /** The refusal of a folder that the trust rule does not trust. */
 function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (trust.kind === "missing") return missingRefusal
-  if (trust.kind === "untrusted") return untrustedRefusal
+  if (trust.kind === "untrusted") {
+    // A mark covers the folder, and the check names its cause: asking the
+    // owner to trust it again would ask for a mark that is there already.
+    if (trust.failed === undefined) return untrustedRefusal
+    return {
+      code: REFUSAL.folderCheckFailed,
+      message: `This folder failed the trust check: ${failureText(trust.failed)}`,
+    }
+  }
   if (trust.kind === "commands") {
     // The text names each key and its file, never the command.
     const shown = fitting(trust.settings)
@@ -877,7 +867,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
     }
   }
   const { settings, file } = trust
-  const writer = quoted(trust.writer)
+  const writer = quotedName(trust.writer)
   const shown = fitting(settings)
   const left = settings.length - shown.length
   const keys = keysOf(shown)
@@ -905,7 +895,7 @@ function trustRefusal(trust: Exclude<Trust, { kind: "trusted" }>): Refusal {
   if (file !== undefined) {
     return {
       code: REFUSAL.gitFolderExposed,
-      message: `A thread in ${writer} can write the repository that ${quoted(file)} names as a remote. Archive or delete that thread, or remove that file.`,
+      message: `A thread in ${writer} can write the repository that ${quotedName(file)} names as a remote. Archive or delete that thread, or remove that file.`,
     }
   }
   if (trust.writer === trust.folder) {
