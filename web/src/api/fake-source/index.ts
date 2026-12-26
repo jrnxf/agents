@@ -22,6 +22,7 @@ import { entryLimit } from "./fixtures/entry-limit"
 import { failed } from "./fixtures/failed"
 import { folderOnly } from "./fixtures/folder-only"
 import { ownerCases } from "./fixtures/owner-cases"
+import { ownerGit } from "./fixtures/owner-git"
 import { plans } from "./fixtures/plan"
 import {
   panelChild,
@@ -100,6 +101,8 @@ export const fixtures: FakeFixture[] = [
   testsChild,
   // The size limit of an entry (thread protocol issue 15).
   entryLimit,
+  // The owner's git buttons (owner git issue 05).
+  ownerGit,
 ]
 
 /** The id of the fake runner. */

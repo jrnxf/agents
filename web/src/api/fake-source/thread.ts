@@ -29,6 +29,7 @@ import {
   type RunCancelCause,
 } from "@jrnxf/tiller/chat/protocol"
 
+import { ownerGit } from "./git"
 import { cursorOf, problem, sse, stream, type FakeModule } from "./http"
 import { fakeModels } from "./providers"
 import { answerQuestion, cancelQuestions, questionViews } from "./question"
@@ -490,12 +491,13 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
     // effect, as on the runner.
     case "task.stop":
       return accepted(command)
-    case "turn.retry":
-    case "thread.delete":
     case "git.draft":
     case "git.commit":
     case "git.push":
     case "pr.create":
+      return ownerGit(store, thread, command, { accepted, refused })
+    case "turn.retry":
+    case "thread.delete":
       return notYet(command)
   }
 }
