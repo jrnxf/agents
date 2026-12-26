@@ -347,7 +347,7 @@ export function ApprovalCardView({
         </CardText>
       )}
       {effect !== "" && (
-        <CardText className="max-h-40 overflow-y-auto text-ui text-muted-foreground">
+        <CardText className="max-h-40 overflow-y-auto text-ui leading-5 text-muted-foreground">
           <ShownText text={effect} parts={card.parts?.effect} />
         </CardText>
       )}

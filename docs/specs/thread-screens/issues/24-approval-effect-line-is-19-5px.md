@@ -1,6 +1,8 @@
 # The effect line of an approval card is 19.5px high, not 20px
 
-Status: open. Found in the review of PR 657. Read, not measured. Not built.
+Status: fixed. Found in the review of PR 657.
+
+Measured in Chromium (Vite dev build, fake card "Push feat/ticket-export and open a pull request"): the effect line was 18.57px high, not 19.5px. `text-ui` brings the line height of its theme step (13px on 18.57px), and `cn` drops the `/5` of `CardText` with the old size. The effect line now adds `leading-5` after `text-ui`: 20px. It is the only `CardText` that sets its own size.
 
 Spec: [the screens of a thread](../spec.md), section 5.4, approval and question cards.
 
