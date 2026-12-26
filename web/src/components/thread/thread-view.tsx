@@ -61,6 +61,7 @@ import { useThreadListSnapshot } from "@/app/thread-list"
 import {
   Conversation,
   ConversationContent,
+  coverConversation,
   ConversationItem,
   ConversationProvider,
   END_SLACK_PX,
@@ -1091,16 +1092,42 @@ function Turns({
   const [restoring, setRestoring] = React.useState(opensAt)
   // The same, for the scroll listeners: they run between renders.
   const restoringNow = React.useRef(opensAt)
+  // The view opens at a turn before the tail (thread protocol issue 17): it
+  // shows only the skeleton of the turns until the jump, not the tail and
+  // the pages that land above it.
+  const [covered, setCovered] = React.useState(() => {
+    if (!opensAt || earlier === null || earlier.failed) return false
+    const anchor = jump === undefined ? restore : jump.turn
+    return anchor === undefined || !turns.some((turn) => turn.id === anchor)
+  })
+  const cover = React.useRef<HTMLDivElement>(null)
+  // Before the first paint. The turns stay in the layout, so the pages land
+  // and the jump finds its turn, and the view still takes the wheel, touch
+  // and keys of the owner.
+  React.useLayoutEffect(() => {
+    const view = viewport.current
+    if (covered && view !== null) coverConversation(view, true)
+  }, [covered])
+  // In the same task as the scroll of the jump, so the turns show in its
+  // frame: a render would come a frame later.
+  const uncover = React.useCallback(() => {
+    const view = viewport.current
+    if (view !== null) coverConversation(view, false)
+    if (cover.current !== null) cover.current.hidden = true
+    setCovered(false)
+  }, [])
   // From the jump on, the scroll events keep the place again: the scroll of
   // the jump itself keeps the turn it opened at, or the end when the kept
   // message is gone. The pause of the pages ends at that scroll event.
   const jumped = React.useCallback(() => {
     restoringNow.current = false
-  }, [])
+    uncover()
+  }, [uncover])
   const restored = React.useCallback(() => {
     restoringNow.current = false
+    uncover()
     setRestoring(false)
-  }, [])
+  }, [uncover])
   // An owner who scrolls before the jump keeps that place: the jump does
   // not come, as in the history restore of Chromium.
   React.useEffect(() => {
@@ -1255,6 +1282,16 @@ function Turns({
             </ConversationItem>
           ))}
         </ConversationContent>
+        {covered && (
+          <div
+            ref={cover}
+            data-slot="thread-restore-skeleton"
+            aria-hidden
+            className="pointer-events-none absolute inset-0 flex flex-col justify-end overflow-hidden"
+          >
+            <ThreadTurnsSkeleton />
+          </div>
+        )}
       </Conversation>
       <SendScroll
         scrollRef={sendScrollRef}

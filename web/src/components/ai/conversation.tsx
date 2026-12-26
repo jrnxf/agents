@@ -415,7 +415,9 @@ export function ConversationContent({
         if (gap <= END_SLACK_PX && down) note("at-end")
       }}
       className={cn(
-        "px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5",
+        // `peer`: the Latest button after it hides with its parts while it is
+        // covered (`coverConversation`).
+        "peer px-4 [--scroll-fade-b-size:min(4rem,15%)] md:px-5 data-covered:[&>*]:invisible",
         above && "flex flex-col [&>:first-child]:mt-auto",
       )}
     >
@@ -468,6 +470,17 @@ export function ConversationItem({
  * over the end of the transcript. Under reduced motion it jumps to the end
  * at once, as the scroller scrolls smooth by default.
  */
+/**
+ * Hides the messages of a view and its Latest button, or shows them again,
+ * such as while a view opens at an older message. They keep their layout, so
+ * the view still scrolls and takes the wheel, touch and keys of the owner.
+ * An attribute, not a render, so a caller can show them in the same task as
+ * a scroll.
+ */
+export function coverConversation(view: HTMLElement, covered: boolean) {
+  view.toggleAttribute("data-covered", covered)
+}
+
 export function ConversationScrollButton({
   className,
   ...props
@@ -482,7 +495,7 @@ export function ConversationScrollButton({
         // A pill with a solid face and a word, as it sits over the fade.
         // oxlint-disable-next-line shadcn/no-restyle -- the stock button has no pill, and this part runs on the stock ui
         "h-8 gap-1.5 rounded-full px-3 text-xs shadow-sm data-[direction=end]:bottom-[calc(0.75rem+var(--conversation-overlay,0px))] dark:bg-background dark:hover:bg-muted",
-        "in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:invisible in-[[data-slot=run-view][data-pill-over-buttons]]:invisible",
+        "peer-data-covered:invisible in-[[data-slot=run-view]:has([data-slot=pinned-bar])]:invisible in-[[data-slot=run-view][data-pill-over-buttons]]:invisible",
         className,
       )}
       {...props}
