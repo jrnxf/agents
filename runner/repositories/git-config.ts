@@ -280,8 +280,10 @@ function wordsOf(
   let word = ""
   let quote: string | null = null
   let quoted = false
-  // The word holds `*`, `?` or `[` outside quotes, so the shell can expand it.
+  // The word holds `*`, `?` or `[...]` outside quotes, so the shell can
+  // expand it. A `[` with no `]` after it is no glob (`[ -n x ]`).
   let loose = false
+  let bracket = false
   const push = () => {
     if (word === "") return
     if (loose) globs?.add(words.length)
@@ -316,8 +318,10 @@ function wordsOf(
       word = ""
       quoted = false
       loose = false
+      bracket = false
     } else {
-      if (/[*?[]/.test(char)) loose = true
+      if (/[*?]/.test(char) || (char === "]" && bracket)) loose = true
+      if (char === "[") bracket = true
       word += char
     }
   }
@@ -829,6 +833,8 @@ type DataProgram = {
   flags?: Options
   /** The most operands: `uniq` writes its second one. */
   operands?: number
+  /** The ends that the program adds to the name of a file it runs. */
+  ends?: string[]
 }
 const SED: DataProgram = {
   runs: { short: "f", long: ["file"] },
@@ -865,6 +871,8 @@ const AWK: DataProgram = {
   },
   strict: true,
   values: { short: "Fv", long: ["field-separator", "assign"] },
+  // gawk looks for `x.awk` after `-f x`, and `x.so` after `-l x`.
+  ends: [".awk", ".so", ".dylib"],
 }
 const LESS: DataProgram = {
   runs: { short: "k", long: ["lesskey-file", "lesskey-src"] },
@@ -1113,7 +1121,7 @@ const SHELL_LONG =
  */
 const WRAPPER = new Map<
   string,
-  { values?: Options; flags?: Options; skip?: number }
+  { values?: Options; flags?: Options; moves?: Options; skip?: number }
 >([
   // `exec -c` and `env -i` clear `PATH`, and a shell with no `PATH` looks
   // in the folder where it runs. `env -P` and `env -u` set or clear it too.
@@ -1147,7 +1155,8 @@ const WRAPPER = new Map<
   [
     "env",
     {
-      values: { short: "Ca", long: ["chdir", "argv0"] },
+      values: { short: "a", long: ["argv0"] },
+      moves: { short: "C", long: ["chdir"] },
       flags: { short: "0v", long: ["null", "debug"] },
     },
   ],
@@ -1373,18 +1382,23 @@ function runShape(
   const alias = ALIAS_KEY.test(key)
   // The text reads the words after an alias (`$1`, `"$@"`).
   const positional = /\$\{?[1-9@*]/.test(command)
-  // The functions that the text defines (`f() { ... }`, `function f`).
+  // The functions that the text defines (`f() { ... }`, `function f`),
+  // found outside quotes in each text that the rule reads, as `-c` code too.
   // Bash takes almost any word as the name of one (`a.b`), so a name that
   // is not plain blocks.
-  const functions = new Set(
-    [
-      ...command.matchAll(
-        /(?:^!?|[\s;&|(){}'"`])(?:function[ \t]+)?([^\s;&|()<>'"`]+)[ \t]*\([ \t]*\)|function[ \t]+([^\s;&|()<>'"`]+)/g,
-      ),
-    ].map((match) => match[1] ?? match[2] ?? ""),
-  )
-  if ([...functions].some((name) => !/^[A-Za-z_][\w-]*$/.test(name))) {
-    blocked = true
+  const functions = new Set<string>()
+  const define = (text: string) => {
+    let bare = ""
+    walkShell(text, (piece, quote) => {
+      bare += quote === null ? piece : " ".repeat(piece.length)
+    })
+    for (const match of bare.matchAll(
+      /(?:^!?|[\s;&|(){}])(?:function[ \t]+)?([^\s;&|()<>'"`]+)[ \t]*\([ \t]*\)|function[ \t]+([^\s;&|()<>'"`]+)/g,
+    )) {
+      const name = match[1] ?? match[2] ?? ""
+      if (!/^[A-Za-z_][\w-]*$/.test(name)) blocked = true
+      functions.add(name)
+    }
   }
   const run = (word: string) => {
     if (word === "") return
@@ -1418,6 +1432,7 @@ function runShape(
     // that a word sets (`b[_]=1`): `_` holds the last word of the command
     // before, which a glob can fill with a file name `x[$(cmd)]`.
     if (/\(\(/.test(text)) blocked = true
+    define(text)
     for (const part of simpleCommands(text)) {
       const { words, globs, inputs, outputs } = redirects(part)
       if (words.some((word) => MOVE_WORD.test(word))) blocked = true
@@ -1483,10 +1498,16 @@ function runShape(
             const option = optionOf(
               words,
               next,
-              [["value", wrapper.values ?? {}]],
+              [
+                ["moves", wrapper.moves ?? {}],
+                ["value", wrapper.values ?? {}],
+              ],
               wrapper.flags ?? {},
             )
-            if (option.kind === "unknown") blocked = true
+            // `env -vC sub` runs the command in another folder.
+            if (option.kind === "unknown" || option.kind === "moves") {
+              blocked = true
+            }
             next += option.skip
           } else if (ASSIGNMENT.test(word)) {
             if (!plainEnv(word)) blocked = true
@@ -1537,6 +1558,10 @@ function runShape(
         }
         continue
       }
+      // A loop sets its variable to each word (`for PATH in ''`).
+      if (name === "for" || name === "select") {
+        if (!/^[a-z_][a-z0-9_]*$/.test(later[0] ?? "")) blocked = true
+      }
       if (name === "tee") {
         const end = later.indexOf("--")
         const files = later.filter(
@@ -1564,6 +1589,14 @@ function runShape(
       }
       if (INTERPRETER.test(name)) {
         interpreter(later, inputs, placeholder)
+        // `node tools/run` runs `tools/run.js` when there is no such file.
+        if (name.startsWith("node")) {
+          for (const word of later.filter((one) => !one.startsWith("-"))) {
+            for (const end of [".js", ".mjs", ".cjs", ".json", ".node"]) {
+              run(`${word}${end}`)
+            }
+          }
+        }
         continue
       }
       // Any other program can run a file that its words name. A word that
@@ -1618,7 +1651,15 @@ function runShape(
       const target = (word: string) => {
         const file = word.replace(/^file:\/\/(localhost)?(?=\/)/, "")
         if (file.startsWith("file:")) blocked = true
-        run(file)
+        // Git takes the first of these that is a repository.
+        for (const way of [
+          file,
+          `${file}/.git`,
+          `${file}.git/.git`,
+          `${file}.git`,
+        ]) {
+          run(way)
+        }
       }
       for (let at = 0; at < after.length; at += 1) {
         const option = optionOf(after, at, [
@@ -1634,11 +1675,21 @@ function runShape(
     const program = GIT_SUBCOMMAND_PROGRAM[sub]
     if (program !== undefined) {
       for (let at = 0; at < after.length; at += 1) {
-        const option = optionOf(after, at, [["program", program]])
+        // `-Xours` and `-m 1` take a value, which is not the program.
+        const option = optionOf(after, at, [
+          ["program", program],
+          [
+            "value",
+            {
+              short: "XmFx",
+              long: ["strategy-option", "message", "file", "exec", "extcmd"],
+            },
+          ],
+        ])
         if (option.kind === "program" && option.value.includes("/")) {
           blocked = true
         }
-        at += option.kind === "program" ? option.skip : 0
+        at += option.skip
       }
     }
     const runs = GIT_SUBCOMMAND_RUNS[sub]
@@ -1684,6 +1735,7 @@ function runShape(
       else if (option.kind === "runs") {
         codeOption = true
         run(option.value)
+        for (const end of data.ends ?? []) run(`${option.value}${end}`)
       } else if (option.kind === "code") {
         codeOption = true
         if (data.code?.runs(option.value) === true) blocked = true

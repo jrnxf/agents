@@ -989,6 +989,12 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!cp tools/h .GIT/hooks/pre-commit",
     "!env --ch=sub sh x.sh",
     "!declare -i x=_",
+    // The eighth review.
+    "!git rebase -Xours -s ./x",
+    "!git merge -Xtheirs -s ./x main",
+    '!for PATH in ""; do git log; done',
+    "!env -vC sub sh x.sh",
+    "!env --c sub sh x.sh",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
       value,
@@ -1024,6 +1030,9 @@ test("each word of a program that is not a data program may be a file it runs", 
     ["!env --argv0 cat ./evil", "./evil"],
     ["!git push file:///srv/m.git HEAD", "/srv/m.git"],
     ["!git push --repo ../m.git", "../m.git"],
+    ["!git push vendor/m HEAD:x", "vendor/m.git"],
+    ["!node tools/run", "tools/run.js"],
+    ["!awk -f lib /dev/null", "lib.awk"],
   ]) {
     expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
       value,
@@ -1052,6 +1061,10 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!arch -arm64 git status",
     "!export A; local b=1; git log",
     "!sh -c 'git checkout -b \"$1\"' -",
+    '!f() { [ -n "$1" ] && git checkout "$1"; }; f',
+    '!git commit -m "fix crash in a.b()"',
+    "!git log --grep='Foo.bar()'",
+    "!for b in 1 2; do git fetch; done",
     "!timeout 5 git fetch",
     "!sed 's/a[0-9]//' f",
   ]) {
