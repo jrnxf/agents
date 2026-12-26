@@ -545,12 +545,15 @@ function walkShell(
   each: (piece: string, quote: string | null, at: number) => void,
 ): void {
   let quote: string | null = null
+  // True where a word can start: a `#` there starts a comment.
+  let start = true
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at] ?? ""
     const next = text[at + 1] ?? ""
     if (quote === "'") {
       if (char === "'") quote = null
       each(char, quote, at)
+      start = false
     } else if (quote === '"') {
       if (char === "\\" && /[$`"\\\n]/.test(next)) {
         each(char + next, '"', at)
@@ -559,17 +562,19 @@ function walkShell(
         if (char === '"') quote = null
         each(char, quote, at)
       }
+      start = false
     } else if (char === "\\" && at + 1 < text.length) {
       each(char + next, "\\", at)
       at += 1
-    } else if (
-      char === "#" &&
-      (at === 0 || /[ \t\n;&|()]/.test(text[at - 1] ?? ""))
-    ) {
+      // The shell drops a backslash and a line break, so a word can still
+      // start after them. An escaped space is part of a word.
+      if (next !== "\n") start = false
+    } else if (char === "#" && start) {
       while (at + 1 < text.length && text[at + 1] !== "\n") at += 1
     } else {
       each(char, null, at)
       if (char === "'" || char === '"') quote = char
+      start = /^[ \t\n;&|()]$/.test(char)
     }
   }
 }
@@ -585,8 +590,15 @@ function simpleCommands(command: string): string[] {
   let part = ""
   // The braces of a parameter (`${1}`) stay in their word.
   let parameter = 0
+  // The piece before, when it is outside quotes.
+  let before = ""
   walkShell(command, (piece, quote, at) => {
-    if (quote === null && piece === "{" && command[at - 1] === "$") {
+    const after = before
+    before = quote === null ? piece : ""
+    if (quote === null && /^[|&]$/.test(piece) && /^[<>]$/.test(after)) {
+      // `>|`, `>&` and `<&` are redirects, which `redirects` reads.
+      part += piece
+    } else if (quote === null && piece === "{" && command[at - 1] === "$") {
       parameter += 1
       part += piece
     } else if (quote === null && piece === "}" && parameter > 0) {
@@ -662,11 +674,23 @@ const INTERPRETER = versioned(
 /**
  * The programs that read code or a task list from the folder where they
  * run, with no word that names the file: `make` reads the `Makefile`,
- * `npm` and `bun` the `package.json`, `cargo` a `build.rs`, and `php` and
- * `lua` load a module from there.
+ * `npm` and `bun` the `package.json`, `cargo` a `build.rs`, `pytest` a
+ * `conftest.py`, `pre-commit` its hooks, `php` and `lua` a module, `java` a
+ * class and `Rscript` an `.Rprofile`. Any tool that is not on the list is
+ * not covered (runner spec 5.11).
  */
 const CWD_TOOL = versioned(
-  "make|gmake|bmake|just|npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|cargo|go|rake|bundle|gradle|gradlew|mvn|ant|uv|uvx|poetry|pipenv|pip|tox|nox|mise|direnv|task|invoke|composer|mix|dotnet|swift|sbt|lein|stack|cabal|tsx|ts-node|zx|php|lua|luajit",
+  [
+    "make|gmake|bmake|just|ninja|cmake|meson|bazel|bazelisk|buck2|nix|earthly",
+    "npm|npx|pnpm|pnpx|yarn|bun|bunx|deno|tsx|ts-node|zx|tsc|turbo|nx|lerna",
+    "jest|vitest|mocha|ava|playwright|cypress|prettier|eslint|oxlint|biome",
+    "pre-commit|prek|lefthook|husky|lint-staged|commitlint",
+    "cargo|go|zig|rake|rails|rspec|bundle|gradle|gradlew|mvn|ant|sbt|lein",
+    "uv|uvx|poetry|pipenv|pip|pdm|hatch|rye|tox|nox|pytest|py\\.test|invoke",
+    "composer|phpunit|mix|elixir|rebar3|dotnet|swift|stack|cabal",
+    "mise|direnv|task|terraform|tofu|pulumi|docker|docker-compose|podman",
+    "ansible-playbook|vagrant|php|lua|luajit|java|Rscript|R",
+  ].join("|"),
 )
 
 /**
@@ -678,32 +702,72 @@ const CWD_TOOL = versioned(
 type Options = { short?: string; long?: string[] }
 
 /**
- * The value of the option of `options` at `later[at]`, or null when the
- * word is not one of them: the rest of the word (`-fx`, `--file=x`), else
- * the next word (`-f x`, `--file x`). `skip` is 1 when the value is the
- * next word.
+ * The option at `later[at]`: `kind` names the set of `sets` it is in, with
+ * its value, the rest of the word (`-fx`, `--file=x`) or the next word
+ * (`-f x`, `--file x`), and `skip` is 1 when the value is the next word. A
+ * long option counts by any start of its name, as getopt and git take it.
+ * Each letter of a group of short options counts (`-nf x`). The kind is
+ * "flag" for an option of `flags`, which takes no value, "unknown" for any
+ * other option, and "operand" for a word that is not an option.
  */
-function optionAt(
+function optionOf(
   later: string[],
   at: number,
-  options: Options,
-): { value: string; skip: number } | null {
+  sets: [string, Options][],
+  flags: Options = {},
+): { kind: string; value: string; skip: number } {
   const word = later[at] ?? ""
-  const next = { value: later[at + 1] ?? "", skip: 1 }
+  const next = later[at + 1] ?? ""
+  if (!/^-./s.test(word)) return { kind: "operand", value: "", skip: 0 }
   const long = /^--([^=]+)(=(.*))?$/s.exec(word)
   if (long !== null) {
     const name = long[1] ?? ""
-    if (!(options.long ?? []).some((one) => one.startsWith(name))) return null
-    return long[2] === undefined ? next : { value: long[3] ?? "", skip: 0 }
+    for (const [kind, options] of sets) {
+      if (!(options.long ?? []).some((one) => one.startsWith(name))) continue
+      return long[2] === undefined
+        ? { kind, value: next, skip: 1 }
+        : { kind, value: long[3] ?? "", skip: 0 }
+    }
+    const flag = (flags.long ?? []).some((one) => one.startsWith(name))
+    return { kind: flag ? "flag" : "unknown", value: "", skip: 0 }
   }
-  if (!/^-[^-]/.test(word)) return null
-  const letter = word
-    .slice(1)
-    .split("")
-    .findIndex((one) => (options.short ?? "").includes(one))
-  if (letter < 0) return null
-  const rest = word.slice(letter + 2)
-  return rest === "" ? next : { value: rest, skip: 0 }
+  let kind = "flag"
+  for (let letter = 1; letter < word.length; letter += 1) {
+    const char = word[letter] ?? ""
+    const set = sets.find(([, options]) => (options.short ?? "").includes(char))
+    if (set !== undefined) {
+      const rest = word.slice(letter + 1)
+      return rest === ""
+        ? { kind: set[0], value: next, skip: 1 }
+        : { kind: set[0], value: rest, skip: 0 }
+    }
+    if (!(flags.short ?? "").includes(char)) kind = "unknown"
+  }
+  return { kind, value: "", skip: 0 }
+}
+
+/**
+ * True when the `sed` script `script` holds only commands that read and
+ * print: no `e` (it runs a command), no `w` or `W` (they write a file), no
+ * `r`, `a`, `i` or `c`, whose text runs to the end of the line, and no
+ * address or delimiter that the rule does not read (`\%x%`).
+ */
+function sedReadsOnly(script: string): boolean {
+  const address = String.raw`(?:[0-9]+(?:~[0-9]+)?|\$|/(?:\\[\s\S]|[^\\/\n])*/[IM]*)`
+  const step = new RegExp(
+    String.raw`[ \t\n;]*(?:${address}(?:[ \t]*,[ \t]*(?:${address}|[+~][0-9]+))?[ \t]*!?[ \t]*)?` +
+      String.raw`(?:[sy]([/|#,:@%])(?:\\[\s\S]|(?!\1)[^\\\n])*\1(?:\\[\s\S]|(?!\1)[^\\\n])*\1[gpiImM0-9]*` +
+      String.raw`|[dDgGhHlnNpPxz={}]|[qQ][0-9]*|[btT][ \t]*[A-Za-z0-9_]*|:[A-Za-z0-9_]+)`,
+    "y",
+  )
+  let at = 0
+  while (at < script.length) {
+    step.lastIndex = at
+    const match = step.exec(script)
+    if (match === null) return /^[ \t\n;]*$/.test(script.slice(at))
+    at += match[0].length
+  }
+  return true
 }
 
 /** An option value that reads code from the input of the program. */
@@ -723,15 +787,39 @@ type DataProgram = {
   runs?: Options
   blocks?: Options
   blockWord?: RegExp
-  code?: { options: Options; test: RegExp }
+  code?: { options: Options; runs: (code: string) => boolean }
+  /**
+   * With `strict`, the program takes only the options of `runs`, `code`,
+   * `values` (which take a value that holds no code) and `flags` (which take
+   * none), and any other option blocks: an option the rule does not know
+   * can take the next word, which then is not the code (`awk -v n=1 'x'`).
+   */
+  strict?: boolean
+  values?: Options
+  flags?: Options
+  /** The most operands: `uniq` writes its second one. */
+  operands?: number
 }
 const SED: DataProgram = {
   runs: { short: "f", long: ["file"] },
   code: {
     options: { short: "e", long: ["expression"] },
-    // The `e` command and the `e` flag of `s` run a command, and the `w`
-    // command and flag write a file (GNU sed).
-    test: /(^|[;{}\n0-9$/~,!])\s*[ewW](\s|;|$)|s(.)(?:\\.|(?!\3).)*\3(?:\\.|(?!\3).)*\3[a-zA-Z0-9]*[ew]/,
+    runs: (code) => !sedReadsOnly(code),
+  },
+  strict: true,
+  flags: {
+    short: "nErsuz",
+    long: [
+      "quiet",
+      "silent",
+      "regexp-extended",
+      "separate",
+      "unbuffered",
+      "null-data",
+      "posix",
+      "debug",
+      "sandbox",
+    ],
   },
 }
 const AWK: DataProgram = {
@@ -741,11 +829,17 @@ const AWK: DataProgram = {
   },
   code: {
     options: { short: "e", long: ["source"] },
-    test: /system\s*\(|\||@(include|load|namespace)|print[f]?[^;}]*>/,
+    // `system`, a pipe, a gawk directive (`@include`, `@f()`) and a print to
+    // a file (`print > "x"`) run a command or write a file.
+    runs: (code) => /system|[|@]|>(?!=)/.test(code),
   },
+  strict: true,
+  values: { short: "Fv", long: ["field-separator", "assign"] },
 }
 const LESS: DataProgram = {
   runs: { short: "k", long: ["lesskey-file", "lesskey-src"] },
+  // `-o` and `-O` write a log file.
+  blocks: { short: "oO", long: ["log-file", "LOG-FILE"] },
   blockWord: /^\+.*[!|#]/,
 }
 const DATA_PROGRAM = new Map<string, DataProgram>([
@@ -758,7 +852,6 @@ const DATA_PROGRAM = new Map<string, DataProgram>([
     "egrep",
     "fgrep",
     "wc",
-    "uniq",
     "cut",
     "tr",
     "rev",
@@ -770,7 +863,6 @@ const DATA_PROGRAM = new Map<string, DataProgram>([
     "cmp",
     "comm",
     "echo",
-    "printf",
     "ls",
     "basename",
     "dirname",
@@ -785,7 +877,31 @@ const DATA_PROGRAM = new Map<string, DataProgram>([
     "pbpaste",
   ].map((name): [string, DataProgram] => [name, {}]),
   ["sort", { blocks: { short: "o", long: ["compress-program", "output"] } }],
-  ["rg", { blocks: { long: ["pre"] } }],
+  ["rg", { blocks: { long: ["pre", "hostname-bin"] } }],
+  // `printf -v` sets a variable, as `PATH`.
+  ["printf", { blocks: { short: "v" } }],
+  [
+    "uniq",
+    {
+      strict: true,
+      operands: 1,
+      flags: {
+        short: "cdDiuz",
+        long: [
+          "count",
+          "repeated",
+          "all-repeated",
+          "ignore-case",
+          "unique",
+          "zero-terminated",
+        ],
+      },
+      values: {
+        short: "fsw",
+        long: ["skip-fields", "skip-chars", "check-chars", "group"],
+      },
+    },
+  ],
   ["less", LESS],
   ["more", LESS],
   ["sed", SED],
@@ -825,7 +941,72 @@ const GIT_LONG_RUNS = [
   "header-cmd",
   "access-hook",
   "open-files-in-pager",
+  "output",
 ]
+
+/**
+ * The subcommands of `git` that read and change the repository and run no
+ * command of their words. Each other one blocks: `config` sets a command,
+ * `checkout-index --prefix` and `apply` write files where they run,
+ * `instaweb` runs a server, and an alias of the config is its own setting.
+ */
+const GIT_DATA = new Set([
+  "add",
+  "annotate",
+  "bisect",
+  "blame",
+  "branch",
+  "cat-file",
+  "checkout",
+  "cherry",
+  "cherry-pick",
+  "clean",
+  "clone",
+  "commit",
+  "count-objects",
+  "describe",
+  "diff",
+  "difftool",
+  "fetch",
+  "fsck",
+  "gc",
+  "grep",
+  "help",
+  "log",
+  "ls-files",
+  "ls-remote",
+  "ls-tree",
+  "merge",
+  "merge-base",
+  "mergetool",
+  "mv",
+  "notes",
+  "pull",
+  "push",
+  "range-diff",
+  "rebase",
+  "reflog",
+  "remote",
+  "reset",
+  "restore",
+  "rev-list",
+  "rev-parse",
+  "revert",
+  "rm",
+  "shortlog",
+  "show",
+  "show-branch",
+  "show-ref",
+  "stash",
+  "status",
+  "submodule",
+  "switch",
+  "tag",
+  "var",
+  "version",
+  "whatchanged",
+  "worktree",
+])
 
 /** The global options of `git` that take the next word as their value. */
 const GIT_GLOBAL_VALUE: Options = {
@@ -858,9 +1039,11 @@ const GIT_SUBCOMMAND_RUNS: Record<string, Options | RegExp> = {
 /**
  * The builtins of a shell that change how a later command runs, in a way
  * the rule does not follow: an alias, a path for a name (`hash -p`), a
- * builtin from a file (`enable -f`), a command at a signal (`trap`).
+ * builtin from a file (`enable -f`), a command at a signal (`trap`), a
+ * variable from the input (`read PATH`) or a shell option (`set`).
  */
-const SHELL_CHANGE = /^(alias|hash|enable|trap|bind|complete)$/
+const SHELL_CHANGE =
+  /^(alias|hash|enable|trap|bind|complete|read|mapfile|readarray|getopts|set|shopt)$/
 
 /** The builtins of a shell that set the environment from their words. */
 const SHELL_SET = /^(export|declare|typeset|readonly|local)$/
@@ -914,8 +1097,8 @@ const LOAD_OPTION =
 const MOVE_WORD =
   /^(cd|pushd|popd|chdir|-C.*|--git-dir(=.*)?|--work-tree(=.*)?|--directory(=.*)?|--chdir(=.*)?|-exec|-execdir|-ok|-okdir)$/
 
-/** An environment word: a name, then `=`. */
-const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s
+/** An environment word: a name, then `=` or `+=`. */
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$/s
 
 /**
  * True when an environment word `word` before a program changes only how
@@ -954,18 +1137,30 @@ function redirects(part: string): {
   const outputs: string[] = []
   // After `<` or `>`: "op" until the file starts, then "file".
   let state = "none" as "none" | "op" | "file"
-  let input = false
+  let op = ""
+  let spaced = false
   let file = ""
   const end = () => {
-    if (input) inputs.push(...wordsOf(file))
-    else outputs.push(...wordsOf(file))
+    // `2>&1` and `>&-` copy or close a file descriptor. `>&x` writes `x`.
+    if (op.includes("&") && /^([0-9]+|-)$/.test(file)) {
+      // No file.
+    } else if (op.includes(">")) outputs.push(...wordsOf(file))
+    else inputs.push(...wordsOf(file))
     state = "none"
     file = ""
   }
   walkShell(part, (piece, quote) => {
     const plain = quote === null
     if (state === "op") {
-      if (plain && /^[<>& \t]$/.test(piece)) return
+      // `>>`, `>|`, `>&`, `<&` and `<>` (which writes too).
+      if (plain && !spaced && /^[<>&|]$/.test(piece)) {
+        op += piece
+        return
+      }
+      if (plain && /^[ \t]$/.test(piece)) {
+        spaced = true
+        return
+      }
       state = "file"
     }
     if (state === "file") {
@@ -980,16 +1175,51 @@ function redirects(part: string): {
       return
     }
     // The digits of a file descriptor before the redirect go with it.
-    text = `${text.replace(/[0-9]+$/, "")} `
+    text = `${text.replace(/(^|[ \t\n])[0-9]+$/, "$1")} `
     state = "op"
-    input = piece === "<"
+    op = piece
+    spaced = false
   })
   if (state === "file") end()
   return { words: wordsOf(text), inputs, outputs }
 }
 
-/** A file that a write may go to: a device of the terminal, or a file descriptor. */
-const WRITE_OK = /^(\/dev\/(null|stdout|stderr|tty)|&?[0-9]+|&-|-)$/
+/** A file that a write may go to: a device of the terminal. */
+const WRITE_OK = /^\/dev\/(null|stdout|stderr|tty)$/
+
+/**
+ * The words of an alias with no `!`, as git splits them (`split_cmdline`):
+ * at each blank outside quotes, with `'` and `"` quotes and a backslash
+ * outside single quotes. Null for a quote with no end, which git refuses.
+ */
+/** A blank of `isspace`, which splits an alias with no `!`. */
+const blank = (char: string) => /^[ \t\n\v\f\r]$/.test(char)
+
+function gitWords(text: string): string[] | null {
+  const words: string[] = []
+  let word = ""
+  let quote = ""
+  for (let at = 0; at < text.length; at += 1) {
+    let char = text[at] ?? ""
+    if (quote === "" && blank(char)) {
+      words.push(word)
+      word = ""
+      while (blank(text[at + 1] ?? "")) at += 1
+    } else if (quote === "" && (char === "'" || char === '"')) quote = char
+    else if (char === quote) quote = ""
+    else {
+      if (char === "\\" && quote !== "'") {
+        at += 1
+        if (at >= text.length) return null
+        char = text[at] ?? ""
+      }
+      word += char
+    }
+  }
+  if (quote !== "") return null
+  words.push(word)
+  return words
+}
 
 /** The value of an option word (`--file=x`), or null. */
 function valueOf(word: string): string | null {
@@ -1113,11 +1343,11 @@ function runShape(
         continue
       }
       if (name === "tee") {
-        if (
-          later.some((word) => !word.startsWith("-") && !WRITE_OK.test(word))
-        ) {
-          blocked = true
-        }
+        const end = later.indexOf("--")
+        const files = later.filter(
+          (word, at) => (end >= 0 && at > end) || !/^-./s.test(word),
+        )
+        if (files.some((word) => !WRITE_OK.test(word))) blocked = true
         continue
       }
       if (name === "git") {
@@ -1134,7 +1364,7 @@ function runShape(
         continue
       }
       if (SHELL.test(name)) {
-        shell(later, inputs, placeholder, depth)
+        shell(name, later, inputs, placeholder, depth)
         continue
       }
       if (INTERPRETER.test(name)) {
@@ -1143,15 +1373,17 @@ function runShape(
       }
       // Any other program can run a file that its words name. A word that
       // git fills from the work tree is its data (`tool %O %A %B`). It can
-      // also run a later word as a command (`op run -- make`), so a tool
-      // that reads code from the folder, an interpreter and a program that
-      // runs an unseen command count in any word.
+      // also run a later word as a command (`op run -- make`), so each part
+      // of a word can be a file it runs, and a tool that reads code from the
+      // folder, an interpreter and a program that runs an unseen command
+      // count in any part.
       for (const input of inputs) run(input)
       for (const word of later) {
         const value = valueOf(word)
         if (value !== null) run(value)
         else if (!word.startsWith("-") && !placeholderIn(word)) run(word)
         for (const one of word.split(/[ \t\n"'=,;:()<>|&{}]+/)) {
+          if (!one.startsWith("-") && !placeholderIn(one)) run(one)
           const base = one.split("/").at(-1) ?? ""
           if (CWD_TOOL.test(base) || INTERPRETER.test(base)) cwdCode = true
           if (SHELL.test(base)) cwdCode = true
@@ -1160,14 +1392,19 @@ function runShape(
       }
     }
   }
-  /** The words of `git` after its name: data, but some options run. */
+  /**
+   * The words of `git` after its name: data, in a subcommand of `GIT_DATA`,
+   * but some options run.
+   */
   const git = (later: string[]) => {
     let sub = ""
     let after: string[] = []
     for (let at = 0; at < later.length; at += 1) {
       const word = later[at] ?? ""
       if (word.startsWith("-c")) blocked = true
-      if (optionAt(later, at, { long: GIT_LONG_RUNS }) !== null) {
+      if (
+        optionOf(later, at, [["runs", { long: GIT_LONG_RUNS }]]).kind === "runs"
+      ) {
         blocked = true
       }
       if (sub !== "") continue
@@ -1177,75 +1414,109 @@ function runShape(
         continue
       }
       // A global option can take the next word (`--namespace x`).
-      at += optionAt(later, at, GIT_GLOBAL_VALUE)?.skip ?? 0
+      const global = optionOf(later, at, [["value", GIT_GLOBAL_VALUE]])
+      if (global.kind === "value") at += global.skip
     }
-    if (sub.startsWith("filter-") || sub.startsWith("remote-")) blocked = true
+    if (sub !== "" && !GIT_DATA.has(sub)) blocked = true
     const runs = GIT_SUBCOMMAND_RUNS[sub]
     if (runs instanceof RegExp) {
       if (after.some((word) => runs.test(word))) blocked = true
     } else if (runs !== undefined) {
       for (let at = 0; at < after.length; at += 1) {
-        if (optionAt(after, at, runs) !== null) blocked = true
+        if (optionOf(after, at, [["runs", runs]]).kind === "runs") {
+          blocked = true
+        }
       }
     }
   }
   /** The words of a data program after its name. */
   const dataProgram = (data: DataProgram, later: string[]) => {
     let codeOption = false
-    const code = (text: string) => {
-      if (data.code?.test.test(text) === true) blocked = true
-    }
+    const operands: string[] = []
+    const sets: [string, Options][] = [
+      ["runs", data.runs ?? {}],
+      ["code", data.code?.options ?? {}],
+      ["blocks", data.blocks ?? {}],
+      ["value", data.values ?? {}],
+    ]
+    let options = true
     for (let at = 0; at < later.length; at += 1) {
       const word = later[at] ?? ""
       if (data.blockWord?.test(word) === true) blocked = true
-      if (data.blocks !== undefined && optionAt(later, at, data.blocks)) {
-        blocked = true
-      }
-      const file =
-        data.runs === undefined ? null : optionAt(later, at, data.runs)
-      if (file !== null) {
-        codeOption = true
-        run(file.value)
-        at += file.skip
+      if (options && word === "--") {
+        options = false
         continue
       }
-      const text =
-        data.code === undefined ? null : optionAt(later, at, data.code.options)
-      if (text !== null) {
+      const option = options
+        ? optionOf(later, at, sets, data.flags)
+        : { kind: "operand", value: "", skip: 0 }
+      if (option.kind === "operand") operands.push(word)
+      else if (option.kind === "blocks") blocked = true
+      else if (option.kind === "unknown" && data.strict === true) blocked = true
+      else if (option.kind === "runs") {
         codeOption = true
-        code(text.value)
-        at += text.skip
-        continue
-      }
-      // With no option that gives the code, the first word is the code.
-      if (!word.startsWith("-") && !codeOption) {
+        run(option.value)
+      } else if (option.kind === "code") {
         codeOption = true
-        code(word)
+        if (data.code?.runs(option.value) === true) blocked = true
       }
+      at += option.skip
     }
+    // With no option that gives the code, the first operand is the code.
+    const code =
+      codeOption || data.code === undefined ? undefined : operands.shift()
+    if (code !== undefined && data.code?.runs(code) === true) blocked = true
+    if (operands.length > (data.operands ?? Infinity)) blocked = true
   }
-  /** The words of a shell after its name: its script, or its `-c` code. */
+  /**
+   * The words of a shell after its name: its options, then its script or
+   * its `-c` code, which is the first word after the options, wherever the
+   * `c` is (`bash -c -e 'x'`).
+   */
   const shell = (
+    name: string,
     later: string[],
     inputs: string[],
     placeholder: boolean,
     depth: number,
   ) => {
-    // `sh -s` and `-` read the code from the input.
-    if (later.includes("-")) blocked = true
-    if (later.some((word) => /^-[a-zA-Z]*s/.test(word))) blocked = true
-    if (later.some((word) => LOAD_OPTION.test(word))) blocked = true
-    const code = later.findIndex((word) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(word))
-    if (code >= 0) {
+    let command = false
+    let at = 0
+    for (; at < later.length; at += 1) {
+      const word = later[at] ?? ""
+      if (word === "--") {
+        at += 1
+        break
+      }
+      // `-` and `sh -s` read the code from the input.
+      if (word === "-") blocked = true
+      if (!/^[-+]./s.test(word)) break
+      if (LOAD_OPTION.test(word)) blocked = true
+      if (word.startsWith("--")) continue
+      for (const char of word.slice(1)) {
+        if (char === "c") command = true
+        // `fish -C` runs code before the script.
+        else if (char === "s" || (char === "C" && name.startsWith("fish"))) {
+          blocked = true
+        }
+        // `-o` and `-O` take the name of a shell option.
+        else if (char === "o" || char === "O") at += 1
+      }
+    }
+    const operands = later.slice(at)
+    if (command) {
       // The code is in the text: the rule reads it again. Each later word
       // can be a file that the code runs (`sh -c '. "$0"' x`).
       if (placeholder) blocked = true
-      const body = later[code + 1] === "--" ? code + 2 : code + 1
-      read(later[body] ?? "", depth + 1)
-      for (const word of later.slice(body + 1)) run(word)
+      read(operands[0] ?? "", depth + 1)
+      for (const word of operands.slice(1)) run(word)
       return
     }
-    script(later, inputs, placeholder)
+    // A script that starts with `-` runs after `--`, and the placeholder
+    // of `sh ./script %f` is data only with no option before the script.
+    if ((operands[0] ?? "").startsWith("-")) blocked = true
+    if (placeholder && at > 0) blocked = true
+    script(operands, inputs, placeholder)
   }
   /** The words of an interpreter after its name. */
   const interpreter = (
@@ -1255,8 +1526,11 @@ function runShape(
   ) => {
     if (later.includes("-")) blocked = true
     if (later.some((word) => LOAD_OPTION.test(word))) blocked = true
+    // An option can read code from the folder where it runs in a way the
+    // rule does not list (`node --run build`, `ruby -S rake`).
+    if (later.some((word) => /^-./s.test(word))) cwdCode = true
     const code = later.findIndex((word) =>
-      /^(-[a-zA-Z]*[cemp]|--eval|--command|--module|--print)$/.test(word),
+      /^(-[a-zA-Z]*[cemEp]|--eval|--command|--module|--print)$/.test(word),
     )
     if (code < 0) {
       script(later, inputs, placeholder)
@@ -1297,14 +1571,16 @@ function runShape(
       if (word === first || !placeholderIn(word)) run(word)
     }
   }
-  // Git runs an alias with no `!` as git, with words that it splits as a
-  // shell does.
-  const text = APPENDS_FILE.test(key)
-    ? `${command} %f`
-    : alias && !command.trimStart().startsWith("!")
-      ? `git ${command}`
-      : command
-  read(text, 0)
+  // Git runs an alias with no `!` as git, with words that it splits with no
+  // shell: no comment, no `;` and no line break end a command.
+  if (alias && !command.trimStart().startsWith("!")) {
+    const words = gitWords(command)
+    if (words === null || words.some((word) => MOVE_WORD.test(word))) {
+      blocked = true
+    } else git(words)
+    return { runs, cwdCode, blocked }
+  }
+  read(APPENDS_FILE.test(key) ? `${command} %f` : command, 0)
   return { runs, cwdCode, blocked }
 }
 

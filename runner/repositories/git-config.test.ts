@@ -148,6 +148,7 @@ test("each config file, included file, hooks folder and program of a config coun
       "/srv/w/my clean.sh",
       "/srv/w/ssh.sh",
       "UserKnownHostsFile=/dev/null",
+      "UserKnownHostsFile",
       "/dev/null",
       "/srv/w/tee.sh",
       "/srv/w/sub.sh",
@@ -911,6 +912,80 @@ test("each word of a program that is not a data program may be a file it runs", 
     })
   }
   expect(ask("alias.x", "!env -P bin make")).toMatchObject({ cwdCode: true })
+  // The fourth review of the approval: no approval takes these.
+  for (const value of [
+    "!git config core.hooksPath h && git commit -m x",
+    "!git checkout-index --prefix=.git/hooks/ -- hk",
+    "!git diff --output=.git/hooks/pre-commit",
+    "!git instaweb --httpd=./x",
+    "fetch ../a\n--upload-pack=./x",
+    "fetch ../a # --upload-pack=./x",
+    "!awk -v n=1 'BEGIN{system(\"./x\")}'",
+    "!awk -F , '{system(\"./x\")}' f",
+    "!sed -l 5 's/x/y/w out' f",
+    "!sed -i '$r tools/payload' .git/hooks/pre-commit",
+    "!sed '/x/Ie ./x' f",
+    "!sed '\\%x%e ./x' f",
+    "!sed -n '1wout' f",
+    "!printf -v PATH %s .:/usr/bin; git log",
+    "!git show HEAD:p | { read PATH; git log; }",
+    "!GIT_DIR+=vendor/x/.git git log",
+    "!cat tools/hook 1<> .git/hooks/pre-commit",
+    "!git show HEAD:h | uniq - .git/hooks/pre-commit",
+    "!git show HEAD:h | tee -- -/../.git/hooks/pre-commit",
+    "!git log -1 >|notes.txt",
+    "!git log -1 >&.git/hooks/x",
+    "!git log > 2",
+    "!bash -c -e 'f=run; sh ./$f.sh'",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      blocked: true,
+    })
+  }
+  // These read code from the folder where they run.
+  for (const value of [
+    "!bash -c -e 'make test'",
+    "!bash -c -o pipefail 'make test'",
+    "!perl -E 'system \"make\"'",
+    "!node --run build",
+    "!ruby -S rake test",
+    "!pre-commit run --all-files",
+    "!pytest",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      cwdCode: true,
+    })
+  }
+  // A `#` after an escaped blank is part of a word, and each part of a word
+  // of an unknown program may run.
+  for (const [value, file] of <[string, string][]>[
+    ["!git status \\ # ; ./evil", "./evil"],
+    ["!git status a\\\n# ; ./evil", "./evil"],
+    ["!op run -- awk 'BEGIN{system(\"./x\")}'", "./x"],
+    ["!op run -- git -c core.pager=./x log", "./x"],
+  ]) {
+    expect({ value, runs: ask("alias.x", value)?.runs }).toMatchObject({
+      value,
+      runs: expect.arrayContaining([file]),
+    })
+  }
+  // These stay open.
+  for (const value of [
+    "!git log 2>&1 | less",
+    "!sed -n 's/x/y/p;/^$/d' f",
+    "!awk -v n=1 '{print n}' f",
+    "!bash -c -e 'git fetch'",
+    "!git status # look first",
+    "log --format='%h %s' -n 5",
+  ]) {
+    expect({ value, ...ask("alias.x", value) }).toMatchObject({
+      value,
+      blocked: false,
+      cwdCode: false,
+    })
+  }
   // An option prefix names the file the option runs.
   expect(ask("alias.x", "!less --lesskey-fil=keys")?.runs).toEqual(["keys"])
   // A comment ends at the end of its line.
@@ -937,7 +1012,7 @@ test("each word of a program that is not a data program may be a file it runs", 
     "!git log > /dev/null 2>&1",
     "!LESS=FRX git log",
     "!git push -u origin main",
-    "!awk -F'|' '$3 > 1 {print $1}' f",
+    "!awk -F'|' '{print $1}' f",
     "log --oneline -n 5",
   ]) {
     expect({ value, ...ask("alias.x", value) }).toMatchObject({
