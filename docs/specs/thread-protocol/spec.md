@@ -268,7 +268,7 @@ A command is `{ id, thread, type, ... }`. The sender makes the id, a UUID. An ap
 | `pr.ready` | `repository` and `number`. The pull request leaves the draft state | New (tools for threads spec 5.9) |
 | `pr.fix` | `repository`, `number` and `on`, a boolean: auto-fix of the pull request on or off | New (tools for threads spec 5.9) |
 | `git.draft` | `kind`: `commit` or `pr`. For a commit, `paths`, the ticked paths. The answer comes in the session field `gitDraft` | New ([owner git spec 5.4](../owner-git/spec.md#54-the-draft)). The runner refuses it with `command_unknown` until owner git issue 04 |
-| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
+| `git.commit` | `paths` (one or more), `message` and `head`, the full id of `HEAD` that the owner saw. A message that is empty, longer than 65,536 characters or holds a NUL is refused with `command_invalid` and one sentence, such as "The message holds a NUL character, and git cannot store it." | New ([owner git spec 5.2](../owner-git/spec.md#52-the-commit)). Refused with `command_unknown` until owner git issue 02 |
 | `git.push` | `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 | `pr.create` | `title`, `body`, `draft` (a boolean) and `head` | New ([owner git spec 5.3](../owner-git/spec.md#53-the-push-and-the-pull-request)). Refused with `command_unknown` until owner git issue 03 |
 
