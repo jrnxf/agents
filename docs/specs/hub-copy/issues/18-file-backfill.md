@@ -1,6 +1,6 @@
 # Send the files of threads that the hub copied before the file sender
 
-Status: built in PR <N>. The first way: the `files` frame after `welcome`.
+Status: built in PR 993. The first way: the `files` frame after `welcome`.
 
 Spec: [the hub copy and the mailbox](../spec.md), section 5.10, and the owner's pick 6.1.5. Issue 17 sends a file only after the `ack` of the batch that names it.
 
