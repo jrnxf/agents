@@ -1,6 +1,16 @@
 # A committed file in a closed folder shows as uncommitted
 
-Status: open. Found in the security re-check of PR 826 (fix round 1), and left by its round 3 on purpose, because the fix is outside that round.
+Status: the branch view part is fixed. The new mark of the uncommitted view waits for the owner. Found in the security re-check of PR 826 (fix round 1), and left by its round 3 on purpose, because the fix is outside that round.
+
+## The fix and the measure
+
+The cause is confirmed. Before the fix, `readChanges` gave the branch row `uncommitted: true` for a committed new file and for a committed change in a folder at mode 644 or 000: 4 of 4 closed-folder tests failed with the right expectation. The row of the uncommitted view came from `uncountUnsearchable`, which turns the deleted row of git into an uncounted row.
+
+The runner now keeps the paths that `uncountUnsearchable` made for each diff. A branch row whose uncommitted row is one of them gets no `uncommitted` mark. The 4 tests pass.
+
+Left for the owner: the mark of the uncommitted view ("folder not readable"). It needs a new field on `PlaceFile` in `chat/protocol/session.ts`, and the protocol changes only with the owner's grant. Until then, the uncommitted view keeps its "not counted" row for the file.
+
+Comparable products: no data. Nobody measured what other git clients show for a path in a folder that git cannot search.
 
 Spec: [the screens of a thread](../spec.md), section 5.7. In the branch view, a grey dot marks a file that is not committed.
 

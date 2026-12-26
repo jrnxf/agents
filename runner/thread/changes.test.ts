@@ -175,7 +175,8 @@ describe("readChanges", () => {
 
   // Bug: a deleted row in a folder that the runner cannot search dropped.
   // So an agent could commit a change in a folder, close the folder, and
-  // the branch view hid the change that a push sends.
+  // the branch view hid the change that a push sends. Bug: a committed file
+  // in a closed folder got the not committed mark, though a push sends it.
   for (const mode of [0o644, 0o000]) {
     test.skipIf(process.getuid?.() === 0)(
       `the branch view keeps a committed change in a folder at mode ${mode.toString(8).padStart(3, "0")}`,
@@ -198,7 +199,6 @@ describe("readChanges", () => {
               added: 0,
               removed: 0,
               uncounted: true,
-              uncommitted: true,
             },
           ])
         } finally {
@@ -248,6 +248,7 @@ describe("readChanges", () => {
             removed: 0,
             uncounted: true,
           })
+          expect(changes?.branch?.files[0]?.uncommitted).toBeUndefined()
         } finally {
           chmodSync(join(folder, "sub"), 0o755)
         }
