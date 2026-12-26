@@ -1,6 +1,6 @@
 # The "needs you" mark of the summary
 
-Status: not built.
+Status: built in PR 1029.
 
 Wave 7. Spec: [thread protocol](../spec.md), section 5.18, and the owner's picks of 2026-12-21, second round (protocol question 7.8).
 
