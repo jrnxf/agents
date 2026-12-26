@@ -891,7 +891,7 @@ function postReplies(
     } catch {
       return fail("The reply approval closed without an answer.")
     }
-    const posted: { thread: string | null; url: string; resolved: boolean }[] =
+    const posted: { thread: string | null; url?: string; resolved: boolean }[] =
       []
     const result = (failed?: { index: number; message: string }) =>
       ok({
@@ -904,7 +904,7 @@ function postReplies(
       if (signal.aborted) {
         return result({ index, message: "The calling turn ended." })
       }
-      let url: string
+      let url: string | null
       try {
         url =
           one.thread === undefined
@@ -914,7 +914,12 @@ function postReplies(
         if (!(error instanceof GithubError)) throw error
         return result({ index, message: error.message })
       }
-      const entry = { thread: one.thread ?? null, url, resolved: false }
+      // A link that gh did not print is left out, never empty.
+      const entry = {
+        thread: one.thread ?? null,
+        ...(url === null ? {} : { url }),
+        resolved: false,
+      }
       posted.push(entry)
       // A thread that is resolved already stays as it is.
       if (one.thread !== undefined && owners.get(one.thread)?.resolved) {

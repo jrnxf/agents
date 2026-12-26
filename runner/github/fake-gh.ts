@@ -54,6 +54,8 @@ export type FakeGhState = {
    * `comment`.
    */
   failing?: string[]
+  /** `gh pr comment` posts and prints no link. */
+  commentNoLink?: boolean
 }
 
 export type FakeGhCall = {
@@ -237,9 +239,11 @@ async function main(args: string[]): Promise<number> {
       process.stderr.write("gh: Something went wrong\n")
       return 1
     }
-    process.stdout.write(
-      `https://github.com/acme/widgets/pull/${args[2]}#issuecomment-1\n`,
-    )
+    if (!state.commentNoLink) {
+      process.stdout.write(
+        `https://github.com/acme/widgets/pull/${args[2]}#issuecomment-1\n`,
+      )
+    }
     return 0
   }
   if (args[0] === "run" && args[1] === "rerun") return 0

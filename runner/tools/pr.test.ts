@@ -1416,3 +1416,19 @@ test("pr.rerun starts a skipped macOS job that needs the failed one with no card
   expect((await rerun).error).toContain("did not approve")
   expect(s.gh.calls().filter(({ args }) => args[1] === "rerun")).toHaveLength(0)
 })
+
+test("a comment that gh posts with no link reads as posted with an empty link", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+  s.gh.set(reviewState({ commentNoLink: true }))
+
+  const replied = call(s, id, "reply", {
+    number: 42,
+    replies: [{ body: "Pushed the fixes." }],
+  })
+  await answerCard(s, id, 0, "approve")
+
+  expect((await replied).value).toEqual({
+    posted: [{ thread: null, resolved: false }],
+  })
+})

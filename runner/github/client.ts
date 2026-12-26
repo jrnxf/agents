@@ -371,13 +371,16 @@ export type GithubClient = {
     resolved: boolean,
     signal?: AbortSignal,
   ): Promise<void>
-  /** Adds a comment to the conversation. Gives the link of the comment. */
+  /**
+   * Adds a comment to the conversation. Gives the link of the comment, or
+   * null when `gh` posted it and printed no link.
+   */
   comment(
     repository: Repository,
     number: number,
     body: string,
     signal?: AbortSignal,
-  ): Promise<string>
+  ): Promise<string | null>
   /** The check runs of the head commit of a pull request. */
   checkRuns(repository: Repository, number: number): Promise<CheckRunRef[]>
   /** The attempt and the status of a workflow run. */
@@ -1356,7 +1359,7 @@ export function makeGithubClient(
         .split("\n")
         .map((line) => line.trim())
         .findLast((line) => line.startsWith("https://github.com/"))
-      return url ?? ""
+      return url ?? null
     },
 
     async checkRuns(repository, number) {
