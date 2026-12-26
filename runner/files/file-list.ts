@@ -17,7 +17,7 @@
 //    After one trailing `/` is stripped, a path of git with an empty, `.`,
 //    `..` or `.git` part (in any case), a control or format character, or
 //    more than 4096 UTF-16 units, is dropped: an index that git did not
-//    write can hold such paths.
+//    write can hold such paths. So is a path that is not UTF-8.
 // 3. 25,000 paths at most, 8 MiB of git output at most, and 5s for git.
 // 4. One list for each folder, kept 10s.
 import {
@@ -272,12 +272,26 @@ async function lsFiles(
     child.exited,
   ])
   clearTimeout(timer)
-  const parts = Buffer.concat(chunks).toString("utf8").split("\0")
-  // The last part is the rest after the last NUL: empty, or a cut path.
-  parts.pop()
+  // A path on disk is bytes. Each path decodes on its own, and one that is
+  // not UTF-8 is dropped: decoded with loss, its row would show another name,
+  // or the name of another file that holds U+FFFD.
+  const strict = new TextDecoder("utf-8", { fatal: true })
+  const all = Buffer.concat(chunks)
+  const paths: string[] = []
+  // The rest after the last NUL is a cut path, so it is not read.
+  for (let at = 0, nul = all.indexOf(0); nul !== -1; nul = all.indexOf(0, at)) {
+    const raw = all.subarray(at, nul)
+    at = nul + 1
+    if (paths.length === FILE_LIST_MAX) break
+    try {
+      paths.push(strict.decode(raw))
+    } catch {
+      // Not UTF-8: no row.
+    }
+  }
   return {
     code,
-    paths: parts.slice(0, FILE_LIST_MAX),
+    paths,
     err,
     truncated,
     timedOut,
