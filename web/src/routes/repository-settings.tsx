@@ -20,10 +20,11 @@ import {
   appSettings,
   useAppSettings,
 } from "@/api/new-thread-ports"
-import { readsMacRunner, useRunnerSettings } from "@/api/runner-settings"
+import { readsMacRunner } from "@/api/runner-settings"
 import {
   NEEDS_NEWER_RUNNER,
   RunnerSettingsFailed,
+  useSavedRunnerSettings,
 } from "@/components/mac-settings"
 import { PageHeader } from "@/components/page"
 import { useRunnerView } from "@/components/runner-state"
@@ -110,7 +111,7 @@ const resumeChoices: readonly Choice<"default" | "on" | "off">[] = [
  */
 function ResumeRow({ repository }: { repository: string }) {
   const view = useRunnerView()
-  const { values, failed, retry, change } = useRunnerSettings()
+  const { values, failed, retry, change } = useSavedRunnerSettings()
   // The browser app has no runner, and a runner that does not answer gives
   // no settings (spec 5.14).
   if (!readsMacRunner || view.state !== "ok") return null

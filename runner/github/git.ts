@@ -108,6 +108,49 @@ const OFF_KEY_BYTES = 82
 export const TOO_MANY_HOOKS =
   "The git config of this folder names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
+/** The refusal when the off keys of the filter drivers cause it. */
+export const TOO_MANY_FILTERS =
+  "The git config of this folder names more filter drivers, or longer filter driver names, than the runner can turn off. Remove the `filter.*` keys that you do not need."
+
+/** The refusal when the hook and the filter off keys both take room. */
+export const TOO_MANY_HOOKS_AND_FILTERS =
+  "The git config of this folder names more hooks and filter drivers than the runner can turn off. Remove the `hook.*` and `filter.*` keys that you do not need."
+
+/**
+ * The longest single environment entry that Linux takes in an exec
+ * (`MAX_ARG_STRLEN`, 32 pages of 4 KiB). One longer entry fails the exec
+ * with `E2BIG`, whatever the total.
+ */
+const ENTRY_LIMIT_BYTES = 128 * 1024
+
+/**
+ * The refusal for an exec that failed with `E2BIG` while `env` held the
+ * off keys of hooks (`hook.*`) and filter drivers (`filter.*`). It names
+ * the set that the owner must shrink: the set of an entry over
+ * `ENTRY_LIMIT_BYTES`, else the set that takes nine tenths of the room or
+ * more, else both. Each entry is `name=value` and a NUL.
+ */
+export function offKeysRefusal(env: Record<string, string | undefined>) {
+  let hooks = 0
+  let filters = 0
+  for (const [name, key] of Object.entries(env)) {
+    const count = /^GIT_CONFIG_KEY_(\d+)$/.exec(name)?.[1]
+    if (count === undefined || key === undefined) continue
+    const hook = key.startsWith("hook.")
+    if (!hook && !key.startsWith("filter.")) continue
+    const entry = name.length + Buffer.byteLength(key) + 2
+    if (entry > ENTRY_LIMIT_BYTES)
+      return hook ? TOO_MANY_HOOKS : TOO_MANY_FILTERS
+    const value = env[`GIT_CONFIG_VALUE_${count}`] ?? ""
+    const bytes = entry + name.length + 2 + Buffer.byteLength(value) + 2
+    if (hook) hooks += bytes
+    else filters += bytes
+  }
+  if (filters >= 9 * hooks) return TOO_MANY_FILTERS
+  if (hooks >= 9 * filters) return TOO_MANY_HOOKS
+  return TOO_MANY_HOOKS_AND_FILTERS
+}
+
 /**
  * The hook names of the output of `HOOK_LIST`, read chunk by chunk, so the
  * runner holds each distinct name once and never the whole output. `end`
@@ -295,9 +338,10 @@ async function gitOnce(
       throw new GitError("The calling turn ended.")
     }
     if (error instanceof MissingTool) throw new GitError(error.message)
-    // The keys of `hooksOff` passed the room that an exec gives.
+    // The off keys of hooks or filter drivers passed the room that an exec
+    // gives: 1 MiB on macOS, a quarter of the stack limit on Linux (6 MiB at most).
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
-      throw new GitError(TOO_MANY_HOOKS)
+      throw new GitError(offKeysRefusal(env))
     }
     throw new GitError("git cannot start in the folder of this thread.")
   }
@@ -591,6 +635,42 @@ async function copyObjects(
   }
 }
 
+/**
+ * The last push of the runner of each branch, by the git common dir and the
+ * branch: the pushed commit, and the commit of `refs/remotes/origin/<branch>`
+ * before the push, or null. A push by URL writes no remote ref (see
+ * `setUpstream`), so the changes read counts the commits ahead from the
+ * pushed commit until a fetch moves the remote ref. A runner that restarts
+ * forgets each push, and counts from the remote ref again.
+ */
+const pushedHeads = new Map<string, { sha: string; remote: string | null }>()
+
+/**
+ * The commit of the last push of `branch` by the runner, while the remote
+ * ref is still at `remote` (its commit, or null with no ref), else null.
+ */
+export function pushedHead(
+  commonDir: string,
+  branch: string,
+  remote: string | null,
+): string | null {
+  const pushed = pushedHeads.get(`${commonDir}\0${branch}`)
+  return pushed !== undefined && pushed.remote === remote ? pushed.sha : null
+}
+
+/** Each listener of a runner push, with the common git folder it pushed from. */
+const pushListeners = new Set<(commonDir: string) => void>()
+
+/**
+ * Calls `listener` after each runner push, with its common git folder. A
+ * push writes no ref, so no watcher of the git folder sees it, and the
+ * changes view reads its new ahead count through this. Returns the stop.
+ */
+export function onPush(listener: (commonDir: string) => void): () => void {
+  pushListeners.add(listener)
+  return () => pushListeners.delete(listener)
+}
+
 export async function pushBranch(request: Push) {
   const { folder, branch, signal } = request
   if (!isBranchName(branch)) {
@@ -655,7 +735,31 @@ export async function pushBranch(request: Push) {
         `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then try again.`,
       )
     }
+    // The remote ref as the last fetch left it: a fetch that moves it
+    // later ends the use of the pushed commit for the count.
+    const tracking = await git(
+      folder,
+      [
+        "for-each-ref",
+        "--format=%(refname)%09%(objectname)",
+        `refs/remotes/origin/${branch}`,
+      ],
+      { signal },
+    )
     await push(bare, request, sha)
+    const commonDir = paths.out.split("\n")[1] ?? ""
+    if (tracking.code === 0 && commonDir !== "") {
+      // The pattern matches the refs below the name too, as the read of
+      // the changes does (`refsOf`): only the exact ref counts.
+      const exact = tracking.out
+        .split("\n")
+        .find((line) => line.startsWith(`refs/remotes/origin/${branch}\t`))
+      pushedHeads.set(`${commonDir}\0${branch}`, {
+        sha,
+        remote: exact?.split("\t")[1] ?? null,
+      })
+      for (const listener of pushListeners) listener(commonDir)
+    }
   } finally {
     // Cleanup must not hide a push error or strand a successful push.
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
@@ -894,27 +998,58 @@ function fileValues(out: string): string[] {
  * and empty part resolved. A path that is absolute, that leaves the work
  * tree, that is the top itself (`.`, `sub/..`), or that is in the top
  * `.git` (`.git/x`, also `.GIT/x`, as a Mac disk ignores case) goes to
- * `refused` as written. Both lists are empty when the file is missing or
- * git fails.
+ * `refused` as written, and so does a path that is not UTF-8. Both lists
+ * are empty when the file is missing or git fails.
  */
 export async function submodulePaths(
   top: string,
 ): Promise<{ paths: string[]; refused: string[] }> {
-  const done = await git(top, [
-    "config",
-    "--file",
-    join(top, ".gitmodules"),
-    "--null",
-    "--get-regexp",
-    "^submodule\\..*\\.path$",
-  ]).catch(() => null)
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const done = await git(
+    top,
+    [
+      "config",
+      "--file",
+      join(top, ".gitmodules"),
+      "--null",
+      "--get-regexp",
+      "^submodule\\..*\\.path$",
+    ],
+    {
+      onStdout: (chunk) => {
+        size += chunk.length
+        if (size <= OUTPUT_TAIL_BYTES) chunks.push(chunk)
+      },
+    },
+  ).catch(() => null)
   const paths: string[] = []
   const refused: string[] = []
-  if (done?.code !== 0) return { paths, refused }
-  for (const entry of done.out.split("\0")) {
-    const end = entry.indexOf("\n")
-    const value = end === -1 ? "" : entry.slice(end + 1)
-    if (value === "") continue
+  // A longer output is cut, as `gitOnce` cuts one, so it counts as a fail.
+  if (done?.code !== 0 || size > OUTPUT_TAIL_BYTES) return { paths, refused }
+  // A path on disk is bytes. Each value decodes on its own, and one that is
+  // not UTF-8 goes to `refused`: decoded with loss, it would name another
+  // folder. The key (`submodule.<name>.path`) only labels the entry, so a
+  // name that is not UTF-8 keeps a good path.
+  // `ignoreBOM` keeps a leading U+FEFF: dropped, the path would name
+  // another folder.
+  const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  const loose = new TextDecoder("utf-8", { ignoreBOM: true })
+  const bytes = Buffer.concat(chunks)
+  for (let at = 0; at < bytes.length;) {
+    const nul = bytes.indexOf(0, at)
+    const raw = bytes.subarray(at, nul === -1 ? bytes.length : nul)
+    at = nul === -1 ? bytes.length : nul + 1
+    // Each entry is `key\nvalue`, or only `key` for a key with no value.
+    const end = raw.indexOf(0x0a)
+    if (end === -1 || end === raw.length - 1) continue
+    let value: string
+    try {
+      value = strict.decode(raw.subarray(end + 1))
+    } catch {
+      refused.push(loose.decode(raw.subarray(end + 1)))
+      continue
+    }
     const parts: string[] = []
     for (const part of value.split("/")) {
       if (part === "" || part === ".") continue

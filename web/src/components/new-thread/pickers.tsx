@@ -40,6 +40,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { WorkflowLine } from "@/components/workflow-line"
 import { useFocusAfterList } from "@/hooks/use-focus-after-list"
+import { effortName, effortShown, modelShown } from "@/lib/picker-faces"
 import { AUTO } from "@/lib/thread-defaults"
 import { cn } from "@/lib/utils"
 
@@ -352,44 +353,6 @@ export function RepositoryPicker({
       </ComboboxPopup>
     </Combobox>
   )
-}
-
-export const effortName = (effort: Effort) =>
-  `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`
-
-/**
- * The text of the model picker: the model, or with Auto the model that the
- * router picked, else "Auto". `pick` is the pick of the router once it
- * answers with a model of its own.
- */
-export function modelShown(value: string, pick: ApiModelPick | null): string {
-  if (value !== AUTO) return modelLabel(value)
-  return pick === null ? "Auto" : modelLabel(pick.model)
-}
-
-/**
- * The face of the effort picker: a menu, or with Auto a fixed label, as the
- * router picks the effort too. Null: the agent has no effort to pick.
- */
-export type EffortFace = { fixed: boolean; label: string }
-
-export function effortShown(
-  efforts: readonly Effort[],
-  value: Effort | null,
-  auto: boolean,
-  routed: ApiModelPick | null,
-): EffortFace | null {
-  if (efforts.length === 0) return null
-  if (auto) {
-    return {
-      fixed: true,
-      label:
-        routed !== null && !routed.fallback
-          ? effortName(routed.effort)
-          : "Auto",
-    }
-  }
-  return { fixed: false, label: value === null ? "Default" : effortName(value) }
 }
 
 /**

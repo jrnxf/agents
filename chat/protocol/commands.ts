@@ -244,8 +244,16 @@ export const gitCommitSchema = z.looseObject({
   paths: z.array(z.string().min(1)).min(1).max(PLACE_FILES_CAP),
   message: z
     .string()
-    .max(COMMIT_MESSAGE_MAX)
-    .regex(/\S/, "The message is empty."),
+    .max(
+      COMMIT_MESSAGE_MAX,
+      `The message is longer than ${COMMIT_MESSAGE_MAX} characters.`,
+    )
+    .regex(/\S/, "The message is empty.")
+    // Git cannot store a NUL in a commit message: `commit-tree` fails.
+    .refine(
+      (message) => !message.includes("\0"),
+      "The message holds a NUL character, and git cannot store it.",
+    ),
   /** The full id of `HEAD` that the owner saw. */
   head: commitShaSchema,
 })
@@ -301,15 +309,29 @@ export const commandSchema = z.discriminatedUnion("type", [
   prCreateSchema,
 ])
 
-/** An invalid answer reaches the owner in the question card. */
+/**
+ * The sentence of a refused command. An invalid answer reaches the owner in
+ * the question card, and an invalid commit message in the commit box.
+ */
 export function commandErrorMessage(body: unknown, error: z.ZodError): string {
-  if (
-    typeof body !== "object" ||
-    body === null ||
-    !("type" in body) ||
-    body.type !== "question.answer"
-  )
+  if (typeof body !== "object" || body === null || !("type" in body)) {
     return error.message
+  }
+  if (body.type === "git.commit") {
+    // A message that a rule of the schema refuses gets the sentence of that
+    // rule, not the JSON. A missing message or one of another type has no
+    // sentence: the app never sends one.
+    const message = error.issues.find(
+      (issue) =>
+        issue.path.length === 1 &&
+        issue.path[0] === "message" &&
+        (issue.code === "custom" ||
+          issue.code === "too_big" ||
+          issue.code === "invalid_format"),
+    )
+    return message?.message ?? error.message
+  }
+  if (body.type !== "question.answer") return error.message
   const length = error.issues.find(
     (issue) => issue.code === "custom" && issue.path.at(-1) === "text",
   )
@@ -385,6 +407,13 @@ export const REFUSAL = {
    * the Mac sets a mark (runner rule 9).
    */
   folderUntrusted: "folder_untrusted",
+  /**
+   * A trust mark covers the folder of the thread, but the folder fails the
+   * trust check, such as a folder that another user can write. The message
+   * names the cause. A new mark would not help, so the Mac shows the text
+   * and asks for no trust (runner issue 43).
+   */
+  folderCheckFailed: "folder_check_failed",
   /** The folder of the thread is not a folder on the Mac. */
   folderMissing: "folder_missing",
   /**

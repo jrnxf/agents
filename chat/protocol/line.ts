@@ -170,6 +170,37 @@ export const lineMachineSchema = z.looseObject({
 })
 export type LineMachine = z.infer<typeof lineMachineSchema>
 
+/**
+ * One runner of `GET /v1/runners` on the hub, for Machines (hub copy spec
+ * 5.12): each runner that ever opened a line. `removed`: the owner removed
+ * it, and it has not paired again. Its copy stays readable until the owner
+ * deletes it with `DELETE /v1/runners/:id/copy` (spec 5.9).
+ */
+export const hubRunnerSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  /** The protocol version of its last line. */
+  version: z.number().int(),
+  /** Its line is open now. */
+  open: z.boolean(),
+  /** When the hub last heard from it, in ms. */
+  heardAt: z.number(),
+  removed: z.boolean(),
+  /** The count of the copies of its threads that are not gone. */
+  threads: z.number().int().nonnegative(),
+  /** The count of its commands that wait in the mailbox. */
+  waiting: z.number().int().nonnegative(),
+  /** Its last `machine` frame, or null for none. */
+  machine: lineMachineSchema.nullable(),
+})
+export type HubRunner = z.infer<typeof hubRunnerSchema>
+
+/** The answer of `GET /v1/runners`. */
+export const hubRunnerListSchema = z.looseObject({
+  runners: z.array(hubRunnerSchema),
+})
+export type HubRunnerList = z.infer<typeof hubRunnerListSchema>
+
 // --- Hub to runner ----------------------------------------------------------
 
 /** The answer of the hub to `hello`. */
