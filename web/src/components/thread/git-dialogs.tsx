@@ -43,6 +43,9 @@ export type SendGit = (command: Command) => Promise<CommandAnswer>
  */
 export type SentState = "accepted" | "waiting"
 
+/** Takes a waiting command back out of the mailbox of the hub. */
+export type TakeBack = (command: string) => Promise<void>
+
 const HOOKS_LINE =
   "Repository hooks do not run for an owner commit. An agent can edit them. CI runs your checks after the push."
 const UNSIGNED_LINE = "This commit is not signed."
@@ -86,6 +89,7 @@ function useAsk(
   thread: string,
   send: SendGit,
   body: () => { kind: "commit" | "pr"; paths?: string[] },
+  takeBack: TakeBack | undefined,
 ) {
   const [asked, setAsked] = React.useState<string | null>(null)
   const [refused, setRefused] = React.useState(false)
@@ -114,11 +118,16 @@ function useAsk(
     }).then(
       (answer) => {
         if (answer.state === "refused") setRefused(true)
-        else if (answer.state === "waiting") setAway(true)
+        else if (answer.state === "waiting") {
+          // A draft that runs when the Mac wakes has no reader: take it
+          // back, so the Mac makes no model call for it.
+          setAway(true)
+          takeBack?.(id).catch(() => {})
+        }
       },
       () => setRefused(true),
     )
-  }, [thread, send, body])
+  }, [thread, send, body, takeBack])
   const first = React.useRef(false)
   React.useEffect(() => {
     if (first.current) return
@@ -200,6 +209,7 @@ function messageOf(draft: GitDraft): string {
 
 function CommitForm({
   thread,
+  takeBack,
   files: liveFiles,
   more,
   head: liveHead,
@@ -215,7 +225,8 @@ function CommitForm({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  onDone: (state: SentState) => void
+  takeBack?: TakeBack
+  onDone: (state: SentState, command: string) => void
 }) {
   // The files and the head the owner looks at: a later change makes the
   // runner refuse with head_moved, so the commit holds what was reviewed.
@@ -238,7 +249,12 @@ function CommitForm({
     () => ({ kind: "commit" as const, paths }),
     [paths],
   )
-  const { asked, refused, away, late, ask } = useAsk(thread, send, body)
+  const { asked, refused, away, late, ask } = useAsk(
+    thread,
+    send,
+    body,
+    takeBack,
+  )
   const state = useDraft(draft, asked, refused, away, late)
   const [message, setMessage] = React.useState("")
   // The ask whose text is in the box: a new ready draft fills it once.
@@ -256,8 +272,9 @@ function CommitForm({
     if (!canCommit) return
     setPending(true)
     setFailure(null)
+    const command = crypto.randomUUID()
     send({
-      id: crypto.randomUUID(),
+      id: command,
       thread,
       type: "git.commit",
       paths,
@@ -267,7 +284,7 @@ function CommitForm({
       .then(
         (answer) => {
           if (answer.state === "refused") setFailure(answer.reason.message)
-          else onDone(answer.state)
+          else onDone(answer.state, command)
         },
         (error: unknown) => setFailure(errorText(error)),
       )
@@ -340,7 +357,7 @@ function CommitForm({
           state={state}
           onAgain={ask}
           away={away}
-          canAgain={paths.length > 0 && waits === null}
+          canAgain={paths.length > 0 && waits === null && !away}
         />
       </div>
       <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -382,16 +399,17 @@ export function CommitDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
+  takeBack?: TakeBack
   /** The command went: the runner took it, or it waits in the mailbox. */
-  onSent?: (state: SentState) => void
+  onSent?: (state: SentState, command: string) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-commit-dialog" className="sm:max-w-lg">
         <CommitForm
           {...form}
-          onDone={(state) => {
-            onSent?.(state)
+          onDone={(state, command) => {
+            onSent?.(state, command)
             onOpenChange(false)
           }}
         />
@@ -404,6 +422,7 @@ export function CommitDialog({
 
 function PullRequestForm({
   thread,
+  takeBack,
   head: liveHead,
   base,
   branch,
@@ -419,11 +438,17 @@ function PullRequestForm({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
-  onDone: (state: SentState) => void
+  takeBack?: TakeBack
+  onDone: (state: SentState, command: string) => void
 }) {
   const [head] = React.useState(liveHead)
   const body = React.useCallback(() => ({ kind: "pr" as const }), [])
-  const { asked, refused, away, late, ask } = useAsk(thread, send, body)
+  const { asked, refused, away, late, ask } = useAsk(
+    thread,
+    send,
+    body,
+    takeBack,
+  )
   const state = useDraft(draft, asked, refused, away, late)
   const [title, setTitle] = React.useState("")
   const [text, setText] = React.useState("")
@@ -443,8 +468,9 @@ function PullRequestForm({
     if (!canCreate) return
     setPending(true)
     setFailure(null)
+    const command = crypto.randomUUID()
     send({
-      id: crypto.randomUUID(),
+      id: command,
       thread,
       type: "pr.create",
       title: title.trim(),
@@ -455,7 +481,7 @@ function PullRequestForm({
       .then(
         (answer) => {
           if (answer.state === "refused") setFailure(answer.reason.message)
-          else onDone(answer.state)
+          else onDone(answer.state, command)
         },
         (error: unknown) => setFailure(errorText(error)),
       )
@@ -499,7 +525,7 @@ function PullRequestForm({
           state={state}
           onAgain={ask}
           away={away}
-          canAgain={waits === null}
+          canAgain={waits === null && !away}
         />
       </div>
       <label htmlFor={switchId} className="flex items-center gap-2 text-sm">
@@ -537,16 +563,17 @@ export function PullRequestDialog({
   draft: GitDraft | undefined
   waits: string | null
   send: SendGit
+  takeBack?: TakeBack
   /** The command went: the runner took it, or it waits in the mailbox. */
-  onSent?: (state: SentState) => void
+  onSent?: (state: SentState, command: string) => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-slot="git-pr-dialog" className="sm:max-w-lg">
         <PullRequestForm
           {...form}
-          onDone={(state) => {
-            onSent?.(state)
+          onDone={(state, command) => {
+            onSent?.(state, command)
             onOpenChange(false)
           }}
         />
