@@ -60,6 +60,8 @@ function branch() {
         const text = state.files.get(path)
         return text === undefined ? null : new TextEncoder().encode(text)
       }),
+    exists: async (_r: string, _c: string, paths: readonly string[]) =>
+      paths.map((path) => state.files.has(path)),
   }
   function push(commit: string, profile: string) {
     state.commit = commit.repeat(40)

@@ -19,13 +19,14 @@ import {
 } from "@jrnxf/tiller/chat/protocol"
 
 import { ASLEEP_ID } from "./fixtures/asleep"
+import { OWNER_GIT_ASLEEP_ID } from "./fixtures/owner-git"
 import { problem, type FakeModule } from "./http"
 import { threadModule } from "./thread"
 
 import type { FakeStore } from "./store"
 
 /** The threads whose Mac sleeps. */
-const ASLEEP = new Set([ASLEEP_ID])
+const ASLEEP = new Set([ASLEEP_ID, OWNER_GIT_ASLEEP_ID])
 
 /** How long a command waits at the hub, then how long the send takes. */
 const WAIT_MS = 6000
