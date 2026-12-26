@@ -2165,6 +2165,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * on that time, so a new time at each start would push "Failed" again.
    */
   function markCheckFailed() {
+    // A good start of an idle thread stores the mark `idle` with a new
+    // time, which ends a row of failed starts: a failed start after it is a
+    // new fact. A mark from before the last `restart.failed` entry, as when
+    // its write failed, ends nothing.
+    const before = stateMark
     if (stateMark?.name !== "failed") {
       stateMark = { name: "failed", since: store.now() }
     }
@@ -2182,7 +2187,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       const last = store
         .log(thread)
         ?.entries.findLast((entry) => entry.event.type !== "thread.update")
-      if (last === undefined || last.event.type === "restart.failed") return
+      const rowGoesOn =
+        last?.event.type === "restart.failed" &&
+        (before === null || before.name === "failed" || before.since <= last.at)
+      if (last === undefined || rowGoesOn) return
       let lane = store.lane(thread)
       if (lane.staged > 0) {
         lane.abort()
