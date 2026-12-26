@@ -25,6 +25,8 @@ import type {
   ApprovalReply,
   DriverChoice,
   DriverModes,
+  SecretAsk,
+  SecretReply,
   ToolServerAccess,
 } from "../queue/types"
 import type { Repositories } from "../repositories/list"
@@ -148,6 +150,22 @@ export type AutomationAccess = {
   ): Promise<boolean>
 }
 
+/** What `chat.request_secret` needs of the runner (secret prompt spec 5.3). */
+export type SecretAccess = {
+  /**
+   * Opens a secret card in the thread, during its turn. It resolves with the
+   * paths of the files, or a decline. It rejects with `AskRefused` when the
+   * card may not open, and with another error when the turn ended or the
+   * signal aborted: the card then closes as `cancelled`.
+   */
+  ask(
+    thread: string,
+    turn: string,
+    request: SecretAsk,
+    signal: AbortSignal,
+  ): Promise<SecretReply>
+}
+
 /** The part of the runner core that the tools read and drive. */
 export type ToolRunner = {
   /** The id of the runner. */
@@ -192,6 +210,8 @@ export type ToolRunner = {
   shows: ShowAccess
   /** The automations, or null for a runner that can have no hub. */
   automations: AutomationAccess | null
+  /** The secret cards (secret prompt spec 5.3). */
+  secrets: SecretAccess
   /** The folders of the Mac that the runner knows. */
   repositories: Pick<Repositories, "list" | "trusted">
 }
