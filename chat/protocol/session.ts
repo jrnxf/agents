@@ -339,6 +339,31 @@ export type Draft = {
 }
 
 /**
+ * The options that one message gives to its turn, in place of those of the
+ * thread. The thread keeps its own for the next turn. A model with no
+ * effort runs at the default effort of the model.
+ */
+export type TurnOptions = {
+  model?: string
+  effort?: string
+  permissionMode?: string
+}
+
+/**
+ * How the turn of a message starts, when it does not start as the turns of
+ * its thread do (thread protocol spec 5.2). A run of an automation sets it.
+ */
+export type TurnSetup = {
+  /**
+   * `fresh`: the turn starts a new session of the provider, so the agent
+   * sees no turn before it. The log of the thread goes on, and a later
+   * message goes on in the new session.
+   */
+  session?: "fresh"
+  options?: TurnOptions
+}
+
+/**
  * A message that waits for its turn. It is not in the transcript and has no
  * cursor, so each `session` frame gives the whole list.
  *
@@ -367,7 +392,7 @@ export type QueuedDraft = {
   draftId?: string
   attachments?: AttachmentRef[]
   notes?: Note[]
-}
+} & TurnSetup
 
 /**
  * A message of the user in the transcript. `draftId` is the id of the draft
@@ -388,6 +413,9 @@ export type QueuedDraft = {
  * One kind is the owner's words: `device`, a message that the owner sent
  * through the hub from one of their devices (hub copy spec 6.1.4). A screen
  * shows it as the owner's message, with the device ("From your phone").
+ *
+ * `session` and `options` are those of the command, so a retry and a restart
+ * start the turn the same way.
  */
 export type UserMessageEvent = {
   type: "user.message"
@@ -398,7 +426,7 @@ export type UserMessageEvent = {
   notes?: Note[]
   command?: string
   from?: MessageFrom
-}
+} & TurnSetup
 
 /** A message that a tool of another thread sent. */
 export type ThreadFrom = {

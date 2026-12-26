@@ -13,6 +13,7 @@ import { actReminder } from "../automations/act-reminder"
 import { actRun } from "../automations/act-run"
 import { publishAutomationChange } from "../automations/changes"
 import { defaultLimits, type AutomationLimits } from "../automations/limits"
+import { LATE_AFTER_MS, trackRunIn, type Tracked } from "../automations/track"
 import { dueTimesUntil, nextDueTimes } from "../automations/trigger"
 import {
   addExpireJobIn,
@@ -56,9 +57,6 @@ const DAY = 24 * HOUR
 
 /** A run starts at most this long after its due time (spec 5.3). */
 export const CATCH_UP_MS = 12 * HOUR
-
-// A fire later than this has a late mark.
-const LATE_AFTER_MS = MINUTE
 
 // The queue reads the clock of the database, so a job can come a moment
 // before its time on the clock of the service.
@@ -144,13 +142,10 @@ const expirePayload = z.object({ id: z.uuid(), run: z.uuid() })
 const actOfKind: AutomationAct = (tx, fire) =>
   fire.automation.kind === "run" ? actRun(tx, fire) : actReminder(tx, fire)
 
-const neverStarted = {
-  code: "never_started",
-  message: "The command left the hub, and the run did not start.",
-}
-
 /** What to do after the commit. */
 type Effects = {
+  /** The history changed, whatever the work says. */
+  changed?: boolean
   mailbox: { runner: string; thread: string }[]
   /** At most one: a fire can find two misses of one outage. */
   push?: Notification
@@ -221,7 +216,7 @@ async function inWork(
     if (automation === null) return false
     return work({ tx, now, automation, effects, upSince: deps.upSince })
   })
-  if (changed) publishAutomationChange()
+  if (changed || effects.changed) publishAutomationChange()
   for (const { runner, thread } of effects.mailbox) {
     deps.onMailboxChange?.(runner, thread)
   }
@@ -441,37 +436,27 @@ async function stopOf(
 }
 
 /**
- * Finds where an open run is, and ends one that can no longer start. A
- * command that waited for more than 12h comes back here, and its run becomes
- * a missed due time. A refused command fails its run.
- * - held: the command waits for the runner still.
- * - works: the runner has it, or it waits on the owner.
- * - ended: the run has an end.
+ * Finds where an open run is (`trackRunIn`), and ends one that can no longer
+ * start. A command that waited for more than 12h comes back here, and its run
+ * becomes a missed due time.
  */
 async function settleCommand(
   work: Work,
   row: AutomationRunRow,
-): Promise<"held" | "works" | "ended"> {
+): Promise<Tracked["state"]> {
   const { tx, now, automation, effects } = work
-  if (row.outcome !== null && row.outcome !== "waits") return "ended"
-  if (row.outcome === "waits" || row.startedAt !== null) return "works"
-  if (row.command === null) return "works"
-  const command = await readCommandIn(tx, row.command)
-  const old = now.getTime() - row.dueAt.getTime() >= CATCH_UP_MS
-  if (command === null) {
-    // The runner took it, and the run tracker sets the start soon. A row can
-    // also go with no receipt, as with the copy of a removed runner. Such a
-    // run must not stop the automation for good.
-    if (!old) return "works"
-    await failRunIn(tx, row.id, neverStarted, now)
-    return "ended"
+  const { state, changed, removed } = await trackRunIn(tx, row, now)
+  if (changed) effects.changed = true
+  const command =
+    row.command === null || state === "works"
+      ? null
+      : await readCommandIn(tx, row.command)
+  if (removed && row.thread !== null && automation.runner !== null) {
+    effects.mailbox.push({ runner: automation.runner, thread: row.thread })
   }
-  const { runner, refusal } = command
-  if (refusal !== null) {
-    await failRunIn(tx, row.id, refusal, now)
-    return "ended"
-  }
-  if (!old) return "held"
+  if (state !== "held" || command === null) return state
+  if (now.getTime() - row.dueAt.getTime() < CATCH_UP_MS) return "held"
+  const { runner } = command
   const why = await awayWords(work, runner, row.dueAt)
   if (!(await takeBackRunIn(tx, row, why))) return "held"
   if (row.thread !== null) {

@@ -183,6 +183,7 @@ Protocol section 5.10 gives one whole number as the version. Two sides of differ
 
 - `hello` gets an optional field `versions: { min, max }`. A runner with no field speaks only `version`.
 - The hub picks the highest version that both speak, and names it in `welcome`. With none, it closes with 4426, and the runner says "Update the runner". A runner that gets a `welcome` with a version that it does not speak closes the line and says "Update the hub".
+- `hello` gets an optional list `features`. A new optional field of a command needs no new version, but an older runner drops it in silence. So a sender that needs the field reads this list first. The one name of today is `turn.setup`: the fields `session` and `options` of `message.send`. The hub keeps the names that it knows in `hub_runners`, and each `hello` writes them again. A runner with no list knows none.
 - The hub drops an old version only in a release whose notes say so. The Machines card of a runner shows "Update this Mac" while its runner speaks less than the highest version of the hub.
 - A frame type that a side does not know: it logs it once and skips it (protocol rule 7).
 
@@ -192,7 +193,7 @@ Section 6.1.2 holds the costly choice. The pick: one row for each entry, as `run
 
 | Table | Columns | Notes |
 |---|---|---|
-| `hub_runners` | `id` (the runner id), `name`, `version`, `opened_at`, `heard_at`, `machine` (json, the last `machine` frame), `removed_at` | One row for each runner that ever opened a line |
+| `hub_runners` | `id` (the runner id), `name`, `version`, `opened_at`, `heard_at`, `machine` (json, the last `machine` frame), `features` (json, the known names of the last `hello`, section 5.4), `removed_at` | One row for each runner that ever opened a line |
 | `thread_copies` | `thread_id` (primary key), `runner_id`, `log_id`, `seq` (the last entry held), `summary` (json), `state` (json), `state_seq`, `gaps` (json, section 5.6), `change` (bigint), `gone_at` | `change` takes the next value of one sequence at each write. It is the cursor of the list stream |
 | `thread_entries` | `thread_id`, `seq`, `at` (bigint, ms), `turn`, `type`, `event` (json) | Primary key `(thread_id, seq)`. An index on `(thread_id, turn, seq)` finds the starts of turns for `tail` and `history`: the first `seq` of each `turn` (protocol section 5.13) |
 | `mailbox_commands` | `id` (the command id, primary key), `thread_id`, `runner_id`, `command` (json), `state`, `reason` (json), `at`, `sent_at`, `device_id`, `position` (bigserial) | `position` keeps the order in which commands came |
@@ -343,6 +344,7 @@ The wire is frozen (decision 0014, item 5). Each item below is an optional field
 3. A `machine` frame, runner to hub, each 60s: `{ turns, cpu, memory: { used, total }, disk: { free } }`. The hub keeps the last one.
 4. `from` on a command and on `user.message` (section 6.1.4).
 5. The close codes of section 5.2, and the codes `runner_removed` and `file_pending`.
+6. `hello.features` (section 5.4).
 
 ### 5.14 The host threads and their pull requests
 

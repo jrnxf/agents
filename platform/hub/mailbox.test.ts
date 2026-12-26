@@ -320,7 +320,11 @@ test("a runner settles a command of another runner", async () => {
 /** A runner whose mailbox holds `held` commands in `state` already. */
 async function filled(held: number, state: string): Promise<string> {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const rows = Array.from({ length: held }, () => {
     const command = create(runner)
     return {
@@ -421,7 +425,11 @@ test("a command that the hub sent before its restart cannot be taken back", asyn
   const device = await signIn(db)
   const command = create(runner) as unknown as Command
   // The hub of before stored the command and sent it, then stopped.
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   await moveMailboxRows(db, { type: "store", command, runner, at: 1 })
   await moveMailboxRows(db, { type: "send", command: command.id })
 
@@ -502,7 +510,11 @@ test("a run that the service sends again after a restart starts twice", async ()
 // worked for good, and a second try of the service sent the message again.
 test("a run that the owner took back still runs", async () => {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const device = await signIn(db)
   const sent = automated(runner)
   const { id, thread } = sent.command
@@ -529,7 +541,11 @@ test("a run that the owner took back still runs", async () => {
 // automation kept the Mac off the hub.
 test("a bad command of an automation keeps the Mac off the hub", async () => {
   const runner = `mac-${crypto.randomUUID()}`
-  await openRunner(db, { id: runner, name: "Mac", version: 1 }, new Date())
+  await openRunner(
+    db,
+    { id: runner, name: "Mac", version: 1, features: [] },
+    new Date(),
+  )
   const sent = automated(runner)
 
   const answer = await hub.mailbox.storeFromService({

@@ -25,6 +25,7 @@ import {
   type LineSnapshot,
   pickVersion,
   PROTOCOL_VERSION,
+  RUNNER_FEATURES,
   readFrame,
   frameBytes,
   type RunnerFrame,
@@ -300,6 +301,11 @@ export type LineServerOptions = {
 // How long a stop waits for the close of each line.
 const CLOSE_WAIT_MS = 1_000
 
+/** The features that this hub knows. Any other name does nothing here. */
+function featuresOf({ features = [] }: LineHello): string[] {
+  return Object.values(RUNNER_FEATURES).filter((one) => features.includes(one))
+}
+
 export function createLineServer(options: LineServerOptions): LineServer {
   const { db } = options
   const check = options.check ?? defaultLineCheck
@@ -432,7 +438,7 @@ export function createLineServer(options: LineServerOptions): LineServer {
     stopHelloTimer(line)
     const changed = await openRunner(
       db,
-      { id: frame.runner, name, version },
+      { id: frame.runner, name, version, features: featuresOf(frame) },
       at,
     )
     // A line that cleared the removal mark changes the owner of each copy.

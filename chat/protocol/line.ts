@@ -26,6 +26,12 @@ const seq = z.number().int().nonnegative()
 
 // --- Runner to hub ----------------------------------------------------------
 
+/**
+ * The features that a runner can name in its `hello`. `turn.setup`: the
+ * fields `session` and `options` of `message.send`.
+ */
+export const RUNNER_FEATURES = { turnSetup: "turn.setup" } as const
+
 /** The first frame of the runner on a line. */
 export const lineHelloSchema = z
   .looseObject({
@@ -41,6 +47,13 @@ export const lineHelloSchema = z
     runner: z.string().min(1),
     /** The name of the runner, for the owner. */
     name: z.string(),
+    /**
+     * What this runner knows beyond the first form of its protocol version
+     * (`RUNNER_FEATURES`). A new optional field of a command needs no new
+     * version, but an older runner drops it in silence, so the hub sends it
+     * only to a runner that names it here. With no field, it knows none.
+     */
+    features: z.array(z.string()).optional(),
   })
   // Two values that differ would give two readers two answers.
   .refine(

@@ -972,6 +972,20 @@ export const messageFromSchema = z.union([
   otherFromSchema,
 ])
 
+/** The options of one message for its turn (`TurnOptions`). */
+export const turnOptionsSchema = z.looseObject({
+  model: z.string().optional(),
+  effort: z.string().optional(),
+  permissionMode: z.string().optional(),
+})
+
+// The fields of `TurnSetup`. A reader takes the message with no fresh
+// session when a newer runner writes another value (rule 7).
+const setupFields = {
+  session: z.literal("fresh").optional().catch(undefined),
+  options: turnOptionsSchema.optional(),
+}
+
 export const queuedDraftSchema = z.looseObject({
   id: z.string(),
   text: z.string(),
@@ -981,6 +995,7 @@ export const queuedDraftSchema = z.looseObject({
   draftId: z.string().optional(),
   attachments: z.array(attachmentRefSchema).optional(),
   notes: z.array(noteSchema).optional(),
+  ...setupFields,
 })
 
 export const userMessageEventSchema = z.looseObject({
@@ -992,6 +1007,7 @@ export const userMessageEventSchema = z.looseObject({
   notes: z.array(noteSchema).optional(),
   command: z.string().optional(),
   from: messageFromSchema.optional(),
+  ...setupFields,
 })
 
 export const placeFileSchema = z.looseObject({
@@ -1277,6 +1293,7 @@ export type EndedTask = z.infer<typeof endedTaskSchema>
  * (runner spec 5.13). The thread host writes it with no turn, so the owner
  * sees why a task went away. `reason`:
  * - `option`: an option change that needs a new process; `options` names it.
+ * - `session`: a message asked for a fresh session (`TurnSetup`).
  * - `refused`: Claude Code refused an option change of the live query.
  * - `folder`: a link took the place of the folder of the copies.
  * - `trust`: the owner took the trust mark of the folder back.

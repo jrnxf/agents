@@ -24,6 +24,7 @@ import {
   MAX_BATCH_ENTRIES,
   nextBatch,
   PROTOCOL_VERSION,
+  RUNNER_FEATURES,
   readFrame,
   type HubFrame,
   type RunnerFrame,
@@ -688,6 +689,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
             versions: { min: PROTOCOL_VERSION, max: PROTOCOL_VERSION },
             runner: core.id,
             name,
+            features: Object.values(RUNNER_FEATURES),
           })
         },
         message: (text) => {
