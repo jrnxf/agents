@@ -261,6 +261,16 @@ function Fold({
   fold: NonNullable<ThreadTurn["fold"]>
   steps: readonly ThreadStep[]
 }) {
+  const waiting = fold.live && turn.waiting
+  // Screen readers hear the change of the line once: the text of a button
+  // that changes is not read out. Nothing is said before a first wait.
+  const [waited, setWaited] = React.useState(waiting)
+  if (waiting && !waited) setWaited(true)
+  const said = waiting
+    ? "Waiting for you"
+    : waited && fold.live
+      ? "Working"
+      : ""
   return (
     <Collapsible className="flex flex-col" disabled={steps.length === 0}>
       <CollapsibleTrigger
@@ -278,7 +288,18 @@ function Fold({
           aria-hidden
           className="size-3.5 transition-transform duration-120 ease-out group-data-[panel-open]/fold:rotate-90 motion-reduce:transition-none"
         />
-        {fold.live ? (
+        {waiting ? (
+          // A card waits for the owner: the turn is stopped, so the line is
+          // still, and its time holds (the model leaves the wait out of
+          // `workMs`). Codex CLI pauses its timer, Gemini CLI holds a still
+          // glyph and the time, Claude Code and Cursor change the words.
+          <span>
+            Waiting for you
+            <span className="ml-1.5 meta-size num">
+              {formatLiveDuration(fold.workMs)}
+            </span>
+          </span>
+        ) : fold.live ? (
           <span>
             <Shimmer duration={1.5} strong className="text-muted-foreground">
               Working
@@ -318,6 +339,9 @@ function Fold({
       <CollapsibleContent className="-mx-2">
         <FoldSteps turn={turn} steps={steps} />
       </CollapsibleContent>
+      <span role="status" className="sr-only">
+        {said}
+      </span>
     </Collapsible>
   )
 }
