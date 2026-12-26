@@ -5,6 +5,23 @@ import * as React from "react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
+/**
+ * True inside the popup of a centered dialog or an alert dialog. A dialog that
+ * opens there needs no backdrop of its own: the one under it dims the whole
+ * screen already.
+ */
+const InDialogContext = React.createContext(false)
+
+/**
+ * Whether a dialog draws its backdrop when it opens inside another one. Base
+ * UI drops the backdrop of a nested dialog. That is right in a centered
+ * dialog, but a sheet or a drawer covers only part of the screen, so without
+ * a backdrop the sheet behind the dialog stays bright.
+ */
+function useNestedBackdrop(): boolean {
+  return !React.useContext(InDialogContext)
+}
+
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
 }
@@ -28,10 +45,7 @@ function DialogOverlay({
   return (
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
-      // Base UI drops the backdrop of a nested dialog. Here a nested dialog
-      // opens from a sheet or a drawer, which covers only part of the
-      // screen, so without it the sheet behind the dialog stays bright.
-      forceRender
+      forceRender={useNestedBackdrop()}
       className={cn(
         "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0",
         className,
@@ -64,7 +78,7 @@ function DialogContent({
         )}
         {...props}
       >
-        {children}
+        <InDialogContext value>{children}</InDialogContext>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
@@ -106,7 +120,7 @@ function DialogWideContent({
         )}
         {...props}
       >
-        {children}
+        <InDialogContext value>{children}</InDialogContext>
       </DialogPrimitive.Popup>
     </DialogPortal>
   )
@@ -190,4 +204,6 @@ export {
   DialogTitle,
   DialogTrigger,
   DialogWideContent,
+  InDialogContext,
+  useNestedBackdrop,
 }
