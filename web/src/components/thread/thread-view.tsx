@@ -76,6 +76,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { useClockValue } from "@/lib/clock"
 import { OpenPathContext, type OpenTarget, useOpenInEditor } from "@/lib/editor"
 import { shell } from "@/lib/shell"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
@@ -142,47 +143,38 @@ export function useThreadView(): ThreadViewState {
   return state
 }
 
-/** The longest delay of `setTimeout`: a longer one fires at once. */
-const MAX_TIMEOUT_MS = 2_147_483_647
-
 /**
  * The time now on the clock of the runner. It ticks while `live`, and at
- * each time of `wakes` (on the clock of the runner) after now.
+ * each reset time of `wakes`. A reset passes by the page clock, the clock
+ * that the status of a list row reads (`useClockValue`), with no clock
+ * offset, as the row compares `resetsAt`. So after a clock jump, the limit
+ * line of the view and the row of the list change in one frame
+ * (thread-screens 30). The page clock reads the time each second, also
+ * after the computer sleeps.
  */
 function useRunnerNow(
   live: boolean,
   offsetMs: number,
   wakes: readonly number[],
 ): number {
-  const [now, setNow] = React.useState(() => Date.now())
+  const [tick, setTick] = React.useState(() => Date.now())
   React.useEffect(() => {
     if (!live) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
+    const timer = setInterval(() => setTick(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  const wake = wakes.find((at) => at > now + offsetMs)
-  React.useEffect(() => {
-    if (wake === undefined) return
-    // A timer can fire before the wake: past the longest delay, or after the
-    // clock steps back. It then arms again for the time that is left.
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const arm = () => {
-      const left = wake - offsetMs - Date.now()
-      if (left < 0) setNow(Date.now())
-      else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
-    }
-    arm()
-    // A timer can also fire late: its delay may not count the time that the
-    // computer sleeps. A check each second sets the time once the wake passed.
-    const check = setInterval(() => {
-      if (Date.now() + offsetMs >= wake) setNow(Date.now())
-    }, 1000)
-    return () => {
-      clearTimeout(timer)
-      clearInterval(check)
-    }
-  }, [wake, offsetMs])
-  return now + offsetMs
+  // The resets that passed. The view draws again only when the count
+  // changes, and it reads the clock only while the thread has a reset.
+  const passed = useClockValue(
+    (now) => wakes.filter((at) => at <= now).length,
+    wakes.length > 0,
+  )
+  const next = wakes[passed]
+  // The clock of a live view stops short of the next reset, and a passed
+  // reset is the least time.
+  const runner = tick + offsetMs
+  const held = next === undefined ? runner : Math.min(runner, next - 1)
+  return Math.max(held, wakes[passed - 1] ?? -Infinity)
 }
 
 /** A pill of the top bar: 24px high, with a hairline border. */
