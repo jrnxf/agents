@@ -299,6 +299,11 @@ type Connection = {
   follows: Map<string, { close(): void }>
   /** Frames are read one at a time, in order. */
   frames: Promise<void>
+  /**
+   * Aborted when the connection is let go (`drop`): its close, or a newer
+   * line. A fetch of the files of a command stops on it at once.
+   */
+  closing: AbortController
   stopCore: (() => void) | null
   /** The threads that the core named since the last `flush`. */
   changed: Set<string>
@@ -492,6 +497,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
   /** Lets go of a connection: its timers, its streams and its core watch. */
   function drop(line: Connection): void {
     if (current === line) current = null
+    line.closing.abort()
     line.watch?.stop()
     if (line.steady !== null) timers.clearTimeout(line.steady)
     line.steady = null
@@ -634,6 +640,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
       copies: new Map(),
       follows: new Map(),
       frames: Promise.resolve(),
+      closing: new AbortController(),
       stopCore: null,
       changed: new Set(),
       sweep: null,
@@ -1037,12 +1044,9 @@ export function openHubLine(options: HubLineOptions): HubLine {
     const store = core.attachments
     if (store === undefined) return { kind: "ready" }
     const hub = { url: line.paired.url, credential: line.paired.credential }
-    // The line has no close hook here, so a check in steps of the first wait
-    // stops the fetch soon after the line closes or a new line replaces it.
-    const lineAbort = new AbortController()
-    const watch = timers.setInterval(() => {
-      if (current !== line) lineAbort.abort()
-    }, FILE_RETRY.firstMs)
+    // The close of the line aborts this signal, so a fetch stops in the
+    // same tick, and a new line that replaces this one stops it too.
+    const closing = line.closing.signal
     // The idle limit starts again with each chunk of a file, so a large file
     // on a slow link gets through, and a hub that stops sending does not.
     const idleMs = 60_000
@@ -1057,7 +1061,7 @@ export function openHubLine(options: HubLineOptions): HubLine {
         idle = timers.setTimeout(() => stop.abort(), idleMs)
       }
       touch()
-      const signals = [lineAbort.signal, stop.signal]
+      const signals = [closing, stop.signal]
       if (init?.signal) signals.push(init.signal)
       const response = await fetch(input, {
         ...init,
@@ -1099,18 +1103,19 @@ export function openHubLine(options: HubLineOptions): HubLine {
             `The files of a command did not come from the hub. The line tries again. ${error.message}`,
           )
         }
-        // The wait goes in steps of the first wait, so a closed line ends
-        // the tries soon.
-        for (let waited = 0; waited < delay && current === line;) {
-          await new Promise<void>((resolve) => {
-            timers.setTimeout(resolve, FILE_RETRY.firstMs)
-          })
-          waited += FILE_RETRY.firstMs
-        }
+        // The close of the line ends the wait at once.
+        await new Promise<void>((resolve) => {
+          const timer = timers.setTimeout(done, delay)
+          closing.addEventListener("abort", done, { once: true })
+          function done() {
+            timers.clearTimeout(timer)
+            closing.removeEventListener("abort", done)
+            resolve()
+          }
+        })
         delay = Math.min(delay * 2, FILE_RETRY.maxMs)
       }
     } finally {
-      timers.clearInterval(watch)
       if (idle !== null) timers.clearTimeout(idle)
     }
   }

@@ -853,6 +853,37 @@ test("a file that the hub never sends stops its thread after the line closes", a
   }
 })
 
+// Bug: a fetch of a file ran on for up to 1s after its line closed, since
+// only a check each 1s saw the close. It held the next commands of the
+// thread, which the hub sends again on the next line.
+test("a file fetch stops at once when its line closes", async () => {
+  const asked = Promise.withResolvers<void>()
+  const aborted = Promise.withResolvers<void>()
+  const files = startFileLine((request) => {
+    request.signal.addEventListener("abort", () => aborted.resolve())
+    asked.resolve()
+    return new Promise<Response>(() => {})
+  })
+  try {
+    await settle()
+    await files.welcome()
+    files.command(crypto.randomUUID(), [{ id: "a".repeat(64), bytes: 10 }])
+    await asked.promise
+    files.sockets.at(-1)?.on.close(1006, true)
+    // Less than the 1s of the check of before.
+    await files.clock.advance(FILE_RETRY.firstMs - 1)
+
+    expect(
+      await Promise.race([
+        aborted.promise.then(() => "aborted"),
+        Bun.sleep(2_000).then(() => "running"),
+      ]),
+    ).toBe("aborted")
+  } finally {
+    await files.stop()
+  }
+})
+
 /** An entry of a message of the owner with this image. */
 function imageEntry(seq: number, file: { id: string; bytes: number }): Entry {
   return {
