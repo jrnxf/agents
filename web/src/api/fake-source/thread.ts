@@ -302,8 +302,8 @@ function cancelTurn(
 
 /** How long the fake agent takes to stop a task. */
 const TASK_STOP_MS = 600
-/** The stops that are out, by thread and task. */
-const taskStops = new Set<string>()
+/** The stops that are out, by store, then by thread and task. */
+const taskStops = new WeakMap<FakeStore, Set<string>>()
 
 function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
   const turn = runningTurn(thread)
@@ -334,7 +334,10 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         // The message starts a new process, which takes each option that
         // waited for it, as `begin` on the runner.
         if ((thread.gaps.pending?.length ?? 0) > 0) {
-          store.setGaps(thread.id, { pending: [] })
+          // The runner leaves an empty list out of the summary.
+          const { pending: _, ...gaps } = thread.gaps
+          thread.gaps = gaps
+          store.setGaps(thread.id, {})
         }
         return accepted(
           command,
@@ -506,13 +509,19 @@ function run(store: FakeStore, thread: FakeThread, command: Command): Receipt {
         (one) => one.id === command.task,
       )
       const key = `${thread.id} ${command.task}`
-      if (task === undefined || taskStops.has(key)) return accepted(command)
-      taskStops.add(key)
+      const stops = taskStops.get(store) ?? new Set<string>()
+      taskStops.set(store, stops)
+      if (task === undefined || stops.has(key)) return accepted(command)
+      stops.add(key)
       setTimeout(() => {
-        taskStops.delete(key)
-        store.setGaps(thread.id, {
-          tasks: (thread.gaps.tasks ?? []).filter((one) => one.id !== task.id),
-        })
+        stops.delete(key)
+        // The thread went in the meantime: nothing is left to stop.
+        if (store.thread(thread.id) !== thread) return
+        // The runner leaves the list out when no task lives.
+        const { tasks: listed = [], ...gaps } = thread.gaps
+        const left = listed.filter((one) => one.id !== task.id)
+        thread.gaps = left.length === 0 ? gaps : { ...gaps, tasks: left }
+        store.setGaps(thread.id, {})
         store.append(thread.id, {
           type: "task.stopped",
           task: task.id,
