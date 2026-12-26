@@ -1,6 +1,6 @@
 # A committed file in a closed folder shows as uncommitted
 
-Status: open. Found in the security re-check of PR 826 (fix round 1), and left by its round 3 on purpose, because the fix is outside that round.
+Status: built in PR 930. The mark is `unsearchable` ("folder not readable"), and a file that is new in a commit in a closed folder gets it too.
 
 Spec: [the screens of a thread](../spec.md), section 5.7. In the branch view, a grey dot marks a file that is not committed.
 
