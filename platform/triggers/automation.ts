@@ -9,6 +9,8 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 
+import { actReminder } from "../automations/act-reminder"
+import { actRun } from "../automations/act-run"
 import { publishAutomationChange } from "../automations/changes"
 import { defaultLimits, type AutomationLimits } from "../automations/limits"
 import { dueTimesUntil, nextDueTimes } from "../automations/trigger"
@@ -73,6 +75,8 @@ export type AutomationFire = {
   run: string
   dueAt: Date
   by: AutomationRunBy
+  /** The time of the fire. */
+  now: Date
 }
 
 export type AutomationActed =
@@ -98,7 +102,7 @@ export type AutomationAct = (
 
 export type AutomationDeps = {
   db: Db
-  /** The issues of the run and of the reminder line build it. */
+  /** A test replaces it. The default is the act of the kind. */
   act?: AutomationAct
   /** The limits of the owner. The default is `defaultLimits`. */
   limits?: () => Promise<AutomationLimits>
@@ -137,12 +141,8 @@ type FirePayload = z.infer<typeof firePayload>
 
 const expirePayload = z.object({ id: z.uuid(), run: z.uuid() })
 
-const notBuilt: AutomationAct = () =>
-  Promise.resolve({
-    kind: "refused",
-    code: "not_built",
-    message: "This version of tiller cannot run an automation yet.",
-  })
+const actOfKind: AutomationAct = (tx, fire) =>
+  fire.automation.kind === "run" ? actRun(tx, fire) : actReminder(tx, fire)
 
 const neverStarted = {
   code: "never_started",
@@ -173,7 +173,7 @@ export async function handleAutomation(
   const payload = firePayload.parse(rawPayload)
   try {
     const limits = (await deps.limits?.()) ?? defaultLimits
-    await fire(deps, payload, limits, deps.act ?? notBuilt)
+    await fire(deps, payload, limits, deps.act ?? actOfKind)
   } catch (error) {
     if (!deps.lastAttempt) throw error
     // The queue gives up after this try. Without this, the automation would
@@ -296,6 +296,7 @@ function fire(
       run: due.run,
       dueAt: newest.at,
       by: due.by,
+      now: work.now,
     })
     await store(work, due.run, newest.at, acted)
     return true
