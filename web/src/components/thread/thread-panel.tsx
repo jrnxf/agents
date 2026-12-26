@@ -91,7 +91,6 @@ import {
 } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { useClockValue } from "@/lib/clock"
 import { OpenPathContext } from "@/lib/editor"
 import { cn } from "@/lib/utils"
 
@@ -936,15 +935,47 @@ function FailedMark() {
   )
 }
 
+/** The least safety wait of the runner (thread protocol spec 5.3). */
+const RETRY_WAIT_MS = 5_000
+
+/**
+ * The ms left until `at`, on the clock of the runner, read from `Date.now()`
+ * at each change of `at` and at each whole second left, so "5s" shows for a
+ * 5s wait. Null once `at` is more than one wait in the past: a hub copy of a
+ * runner that is offline, which tries nothing.
+ */
+function useLeftMs(at: number, offsetMs: number): number | null {
+  const left = React.useCallback(
+    () => at - (Date.now() + offsetMs),
+    [at, offsetMs],
+  )
+  const [ms, setMs] = React.useState(left)
+  // A layout effect, so no frame shows the count of the frame before.
+  React.useLayoutEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const step = () => {
+      const now = left()
+      setMs(now)
+      if (now < -RETRY_WAIT_MS) return
+      // Wake just past the next whole second left, or past the hide time.
+      const wait = now > 0 ? (now % 1000) + 1 : now + RETRY_WAIT_MS + 1
+      timer = setTimeout(step, wait)
+    }
+    step()
+    return () => clearTimeout(timer)
+  }, [left])
+  return ms < -RETRY_WAIT_MS ? null : ms
+}
+
 /**
  * "Tries again in 5s", by the clock of the runner (`retryAt` is on it). The
  * runner reads again at most `safetyMaxMs` (60s) later, so a far time from a
  * clock that jumped shows as 60s.
  */
 function RetryIn({ at, offsetMs }: { at: number; offsetMs: number }) {
-  const seconds = useClockValue((now) =>
-    Math.min(60, Math.ceil((at - (now + offsetMs)) / 1000)),
-  )
+  const ms = useLeftMs(at, offsetMs)
+  if (ms === null) return null
+  const seconds = Math.min(60, Math.ceil(ms / 1000))
   return (
     <p className="meta-size num">
       {seconds > 0 ? `Tries again in ${seconds}s` : "Tries again now"}
@@ -967,55 +998,71 @@ function PendingChanges({
   error: ChangesError | null
   offsetMs: number
 }) {
+  // Each time a cause goes (a reconnect clears it), the 15s start again, so
+  // the skeleton shows first, not the notice of an older runner.
+  const failed = reading && error !== null
+  const [wasFailed, setWasFailed] = React.useState(failed)
+  const [round, setRound] = React.useState(0)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
+    if (!failed) setRound(round + 1)
+  }
   // Allow two 2s reads and the first 10s retry wait.
-  const [delayed, setDelayed] = React.useState(false)
+  const [delayedRound, setDelayedRound] = React.useState(-1)
   React.useEffect(() => {
     if (!reading) return
-    const timer = setTimeout(() => setDelayed(true), 15_000)
+    const timer = setTimeout(() => setDelayedRound(round), 15_000)
     return () => clearTimeout(timer)
-  }, [reading])
-  if (reading && error !== null) {
-    return (
-      // At least the height of the skeleton (28 + 6 + 3 × 28px), so the
-      // sections below stay in place when the cause comes.
-      <div
-        data-slot="thread-panel-changes-skeleton"
-        className="flex min-h-[118px] flex-col"
-      >
-        <p
-          role="status"
-          data-slot="thread-panel-changes-failed"
-          className="mb-1.5 flex min-h-7 items-center gap-1.5 leading-tight text-foreground"
-        >
-          <FailedMark />
-          Couldn’t read changes.
-        </p>
-        <div className="flex flex-col gap-1 text-muted-foreground">
-          <p className="text-pretty break-words">{error.reason}</p>
+  }, [reading, round])
+  const delayed = delayedRound === round
+  return (
+    // The height of the skeleton (28 + 6 + 3 × 28px) in each state, so the
+    // sections below stay in place when a cause comes or goes.
+    <div
+      data-slot="thread-panel-changes-skeleton"
+      className="flex h-[118px] flex-col"
+    >
+      {/* One live region that stays mounted: its text changes, so a
+          screen reader says the label and the cause once, and not the
+          count. */}
+      <div role="status" className="flex min-h-0 flex-col">
+        {failed ? (
+          <>
+            <p
+              data-slot="thread-panel-changes-failed"
+              className="mb-1.5 flex h-7 shrink-0 items-center gap-1.5 text-foreground"
+            >
+              <FailedMark />
+              Can’t read changes.
+            </p>
+            <p
+              title={error.reason}
+              className="line-clamp-3 text-pretty break-words text-muted-foreground"
+            >
+              {error.reason}
+            </p>
+          </>
+        ) : delayed ? (
+          <p className="mb-1.5 flex h-7 items-center text-muted-foreground">
+            Couldn’t read changes yet.
+          </p>
+        ) : (
+          <Skeleton className="mb-1.5 h-7 w-[172px]" />
+        )}
+      </div>
+      {failed ? (
+        <div className="mt-1 text-muted-foreground">
           <RetryIn at={error.retryAt} offsetMs={offsetMs} />
         </div>
-      </div>
-    )
-  }
-  return (
-    <div data-slot="thread-panel-changes-skeleton">
-      {delayed ? (
-        <p
-          role="status"
-          className="mb-1.5 flex h-7 items-center text-muted-foreground"
-        >
-          Couldn’t read changes yet.
-        </p>
       ) : (
-        <Skeleton className="mb-1.5 h-7 w-[172px]" />
+        [0, 1, 2].map((row) => (
+          <div key={row} className="flex h-7 items-center gap-1.5">
+            <Skeleton className="h-3 w-24" />
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="ml-auto h-3 w-10" />
+          </div>
+        ))
       )}
-      {[0, 1, 2].map((row) => (
-        <div key={row} className="flex h-7 items-center gap-1.5">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="h-3 w-14" />
-          <Skeleton className="ml-auto h-3 w-10" />
-        </div>
-      ))}
     </div>
   )
 }
@@ -1128,19 +1175,21 @@ function Changes({
             />
           )}
           {/* The rows move down once, when the error comes (spec 5.7). */}
-          {error !== null && (
-            <p
-              role="status"
-              data-slot="thread-panel-changes-old"
-              title={error.reason}
-              // 11px with tight lines: one line in a 300px panel, two in
-              // the phone sheet at 195px, and 28px in both.
-              className="flex min-h-7 items-center gap-1.5 meta-size leading-tight text-muted-foreground"
-            >
-              <FailedMark />
-              Could not read the changes. The list may be old.
-            </p>
-          )}
+          {/* A live region that stays mounted, so its line is heard. */}
+          <div role="status">
+            {error !== null && (
+              <p
+                data-slot="thread-panel-changes-old"
+                title={error.reason}
+                // 11px with tight lines: one line in a 300px panel, two in
+                // the phone sheet at 195px, and 28px in both.
+                className="flex min-h-7 items-center gap-1.5 meta-size leading-tight text-muted-foreground"
+              >
+                <FailedMark />
+                Could not read the changes. The list may be old.
+              </p>
+            )}
+          </div>
           {panel.list.files.length === 0 ? (
             <p className="py-0.5 text-muted-foreground">{panel.empty}</p>
           ) : (
