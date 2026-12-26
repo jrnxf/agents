@@ -335,6 +335,8 @@ A runner is held to its own work, as sign-in spec rule 4 asks. It reads and chan
 | `GET /v1/automations/:id/runs` | The history, newest first, in pages: `limit` (50 by default, at most 200) and `before`, the `next` of the page before |
 | `GET` and `PATCH /v1/automations/settings` | `limits` (section 5.10), `defaults` (the result place and the quiet runs of a new automation) and `modes` (section 5.9) |
 
+A thread to continue, or the thread of a reminder, must be on the runner of the automation, because the mailbox sends a command to the runner of its thread. A run that moves to another runner loses its thread, and its next run starts a new one.
+
 A refused save answers 400 with a code and a sentence for the owner. The refusal of a twin also gives the first automation. An unknown id answers 404.
 
 Each write sends an `automations` frame on the live stream of the service (`/api/events`), and the app reads the automations again.

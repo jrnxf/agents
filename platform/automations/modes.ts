@@ -45,6 +45,15 @@ export function checkAutomationMode(
   checkKnownMode(target)
   const mode = ownerModeOf(settings, target.provider)
   if (isWiderMode(target, { provider: target.provider, mode })) {
+    // An agent whose modes have no rank has no narrower one to choose.
+    if (rankedModesOf(target.provider) === null) {
+      throw new AutomationError(
+        "mode_too_wide",
+        mode === ""
+          ? `${target.provider} runs only in its own default mode, because tiller does not know how far the mode "${target.mode}" reaches.`
+          : `${target.provider} runs only in your default mode "${mode}", because tiller does not know how far the mode "${target.mode}" reaches.`,
+      )
+    }
     throw new AutomationError(
       "mode_too_wide",
       `The mode "${target.mode}" is wider than your default mode "${mode}". Choose "${mode}" or a narrower one.`,

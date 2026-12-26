@@ -283,11 +283,42 @@ test("a runner reads, changes or starts the automation of another Mac", async ()
   expect(other.status).toBe(403)
   const moved = await send(macA, "PATCH", `/${id}`, { runner: "mac-b" })
   expect(moved.status).toBe(403)
+  // The mailbox sends a run to the runner of its thread, so a thread of
+  // another Mac would take the prompt there.
+  const thread = crypto.randomUUID()
+  await copyThread(thread, "auto")
+  const theirs = { madeBy, runner: "mac-b", thread, result: "continue" }
+  expect(await refusal(await send(macB, "POST", "", runBody(theirs)))).toEqual([
+    400,
+    "invalid",
+  ])
+  const own = await make(macB, { madeBy, runner: "mac-b" })
+  const aimed = await send(macB, "PATCH", `/${own.id}`, { thread })
+  expect(await refusal(aimed)).toEqual([400, "invalid"])
+  // No refusal of a rule tells another Mac that the automation is there.
+  await db.query(
+    "UPDATE automations SET state = 'ended', next_at = NULL WHERE id = $1",
+    [own.id],
+  )
+  expect((await send(macA, "POST", `/${own.id}/resume`)).status).toBe(404)
   expect(await read(await send(device, "GET", `/${id}`))).toMatchObject({
     runner: "mac-a",
     state: "active",
     prompt: "Check that the last deploy is healthy.",
   })
+})
+
+test("an automation that moved to another Mac still works on the old one", async () => {
+  const thread = crypto.randomUUID()
+  await copyThread(thread, "auto")
+  const madeBy = { kind: "thread", thread }
+  const { id } = await make(macA, { madeBy, thread, result: "continue" })
+  const path = `/${id}`
+  expect(
+    await read(await send(device, "PATCH", path, { runner: "mac-b", thread })),
+  ).toMatchObject({ runner: "mac-b", thread: null })
+  // Its new Mac can change it, though its maker is on the old one.
+  await read(await send(macB, "PATCH", path, { name: "Moved" }))
 })
 
 test("a twin of a thread is refused with no way to the first one", async () => {

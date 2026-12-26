@@ -124,10 +124,12 @@ export type AutomationWriteOptions = {
   /** The limits of the owner. */
   limits?: AutomationLimits
   /**
-   * Refuses the write with a throw. It gets the row as the write leaves it
-   * and as it was, under the lock of the row. A make does not call it.
+   * Refuses the caller with a throw. It gets the locked row, before any rule
+   * reads it, so no other refusal tells about the row. A make has no row.
    */
-  check?: (after: AutomationRecord, before: AutomationRecord) => void
+  reach?: (before: AutomationRecord) => void
+  /** Refuses the row as the write leaves it, with a throw. */
+  check?: (after: AutomationRecord) => void
 }
 
 type Row = typeof automations.$inferSelect
@@ -318,7 +320,7 @@ export async function makeAutomation(
 async function write(
   db: Db,
   id: string,
-  { now, check }: { now: Date } & Pick<AutomationWriteOptions, "check">,
+  { now, reach, check }: AutomationWriteOptions & { now: Date },
   fieldsOf: (row: Row, tx: Orm) => Fields | null | Promise<Fields | null>,
   found = isNull(automations.deletedAt),
 ): Promise<AutomationRecord | null> {
@@ -332,10 +334,11 @@ async function write(
         .for("update"),
     )
     if (!row) return null
+    reach?.(toRecord(row))
     const fields = await fieldsOf(row, tx)
     // As the update does, it takes an undefined field for an absent one.
     const set = Object.entries(fields ?? {}).filter(([, v]) => v !== undefined)
-    check?.(toRecord({ ...row, ...Object.fromEntries(set) }), toRecord(row))
+    check?.(toRecord({ ...row, ...Object.fromEntries(set) }))
     if (fields === null) return toRecord(row)
     const [written] = await refuseTwin(
       run(
@@ -364,8 +367,8 @@ export async function changeAutomation(
   change: AutomationChange,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), limits = defaultLimits, check } = options
-  return write(db, id, { now, check }, async (row, tx) => {
+  const { now = new Date(), limits = defaultLimits } = options
+  return write(db, id, { ...options, now }, async (row, tx) => {
     // A form sends each field, also the ones that stay. A cap from before a
     // lower limit, or a "once" time that has passed, must not refuse a new
     // name.
@@ -401,8 +404,8 @@ export async function pauseAutomation(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), check } = options
-  return write(db, id, { now, check }, (row) => {
+  const { now = new Date() } = options
+  return write(db, id, { ...options, now }, (row) => {
     refuseEnded(row)
     return row.state === "paused" ? null : { state: "paused", nextAt: null }
   })
@@ -417,8 +420,8 @@ export async function resumeAutomation(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), limits = defaultLimits, check } = options
-  return write(db, id, { now, check }, async (row, tx) => {
+  const { now = new Date(), limits = defaultLimits } = options
+  return write(db, id, { ...options, now }, async (row, tx) => {
     refuseEnded(row)
     if (row.state === "active") return null
     const nextAt = dueAfter(row.trigger as AutomationTrigger, now)
@@ -436,8 +439,11 @@ export async function deleteAutomation(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), check } = options
-  return write(db, id, { now, check }, () => ({ deletedAt: now, nextAt: null }))
+  const { now = new Date() } = options
+  return write(db, id, { ...options, now }, () => ({
+    deletedAt: now,
+    nextAt: null,
+  }))
 }
 
 /**
@@ -450,12 +456,12 @@ export async function restoreAutomation(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), limits = defaultLimits, check } = options
+  const { now = new Date(), limits = defaultLimits } = options
   const since = new Date(now.getTime() - RESTORE_WINDOW_MS)
   return write(
     db,
     id,
-    { now, check },
+    { ...options, now },
     async (row, tx) => {
       if (row.deletedAt === null) return null
       if (row.state !== "active") return { deletedAt: null }
@@ -474,8 +480,8 @@ export async function clearAutomationNote(
   id: string,
   options: AutomationWriteOptions = {},
 ): Promise<AutomationRecord | null> {
-  const { now = new Date(), check } = options
-  return write(db, id, { now, check }, (row) =>
+  const { now = new Date() } = options
+  return write(db, id, { ...options, now }, (row) =>
     row.note === null ? null : { note: null, noteAt: null },
   )
 }

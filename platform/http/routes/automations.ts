@@ -102,14 +102,11 @@ async function bodyOf<T>(
   const parsed = schema.safeParse(await readBody(request))
   if (parsed.success) return parsed.data
   const issue = parsed.error.issues[0]
-  const message = issue?.message ?? "Check the fields"
+  const message = issue?.message ?? "check the fields"
+  const field = issue?.path.length ? `field "${issue.path.join(".")}"` : "body"
   // A message of the schemas is a sentence. A message of zod is not.
-  throw new HttpError(
-    400,
-    "invalid",
-    message.endsWith(".")
-      ? message
-      : `The field "${issue?.path.join(".") ?? ""}" is not valid: ${message}.`,
+  throw invalid(
+    message.endsWith(".") ? message : `The ${field} is not valid: ${message}.`,
   )
 }
 
@@ -187,24 +184,61 @@ function checkReach(caller: string | null, record: AutomationRecord): void {
 }
 
 /**
- * The mode that a thread is in, from its copy. Null when the hub does not
- * know it: the thread can have no copy yet. The tool of the thread checks the
- * mode too, on the runner, where it is always known.
+ * The runner of a thread and the mode that it is in, from its copy. Null
+ * when the hub has no copy: the thread can be new. The mode is null when the
+ * copy has none yet. The tool of the thread checks the mode too, on the
+ * runner, where it is always known.
  */
-async function modeOfThread(
+async function readThread(
   db: Db,
   thread: string,
-  runner: string,
-): Promise<ModeOfProvider | null> {
+): Promise<{ runner: string; mode: ModeOfProvider | null } | null> {
   const row = await readCopyRow(db, thread)
   if (row === null) return null
-  checkOwnRunner(runner, row.copy.runnerId)
   const state = sessionInfoSchema.safeParse(row.copy.state)
   const { provider } = row.copy.summary as { provider?: unknown }
   const mode = state.data?.options.find(({ id }) => id === "permissionMode")
-  return mode === undefined || typeof provider !== "string"
-    ? null
-    : { provider, mode: mode.value }
+  return {
+    runner: row.copy.runnerId,
+    mode:
+      mode === undefined || typeof provider !== "string"
+        ? null
+        : { provider, mode: mode.value },
+  }
+}
+
+/**
+ * Refuses a target thread that is on another runner. The mailbox sends a
+ * command to the runner of the thread, so the work would go to that one and
+ * not to the runner that the automation names.
+ */
+async function checkTarget(
+  db: Db,
+  thread: string | null | undefined,
+  runner: string | null | undefined,
+): Promise<void> {
+  if (typeof thread !== "string") return
+  const target = await readThread(db, thread)
+  if (target !== null && target.runner !== runner) {
+    throw invalid("This thread is not on the runner of the automation.")
+  }
+}
+
+/**
+ * The patch of an automation that moves to another runner. The thread of a
+ * run stays on the old one, so the next run starts a new thread.
+ */
+function movedPatch(
+  before: AutomationRecord,
+  patch: AutomationPatch,
+): AutomationPatch {
+  const { runner, thread } = patch
+  const moves = runner !== undefined && runner !== before.runner
+  // A form sends each field, also the thread that stays.
+  const names = thread !== undefined && thread !== before.thread
+  if (!moves || names || before.thread === null) return patch
+  if (before.kind === "run") return { ...patch, thread: null }
+  throw invalid("A reminder moves to another runner together with its thread.")
 }
 
 /**
@@ -296,7 +330,7 @@ export function automationRoutes({ db }: { db: Db }): Route[] {
       const { limits } = await readAutomationSettings(db)
       const written = await write(db, id, {
         limits,
-        check: (_after, before) => checkReach(caller, before),
+        reach: (before) => checkReach(caller, before),
       })
       if (written === null) throw unknown()
       publishAutomationChange()
@@ -315,18 +349,19 @@ export function automationRoutes({ db }: { db: Db }): Route[] {
     const caller = runnerOf(context)
     const body = await bodyOf(context, automationCreateSchema)
     const thread = body.madeBy.kind === "thread" ? body.madeBy.thread : null
+    const target = body.kind === "run" ? body : (body.line ?? null)
     let threadMode: ModeOfProvider | null = null
     if (caller !== null) {
-      checkOwnRunner(
-        caller,
-        body.kind === "run" ? body.runner : (body.line?.runner ?? null),
-      )
+      checkOwnRunner(caller, target?.runner ?? null)
       // The maker is what keeps a thread from a twin (spec 5.12).
       if (thread === null) {
         throw invalid("An automation that a runner makes names its thread.")
       }
-      threadMode = await modeOfThread(db, thread, caller)
+      const maker = await readThread(db, thread)
+      if (maker !== null) checkOwnRunner(caller, maker.runner)
+      threadMode = maker?.mode ?? null
     }
+    await checkTarget(db, target?.thread, target?.runner)
     const settings = await readAutomationSettings(db)
     const input = newAutomation(body, settings)
     if (input.kind === "run") {
@@ -363,22 +398,30 @@ export function automationRoutes({ db }: { db: Db }): Route[] {
 
   async function change(context: RouteContext): Promise<Response> {
     const caller = runnerOf(context)
-    const patch: AutomationPatch = await bodyOf(context, automationPatchSchema)
-    const { madeBy } = await found(context)
-    const threadMode =
+    const body: AutomationPatch = await bodyOf(context, automationPatchSchema)
+    const before = await found(context)
+    const patch = movedPatch(before, body)
+    if (patch.runner !== undefined || patch.thread !== undefined) {
+      const { runner, thread } = { ...before, ...patch }
+      await checkTarget(db, thread, runner)
+    }
+    // The owner can move an automation away from the runner of its maker, so
+    // only the mode of the maker counts here.
+    const { madeBy } = before
+    const maker =
       caller !== null && madeBy.kind === "thread"
-        ? await modeOfThread(db, madeBy.thread, caller)
+        ? await readThread(db, madeBy.thread)
         : null
     const settings = await readAutomationSettings(db)
-    const changed = await changeAutomation(db, idOf(context), patch, {
+    const changed = await changeAutomation(db, before.id, patch, {
       limits: settings.limits,
-      check: (after, before) => {
-        checkReach(caller, before)
+      reach: (row) => checkReach(caller, row),
+      check: (after) => {
         checkOwnRunner(caller, after.runner)
         checkShape(after)
         const { provider, permissionMode: mode } = after
         if (provider !== null && mode !== null) {
-          checkAutomationMode({ provider, mode }, settings, threadMode)
+          checkAutomationMode({ provider, mode }, settings, maker?.mode)
         }
       },
     })
