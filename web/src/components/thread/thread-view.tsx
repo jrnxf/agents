@@ -34,6 +34,7 @@ import * as React from "react"
 
 import { ThreadComposerSkeleton } from "./composer-frame"
 import { OpenInEditor } from "./open-in-editor"
+import { dropPrimedLog, primedLogOf } from "./thread-composer"
 import {
   PanelPlaceContext,
   ThreadViewProvider,
@@ -1530,7 +1531,17 @@ export function ThreadView({
   /** The entry to open at, from a hit of the log search, with its history key. */
   openAt?: { seq: number; key: string }
 }) {
-  const { log, connection, earlier } = useThreadLog(source, history)
+  // A thread that the new thread page just started comes with its log,
+  // read up to `live`, so the first frame shows the thread and its state.
+  // Read in the initializer, which Strict Mode runs twice, and dropped in
+  // an effect.
+  const [primed] = React.useState(() =>
+    threadId === undefined ? null : primedLogOf(threadId),
+  )
+  React.useEffect(() => {
+    if (threadId !== undefined) dropPrimedLog(threadId)
+  }, [threadId])
+  const { log, connection, earlier } = useThreadLog(source, history, primed)
   const working =
     log.state?.state === "running" || log.state?.state === "waiting"
   // A limit line goes at its reset time, also in a thread with no turn

@@ -360,6 +360,11 @@ export function makeFakeStore(options: { runner: string }) {
     /** Sets the state of a thread, and sends the `session` frame. */
     setState(id: string, patch: Partial<ThreadState>) {
       const thread = get(id)
+      // A new state name starts a new time, as the runner keeps it
+      // (protocol 5.17), so the list row counts from the send.
+      if (patch.state !== undefined && patch.state !== thread.state.state) {
+        thread.gaps = { ...thread.gaps, stateSince: Date.now() }
+      }
       thread.state = threadStateSchema.parse({ ...thread.state, ...patch })
       emit(id, { type: "state", state: thread.state })
       show(thread)

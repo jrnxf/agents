@@ -17,6 +17,7 @@ import {
   repositoryMode,
   createOrRetry,
   needsTrust,
+  primeThreadLog,
   approveSetupHash,
   setupOf,
   trustedFolders,
@@ -57,7 +58,11 @@ import { PageHeader } from "@/components/page"
 import { RepoMark } from "@/components/repo-mark"
 import { PHONE_BOX, PHONE_COMPOSER } from "@/components/thread/composer-frame"
 import { PlaceChip, RepositoryChip } from "@/components/thread/new-thread-chips"
-import { Pick, handOffFirstMessage } from "@/components/thread/thread-composer"
+import {
+  Pick,
+  handOffFirstMessage,
+  handOffPrimedLog,
+} from "@/components/thread/thread-composer"
 import { ThreadEditor } from "@/components/thread/thread-editor"
 import {
   PhoneHeader,
@@ -323,6 +328,12 @@ const SECTION =
   "mt-0.5 flex h-7 items-center text-[12.5px] font-semibold text-muted-foreground"
 
 /** The phone page with no folder: a thread in a new folder starts on the Mac. */
+/**
+ * The longest wait for the stream of a new thread before the page opens it
+ * anyway. The view then shows its skeleton until the stream answers.
+ */
+const PRIME_TIMEOUT_MS = 1500
+
 const NO_REPOSITORY = "No repository yet. Start the first thread on the Mac."
 
 /** The phone has no trust dialog: the Mac trusts a folder first. */
@@ -545,6 +556,7 @@ export function ProtocolNewThreadPage({
       // refusal for this id, so the next Send makes a new command.
       kept.current = null
       if (receipt.state === "refused") {
+        setSending(false)
         // The mark is gone, or the runner read another path than the page.
         // The Mac asks again. The phone has no dialog: it shows the reason.
         if (receipt.reason.code === REFUSAL.folderUntrusted && !phone) {
@@ -562,10 +574,19 @@ export function ProtocolNewThreadPage({
     } catch (failure) {
       kept.current = command
       setError(reasonOf(failure))
-      return
-    } finally {
       setSending(false)
+      return
     }
+    // The page reads the stream of the new thread up to `live` before it
+    // opens it, so the thread view draws the thread in its first frame and
+    // no skeleton shows between the send and the stream. The send stays in
+    // its sending state while it waits: about 30ms on this Mac.
+    const primed = await primeThreadLog(
+      client.thread(command.thread),
+      PRIME_TIMEOUT_MS,
+    )
+    if (primed !== null) handOffPrimedLog(command.thread, primed)
+    setSending(false)
     handOffFirstMessage(command.thread, {
       command: {
         type: "message.send",
