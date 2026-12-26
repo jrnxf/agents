@@ -184,7 +184,9 @@ export function RowStatus({
   )
   const status = statusOfKey(key)
   // Hub only: the commands of the thread that wait at the hub (hub copy
-  // spec 5.8), next to the state.
+  // spec 5.8), next to the state. It sits outside `row-status`, so it stays
+  // in the full sidebar, where `row-status` fades out: part 1 holds the
+  // state, but no part holds the count.
   const waiting = thread.summary.mailboxWaiting ?? 0
   if (status === null && waiting === 0) return null
   return (

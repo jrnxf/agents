@@ -56,9 +56,9 @@ test("a message that waits for the Mac shows as sent", () => {
   expect(deliveryOf({ ...sent, listed: false }, none).kind).toBe("waiting")
   // Sent down the line: no "Take back", as the hub refuses it.
   expect(deliveryOf(sent, { ...none, mailbox: held("sent") }).kind).toBe("sent")
-  // Left the mailbox with no `DELETE` of this device: the runner accepted
+  // Sent, then gone with no `DELETE` of this device: the runner accepted
   // it. "Sent" stays until the queue or the conversation shows it.
-  expect(deliveryOf(sent, none).kind).toBe("sent")
+  expect(deliveryOf({ ...sent, handed: true }, none).kind).toBe("sent")
   // In the queue: taken, at the time the frame first listed it.
   expect(
     deliveryOf(
@@ -79,4 +79,15 @@ test("a message that waits for the Mac shows as sent", () => {
   expect(deliveryOf(sent, { ...none, mailbox: held("refused") }).text).toBe(
     "The Mac refused it: The thread is archived.",
   )
+})
+
+// Bug: another device took back a message of this device, and this device
+// showed "Sent to the Mac" for good, with its text lost.
+test("a message that another device took back does not show as sent", () => {
+  const none = { mailbox: [], queued: [], entries: [] }
+  // Listed as waiting, then gone: only a take back removes a waiting
+  // command, as the hub sends a command before the runner accepts it.
+  expect(deliveryOf(sent, none).kind).toBe("taken_back")
+  // The runner took it after all: the conversation shows it.
+  expect(deliveryOf(sent, { ...none, entries: [message] }).kind).toBe("taken")
 })

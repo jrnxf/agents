@@ -31,6 +31,14 @@ export type SentCommand = {
    */
   listed: boolean
   /**
+   * A frame listed the command as sent or refused, or the hub refused a
+   * take back as sent: it left the waiting state on the hub. Only a sent
+   * command can be accepted, and only a waiting one can be taken back, so a
+   * listed command that leaves the mailbox before this is set was taken
+   * back by another device.
+   */
+  handed?: boolean
+  /**
    * When a `session` frame first listed the draft in `queued`, for the
    * time of a message that the queue took. Unset until then.
    */
@@ -46,18 +54,24 @@ export type SentCommand = {
  *   hub refuses to take back a command that it sent (`mailbox_sent`).
  * - taken: in the queue or in the conversation, with the time.
  * - refused: the runner refused it. "Remove" sends the `DELETE` too.
+ * - taken_back: another device of the owner took it back from the hub.
+ *   The draft is still on this device, to send again or to edit.
  */
 export type Delivery =
   | { kind: "waiting"; text: string; since: number | null }
   | { kind: "sent"; text: string }
   | { kind: "taken"; text: string; at: number | null }
   | { kind: "refused"; text: string; reason: Refusal }
+  | { kind: "taken_back"; text: string }
 
 /**
  * The name of the runner in the line. Through the hub it is a gap (spec
  * 5.14), so the line says "the Mac", as the place pill does.
  */
 const MAC = "the Mac"
+
+/** The line of a message that another device took back from the hub. */
+export const TAKEN_BACK = "Taken back on another device"
 
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
@@ -103,15 +117,22 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
   }
   const held = input.mailbox.find((m) => m.command.id === sent.command)
   if (held === undefined) {
-    // Never listed: the hub holds it, and no frame shows it yet. Listed and
-    // gone with no `DELETE` of this device: the runner accepted it, and the
-    // line stays "Sent" until the queue or the conversation shows it.
-    // A refused command that the hub deleted past the newest 1,000 refused
-    // commands of its runner (hub copy spec 5.8) shows "Sent" too: this
-    // device cannot tell it from an accepted one.
-    return sent.listed
-      ? { kind: "sent", text: `Sent to ${MAC}` }
-      : { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+    // Never listed: the hub holds it, and no frame shows it yet.
+    if (!sent.listed) {
+      return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+    }
+    // Listed as waiting only, and gone with no `DELETE` of this device: the
+    // hub takes back only a waiting command, and sends a command before the
+    // runner accepts it. So another device took it back.
+    if (sent.handed !== true) {
+      return { kind: "taken_back", text: TAKEN_BACK }
+    }
+    // Sent and gone: the runner accepted it, and the line stays "Sent" until
+    // the queue or the conversation shows it. A refused command that the
+    // hub deleted past the newest 1,000 refused commands of its runner (hub
+    // copy spec 5.8) shows "Sent" too: this device cannot tell it from an
+    // accepted one.
+    return { kind: "sent", text: `Sent to ${MAC}` }
   }
   switch (held.state) {
     case "waiting":
@@ -174,31 +195,38 @@ export type WaitingMessage = {
   /** The command id, for the `DELETE` of the mailbox. */
   command: string
   draft: Draft
-  /** "From your phone". */
-  from: string
+  /**
+   * "From your phone", or null for a sender that is no device of the
+   * owner: the hub stamps the device on each command it stores, so none
+   * is known.
+   */
+  from: string | null
   delivery: Extract<Delivery, { kind: "waiting" }>
 }
 
 /**
  * The waiting messages of the mailbox that no command of this device sent,
- * in the order of the mailbox. A sent or refused command is the Mac's or
+ * in the order of the mailbox. `own` holds the command ids of this device:
+ * the kept ones, and the ones on their way. The hub lists a command before
+ * it answers the POST of its sender, so the kept ones alone show a message
+ * of this device twice. A sent or refused command is the Mac's or
  * its sender's to settle, so it shows none.
  */
 export function othersWaiting(
   mailbox: readonly MailboxCommand[],
-  sent: readonly SentCommand[],
+  own: ReadonlySet<string>,
   clockOffsetMs = 0,
 ): WaitingMessage[] {
-  const own = new Set(sent.map((one) => one.command))
   return mailbox.flatMap((held) => {
     const { command } = held
     if (held.state !== "waiting" || own.has(command.id)) return []
     if (command.type !== "message.send") return []
+    const device = deviceOf(command)
     return [
       {
         command: command.id,
         draft: command.draft,
-        from: fromLine(deviceOf(command) ?? NO_NAME),
+        from: device === null ? null : fromLine(device),
         delivery: {
           kind: "waiting",
           text: `Waiting for ${MAC}`,

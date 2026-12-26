@@ -17,6 +17,7 @@ import {
   ClockIcon,
   RotateCwIcon,
   SendIcon,
+  Undo2Icon,
   XCircleIcon,
   type LucideIcon,
 } from "lucide-react"
@@ -186,6 +187,7 @@ const deliveryIcons: Record<Delivery["kind"], LucideIcon> = {
   sent: SendIcon,
   taken: CheckIcon,
   refused: CircleAlertIcon,
+  taken_back: Undo2Icon,
 }
 
 /** "· 3h": how long a command waits at the hub (hub copy spec 5.8). */

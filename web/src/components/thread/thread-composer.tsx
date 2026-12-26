@@ -16,6 +16,7 @@ import {
   largeDraft,
   mailboxOf,
   othersWaiting,
+  TAKEN_BACK,
   MESSAGE_FILE,
   modelPick,
   modePick,
@@ -47,6 +48,7 @@ import {
 import {
   forgetSent,
   keepSent,
+  markHanded,
   markListed,
   markQueued,
   useSentCommands,
@@ -240,6 +242,16 @@ export function ThreadComposer({
   React.useEffect(() => {
     if (listed !== "") markListed(threadId, listed.split(" "))
   }, [threadId, listed])
+  // The ones that left the waiting state on the hub: only these can have
+  // reached the Mac when they leave the mailbox.
+  const handed = mailbox
+    .filter((m) => m.state !== "waiting")
+    .map((m) => m.command.id)
+    .filter((id) => sentCommands.some((s) => s.command === id && !s.handed))
+    .join(" ")
+  React.useEffect(() => {
+    if (handed !== "") markHanded(threadId, handed.split(" "))
+  }, [threadId, handed])
   // When a frame first listed each draft of this device in the queue, for
   // the time of "Taken by the Mac".
   const queuedDrafts = (state?.queued ?? [])
@@ -254,7 +266,8 @@ export function ThreadComposer({
     )
   }, [threadId, queuedDrafts, log.clockOffsetMs])
   // After a reload, a message of this device that waits in the mailbox
-  // shows again as on its way.
+  // shows again as on its way. It joins the list, so it stays when it
+  // leaves the mailbox, as a message sent from this page does.
   const restored: Outgoing[] = mailbox.flatMap((m) =>
     m.command.type === "message.send" &&
     sentCommands.some((s) => s.command === m.command.id) &&
@@ -262,13 +275,67 @@ export function ThreadComposer({
       ? [{ command: m.command, state: "held" as const, reason: null }]
       : [],
   )
+  if (restored.length > 0) {
+    setOutgoing((all) => [
+      ...restored.filter(
+        (r) => !all.some((o) => o.command.draft.id === r.command.draft.id),
+      ),
+      ...all,
+    ])
+  }
+  const deliveryInput = {
+    mailbox,
+    queued: state?.queued ?? [],
+    entries: log.entries,
+    clockOffsetMs: log.clockOffsetMs,
+  }
+  // A message of this device that another device took back (hub copy spec
+  // 5.8): it leaves "Sent to the Mac", and its text stays here with Retry
+  // and Remove, as a refused send does.
+  const takenBack = outgoing.filter((o) => {
+    if (o.state !== "held") return false
+    const own = sentCommands.find((s) => s.command === o.command.id)
+    return (
+      own !== undefined && deliveryOf(own, deliveryInput).kind === "taken_back"
+    )
+  })
+  if (takenBack.length > 0) {
+    setOutgoing((all) =>
+      all.map((o) =>
+        takenBack.includes(o)
+          ? { ...o, state: "refused" as const, reason: TAKEN_BACK }
+          : o,
+      ),
+    )
+  }
+  // The device forgets the command once the message shows as taken back.
+  const forget = outgoing
+    .filter(
+      (o) =>
+        o.state === "refused" &&
+        o.reason === TAKEN_BACK &&
+        sentCommands.some((s) => s.command === o.command.id),
+    )
+    .map((o) => o.command.id)
+    .join(" ")
+  React.useEffect(() => {
+    for (const command of forget === "" ? [] : forget.split(" ")) {
+      forgetSent(threadId, command)
+    }
+  }, [threadId, forget])
   const shown = [
     ...restored,
     ...outgoing.filter((o) => !landed.includes(o)),
   ].filter((o) => !outgoingLanded(o, log.entries, state))
   // The messages that another device sent and that wait at the hub (hub
-  // copy spec 5.8): pending, with "From your phone" and "Take back".
-  const others = othersWaiting(mailbox, sentCommands, log.clockOffsetMs)
+  // copy spec 5.8): pending, with "From your phone" and "Take back". A
+  // frame can list a command of this device before the POST answers, so
+  // the ids on their way count as this device's too.
+  const ownIds = new Set([
+    ...sentCommands.map((s) => s.command),
+    ...outgoing.map((o) => o.command.id),
+  ])
+  const others = othersWaiting(mailbox, ownIds, log.clockOffsetMs)
   const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
@@ -574,9 +641,14 @@ export function ThreadComposer({
         (failure.code === MAILBOX_REFUSAL.sent ||
           failure.code === MAILBOX_REFUSAL.unknown)
       ) {
-        // The hub sent it in the meantime, or the runner took it and it
-        // left the mailbox: the line says "Sent to the Mac" (spec 5.10).
-        markListed(threadId, [command])
+        // The hub sent it in the meantime: the line says "Sent to the Mac"
+        // (spec 5.10). Gone from the mailbox: the next frame shows whether
+        // the runner took it or another device took it back.
+        if (failure.code === MAILBOX_REFUSAL.sent) {
+          markHanded(threadId, [command])
+        } else {
+          markListed(threadId, [command])
+        }
       } else {
         setError(reasonOf(failure))
       }
@@ -587,7 +659,8 @@ export function ThreadComposer({
 
   /**
    * Takes back a message of another device: the hub deletes it, and the
-   * next frame drops it. Its draft stays on the device that wrote it.
+   * next frame drops it. The device that wrote it shows it as taken back,
+   * with its text to send again or to edit (`TAKEN_BACK`).
    */
   async function takeBackOther(command: string) {
     setTakingBack(command)
@@ -710,12 +783,7 @@ export function ThreadComposer({
             status: (
               <DeliveryLine
                 className="shrink-0 self-center"
-                delivery={deliveryOf(own, {
-                  mailbox,
-                  queued: state?.queued ?? [],
-                  entries: log.entries,
-                  clockOffsetMs: log.clockOffsetMs,
-                })}
+                delivery={deliveryOf(own, deliveryInput)}
               />
             ),
           }),
@@ -769,12 +837,7 @@ export function ThreadComposer({
           const own = sentCommands.find((s) => s.command === message.command.id)
           const delivery =
             message.state === "held" && own !== undefined
-              ? deliveryOf(own, {
-                  mailbox,
-                  queued: state?.queued ?? [],
-                  entries: log.entries,
-                  clockOffsetMs: log.clockOffsetMs,
-                })
+              ? deliveryOf(own, deliveryInput)
               : null
           return (
             <PendingMessage
@@ -1065,12 +1128,14 @@ function OtherWaitingMessage({
       data-from="device"
       className="flex flex-col items-end gap-1"
     >
-      <span
-        data-slot="thread-message-from"
-        className="meta-size text-muted-foreground"
-      >
-        {waiting.from}
-      </span>
+      {waiting.from !== null && (
+        <span
+          data-slot="thread-message-from"
+          className="meta-size text-muted-foreground"
+        >
+          {waiting.from}
+        </span>
+      )}
       <p
         // oxlint-disable-next-line shadcn/no-arbitrary-values -- the size of a message of the thread view (round 12), between two steps of the scale
         className="max-w-[84%] rounded-xl bg-muted px-3 py-2 text-[13.5px]/[21px] wrap-break-word whitespace-pre-wrap opacity-60"
@@ -1079,6 +1144,11 @@ function OtherWaitingMessage({
         {draft.attachments !== undefined && draft.attachments.length > 0 && (
           <span className="block text-xs text-muted-foreground">
             {draft.attachments.map((a) => a.name).join(", ")}
+          </span>
+        )}
+        {draft.notes !== undefined && draft.notes.length > 0 && (
+          <span className="block text-xs text-muted-foreground">
+            {notesLabel(draft.notes.length)}
           </span>
         )}
       </p>
@@ -1107,7 +1177,9 @@ function PendingMessage({
   onRemove: () => void
 }) {
   const { draft } = message.command
-  const refused = message.state === "refused" || delivery?.kind === "refused"
+  const takenBack = message.state === "refused" && message.reason === TAKEN_BACK
+  const refused =
+    (message.state === "refused" && !takenBack) || delivery?.kind === "refused"
   return (
     <div
       data-slot="thread-pending-message"
@@ -1138,8 +1210,15 @@ function PendingMessage({
       )}
       {message.state === "refused" && (
         <p
-          role="alert"
-          className="flex items-center gap-2 text-xs text-destructive"
+          // Taken back on another device is the owner's own act, not a
+          // failure: a quiet line.
+          role={takenBack ? "status" : "alert"}
+          data-slot="thread-pending-refusal"
+          data-kind={takenBack ? "taken_back" : "refused"}
+          className={cn(
+            "flex items-center gap-2 text-xs",
+            takenBack ? "text-muted-foreground" : "text-destructive",
+          )}
         >
           {message.reason}
           <Button size="xs" variant="outline" onClick={onRetry}>
