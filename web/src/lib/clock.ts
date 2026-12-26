@@ -8,13 +8,18 @@ const clock = (() => {
   const listeners = new Set<() => void>()
   let now = Date.now()
   let timer: ReturnType<typeof setInterval> | null = null
+  const tick = () => {
+    now = Date.now()
+    for (const each of listeners) each()
+  }
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
-      timer ??= setInterval(() => {
+      if (timer === null) {
+        // The time may be old when nothing listened for a while.
         now = Date.now()
-        for (const each of listeners) each()
-      }, 1000)
+        timer = setInterval(tick, 1000)
+      }
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0 && timer !== null) {
@@ -24,8 +29,18 @@ const clock = (() => {
       }
     },
     now: () => now,
+    tick,
   }
 })()
+
+/**
+ * Reads the time now at once, for each cell of the clock. A view whose
+ * wake comes between two seconds calls it, so the rows and the view
+ * change in the same frame.
+ */
+export function tickClock() {
+  clock.tick()
+}
 
 const still = () => () => {}
 

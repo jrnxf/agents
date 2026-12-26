@@ -75,6 +75,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useIsPhone } from "@/hooks/use-media-query"
+import { tickClock, useClockValue } from "@/lib/clock"
 import { OpenPathContext, type OpenTarget, useOpenInEditor } from "@/lib/editor"
 import { shell } from "@/lib/shell"
 import { setThreadAtEnd } from "@/lib/thread-at-end"
@@ -144,7 +145,11 @@ const MAX_TIMEOUT_MS = 2_147_483_647
 
 /**
  * The time now on the clock of the runner. It ticks while `live`, and at
- * each time of `wakes` (on the clock of the runner) after now.
+ * each time of `wakes` after now.
+ *
+ * A wake passes on the clock of the thread list (`web/src/lib/clock.ts`),
+ * so the open thread and its row change in the same frame. The timer here
+ * ticks that clock at the wake.
  */
 function useRunnerNow(
   live: boolean,
@@ -157,29 +162,31 @@ function useRunnerNow(
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  const wake = wakes.find((at) => at > now + offsetMs)
+  // The last wake that passed on the clock of the list, or null.
+  const passed = useClockValue(
+    (at) => wakes.findLast((wake) => wake <= at) ?? null,
+    wakes.length > 0,
+  )
+  const wake = wakes.find((at) => passed === null || at > passed)
   React.useEffect(() => {
     if (wake === undefined) return
     // A timer can fire before the wake: past the longest delay, or after the
-    // clock steps back. It then arms again for the time that is left.
+    // clock steps back. It then arms again for the time that is left. A
+    // timer that fires late, as after a sleep, is caught by the clock of the
+    // list, which reads the time each second.
     let timer: ReturnType<typeof setTimeout> | undefined
     const arm = () => {
-      const left = wake - offsetMs - Date.now()
-      if (left < 0) setNow(Date.now())
+      const left = wake - Date.now()
+      if (left < 0) tickClock()
       else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
     }
     arm()
-    // A timer can also fire late: its delay may not count the time that the
-    // computer sleeps. A check each second sets the time once the wake passed.
-    const check = setInterval(() => {
-      if (Date.now() + offsetMs >= wake) setNow(Date.now())
-    }, 1000)
-    return () => {
-      clearTimeout(timer)
-      clearInterval(check)
-    }
-  }, [wake, offsetMs])
-  return now + offsetMs
+    return () => clearTimeout(timer)
+  }, [wake])
+  const at = Math.max(now + offsetMs, passed ?? 0)
+  // Until the clock of the list passes the next wake, the view stays before
+  // it: a tick of `live` must not show it a frame before the row does.
+  return wake === undefined ? at : Math.min(at, wake - 1)
 }
 
 /** A pill of the top bar: 24px high, with a hairline border. */

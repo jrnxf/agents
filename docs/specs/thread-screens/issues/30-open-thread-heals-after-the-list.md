@@ -1,6 +1,17 @@
 # After a clock jump, the list can heal before the open thread
 
-Status: open. Found in the review of PR 860. Not built.
+Status: fixed. Found in the review of PR 860.
+
+The row does not read the wake of the list store. Its state label ("Failed" once a limit reset) reads the shared clock of the list cells (`useClockValue`, `web/src/lib/clock.ts`), which reads the time each second. So the open thread now passes a wake on that same clock: `useRunnerNow` reads the last wake that passed on it, and its own timer ticks the clock at the wake. A live tick of the view stays before a wake until the clock passes it. A wake is now checked on the clock of the browser, as the list checks it, not on the clock of the runner.
+
+Measured in the real UI (Vite dev build, fake thread source, the limit thread "Group the results by club", Playwright `page.clock.setSystemTime` 5s past the reset, which fires no timer), counted per animation frame:
+
+| Build | Row and thread change in the same frame |
+| --- | --- |
+| main 28ed344b1 | 0 of 10 (up to 56 frames apart, either side first) |
+| fix | 20 of 20 |
+
+The list store keeps its own wake for the set that needs the owner (`armWake`). It is not part of the row label, so this fix does not touch it.
 
 Spec: [the screens of a thread](../spec.md), section 5.3, the conversation (the limit line).
 
