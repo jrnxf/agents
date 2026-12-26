@@ -15,6 +15,7 @@ import { createConnection, type Socket } from "node:net"
 import { join } from "node:path"
 
 import { copyEntries, copyGone, GONE_KEEP_MS } from "../db/copy"
+import { readHeldCommand } from "../db/mailbox"
 import { migrate } from "../db/migrate"
 import { createDb, type Db } from "../db/pool"
 import { connectFakeRunner, type FakeLineRunner } from "../hub/fake-runner"
@@ -1026,4 +1027,125 @@ test("a credential past its stream cap gets 429, and each close gives a place ba
   again.abort()
   stalled.destroy()
   line.close()
+})
+
+/** A `thread.create` command of a new thread on `runner`. */
+function createOn(runner: string) {
+  return {
+    id: crypto.randomUUID(),
+    thread: crypto.randomUUID(),
+    type: "thread.create",
+    runner,
+    place: {},
+    provider: "claude",
+    model: "model",
+    message: { id: crypto.randomUUID(), text: "Fix the login." },
+  }
+}
+
+function postCommand(as: SignedIn, command: { thread: string }) {
+  return send("POST", `/v1/threads/${command.thread}/commands`, as, command)
+}
+
+/** Closes the line of `runner`, and waits until the hub saw it close. */
+async function closeLine(
+  line: FakeLineRunner,
+  as: SignedIn,
+  runner: string,
+  thread: string,
+): Promise<void> {
+  line.close()
+  await line.closed
+  for (let i = 0; i < 400; i++) {
+    if ((await listed(as, thread))?.owner?.open === false) return
+    await Bun.sleep(5)
+  }
+  throw new Error(`The hub still holds the line of ${runner}.`)
+}
+
+// Bug: a command that waited for a Mac that the owner then removed stays
+// waiting for good, and the copy of the Mac goes away with it (hub copy
+// spec 5.9, rule 6).
+test("a removal refuses the waiting commands of the runner and keeps its copy readable", async () => {
+  const runner = "mac-removed"
+  const device = await signIn(db)
+  const thread = logOf(runner, 1, 1)
+  const id = thread.summary.id
+  await closeLine(await connect(runner, [thread]), device, runner, id)
+  const waiting = createOn(runner)
+  expect(await (await postCommand(device, waiting)).json()).toEqual({
+    command: waiting.id,
+    state: "waiting",
+  })
+
+  const removed = await send("DELETE", `/v1/runners/${runner}/access`, device)
+  expect(removed.status).toBe(204)
+
+  expect(await readHeldCommand(db, waiting.id)).toMatchObject({
+    state: "refused",
+    reason: { code: "runner_removed" },
+  })
+  expect(await statusOf(await postCommand(device, createOn(runner)))).toBe(
+    "409 runner_removed",
+  )
+  expect((await listed(device, id))?.owner).toMatchObject({
+    runner,
+    removed: true,
+  })
+  expect(
+    await statusOf(await send("GET", `/v1/threads/${id}/history`, device)),
+  ).toBe("200")
+  const runners = (await (await send("GET", "/v1/runners", device)).json()) as {
+    runners: { id: string; removed: boolean; threads: number }[]
+  }
+  expect(runners.runners.find((each) => each.id === runner)).toMatchObject({
+    removed: true,
+    // The copied thread, and the new thread of the refused command.
+    threads: 2,
+  })
+
+  // A new pairing and a new line take the Mac back.
+  await closeLine(await connect(runner, [thread]), device, runner, id)
+  expect((await listed(device, id))?.owner?.removed).toBeUndefined()
+  const again = createOn(runner)
+  expect(await (await postCommand(device, again)).json()).toEqual({
+    command: again.id,
+    state: "waiting",
+  })
+})
+
+// Bug: a delete of the copy deletes the threads of a Mac that is still
+// paired, or of a Mac that paired again but has no line yet.
+test("a delete of the copy answers 409 while the runner is paired, and deletes only the copy of a removed runner", async () => {
+  const device = await signIn(db)
+  const kept = logOf("mac-kept", 1, 1)
+  const gone = logOf("mac-deleted", 1, 1)
+  const keptLine = await connect("mac-kept", [kept])
+  await connect("mac-deleted", [gone])
+
+  expect(
+    await statusOf(await send("DELETE", "/v1/runners/mac-kept/copy", device)),
+  ).toBe("409 runner_not_removed")
+  expect(await listed(device, kept.summary.id)).toBeDefined()
+
+  const remove = () => send("DELETE", "/v1/runners/mac-deleted/access", device)
+  expect((await remove()).status).toBe(204)
+  // A new pairing with no line yet: the Mac is paired again.
+  await signIn(db, { runner: "mac-deleted" })
+  expect(
+    await statusOf(
+      await send("DELETE", "/v1/runners/mac-deleted/copy", device),
+    ),
+  ).toBe("409 runner_not_removed")
+  expect(await listed(device, gone.summary.id)).toBeDefined()
+
+  expect((await remove()).status).toBe(204)
+  const deleted = await send("DELETE", "/v1/runners/mac-deleted/copy", device)
+  expect(deleted.status).toBe(204)
+  expect(await listed(device, gone.summary.id)).toBeUndefined()
+  expect(await listed(device, kept.summary.id)).toBeDefined()
+  expect(
+    await statusOf(await send("DELETE", "/v1/runners/mac-none/copy", device)),
+  ).toBe("404 not_found")
+  keptLine.close()
 })

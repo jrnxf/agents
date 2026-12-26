@@ -39,6 +39,7 @@ import {
   type AccessKind,
   type AccessListRow,
   type PairingRow,
+  type RemovedCredential,
 } from "../../db/access"
 import { pairingPush } from "../../notify/pairing-push"
 import { SESSION_COOKIE, sessionOf } from "../guards"
@@ -46,6 +47,7 @@ import { HttpError, json, type Route, type RouteContext } from "../router"
 import { parseBody, readBody, uuidPattern } from "./runs"
 
 import type { Db } from "../../db/pool"
+import type { LineServer } from "../../hub/line"
 import type { NotificationChannel } from "../../notify/channel"
 
 /**
@@ -77,6 +79,12 @@ const maxBodyBytes = 4 * 1024
 
 export type AccessRouteDeps = {
   db: Db
+  /**
+   * The line server of the hub: a removal of a runner wakes the copy streams
+   * of its threads, so each shows the mark "Removed" and its refused
+   * commands at once (hub copy spec 5.9).
+   */
+  line?: Pick<LineServer, "bus">
   /** The channel of the push of a new pairing. With none, no push goes. */
   channel?: NotificationChannel
   log?: (line: string) => void
@@ -142,14 +150,17 @@ function stateOf(pairing: PairingRow, now: Date): PairingState {
 
 /**
  * Removes a credential, then closes each open connection of it at once. The
- * removal also tells each other service through Postgres.
+ * removal also tells each other service through Postgres. The removal of a
+ * runner wakes the copy streams of the threads that it changed.
  */
 async function removeAndClose(
-  remove: () => Promise<{ id: string } | null>,
+  remove: () => Promise<RemovedCredential | null>,
+  line?: Pick<LineServer, "bus">,
 ): Promise<boolean> {
   const removed = await remove()
   if (removed === null) return false
   connections.close(removed.id)
+  for (const thread of removed.threads) line?.bus.publish(thread)
   return true
 }
 
@@ -399,8 +410,9 @@ export function accessRoutes(
         deviceOf(context)
         const runnerId = context.params.id ?? ""
         if (
-          !(await removeAndClose(() =>
-            removeRunnerCredential(deps.db, runnerId),
+          !(await removeAndClose(
+            () => removeRunnerCredential(deps.db, runnerId),
+            deps.line,
           ))
         ) {
           throw new HttpError(404, "not_found", "No paired runner has this id.")
@@ -422,8 +434,9 @@ export function accessRoutes(
             "This path takes a runner credential.",
           )
         }
-        await removeAndClose(() =>
-          removeCredential(deps.db, credentialId, "runner"),
+        await removeAndClose(
+          () => removeCredential(deps.db, credentialId, "runner"),
+          deps.line,
         )
         return noContent()
       },

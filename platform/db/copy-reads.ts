@@ -41,6 +41,8 @@ export type CopyListRow = {
   runnerName: string | null
   /** When the hub last heard from the runner. Null: no runner row. */
   heardAt: Date | null
+  /** When the owner removed the runner (spec 5.9). Null: not removed. */
+  removedAt: Date | null
   /** The seen mark of the hub. Null: the hub holds none. */
   seen: number | null
 }
@@ -58,6 +60,7 @@ async function readRows(
         copy: threadCopies,
         runnerName: hubRunners.name,
         heardAt: hubRunners.heardAt,
+        removedAt: hubRunners.removedAt,
         seen: threadSeen.seq,
       })
       .from(threadCopies)

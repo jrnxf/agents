@@ -16,6 +16,7 @@ import {
   type SQL,
 } from "drizzle-orm"
 
+import { removeRunnerIn } from "./copy"
 import { listenChannel, type ChannelListener } from "./listen"
 import { run, type Db } from "./pool"
 import { inTransaction, ormOf } from "./runs"
@@ -318,10 +319,22 @@ export function listenCredentialRemovals(
   })
 }
 
-export type RemovedCredential = { id: string; name: string; kind: AccessKind }
+/**
+ * A removed credential. `threads` holds each thread whose copy or mailbox
+ * the removal of a runner changed (hub copy spec 5.9), for the wake of the
+ * copy streams. A device has none.
+ */
+export type RemovedCredential = {
+  id: string
+  name: string
+  kind: AccessKind
+  threads: string[]
+}
 
 // Removes the one credential that `where` names, the push subscriptions of
-// its device and sends the note, in one transaction.
+// its device and sends the note, in one transaction. The removal of a runner
+// marks it removed on the hub in the same transaction: its waiting commands
+// are refused and its copy stays readable (hub copy spec 5.9).
 async function removeWhere(
   db: Db,
   where: SQL | undefined,
@@ -333,6 +346,7 @@ async function removeWhere(
         id: accessCredentials.id,
         name: accessCredentials.name,
         kind: accessCredentials.kind,
+        runnerId: accessCredentials.runnerId,
       }),
     )
     if (!removed) return null
@@ -341,8 +355,17 @@ async function removeWhere(
         .delete(pushSubscriptions)
         .where(eq(pushSubscriptions.deviceId, removed.id)),
     )
+    const threads =
+      removed.kind === "runner" && removed.runnerId !== null
+        ? await removeRunnerIn(tx, removed.runnerId, new Date())
+        : []
     await notifyRemovalIn(client, removed.id)
-    return removed
+    return {
+      id: removed.id,
+      name: removed.name,
+      kind: removed.kind,
+      threads,
+    }
   })
 }
 

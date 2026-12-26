@@ -86,6 +86,19 @@ test("a message that waits for the Mac shows as sent", () => {
   expect(deliveryOf(sent, { ...none, mailbox: held("refused") }).text).toBe(
     "The Mac refused it: The thread is archived.",
   )
+  // Refused by the hub for a removed runner: the sentence of hub copy spec
+  // 5.9 in place of the delivery line.
+  const removed = held("refused").map((each) => ({
+    ...each,
+    state: "refused" as const,
+    reason: {
+      code: "runner_removed",
+      message: "The Mac was removed from the hub.",
+    },
+  }))
+  expect(deliveryOf(sent, { ...none, mailbox: removed }).text).toBe(
+    "The Mac was removed from the hub",
+  )
 })
 
 // Bug: another device took back a message of this device, and this device

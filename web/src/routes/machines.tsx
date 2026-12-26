@@ -3,7 +3,9 @@
 // the shell. Host reads the host API (`/api/machine`) and says "Pair a hub to
 // see this." in the shell. With a hub, "Pair a machine" opens the pairing
 // sheet for a runner, and each paired runner has a card with "Remove from
-// the hub" (sign-in spec 5.11). In the shell, "Add over SSH" adds a machine
+// the hub" (sign-in spec 5.11). A removed runner whose threads the hub still
+// keeps has a card with "Delete its threads from the hub" (hub copy spec
+// 5.9). In the shell, "Add over SSH" adds a machine
 // over SSH, and each one has a card after This Mac (spec 5.26). Its numbers
 // wait for the tunnel to its runner (spec 5.24). "Pause new runs" is hidden:
 // no source carries it yet (spec 5.24).
@@ -20,7 +22,13 @@ import {
 } from "lucide-react"
 import * as React from "react"
 
-import { readsHub, runnersAccessQuery, useRemoveRunner } from "@/api/access"
+import {
+  hubRunnersQuery,
+  readsHub,
+  runnersAccessQuery,
+  useDeleteRunnerCopy,
+  useRemoveRunner,
+} from "@/api/access"
 import { agoWords, diskState, formatBytes } from "@/api/machine-view"
 import { protocolInfoQuery } from "@/api/protocol-source"
 import { useSuspenseMachine } from "@/api/queries"
@@ -73,7 +81,7 @@ import { shell, readsHost } from "@/lib/shell"
 import { cn } from "@/lib/utils"
 import { HostMetrics } from "@/routes/machine"
 
-import type { RunnerAccessRow } from "@jrnxf/tiller/chat/protocol"
+import type { HubRunner, RunnerAccessRow } from "@jrnxf/tiller/chat/protocol"
 import type { ApiLiveRun, MachineResponse } from "@platform/http/api-types"
 
 import type { RemoteMachine } from "../../../desktop/contract"
@@ -974,6 +982,105 @@ function PairedRunnerCards() {
   )
 }
 
+// --- Removed runners ---------------------------------------------------------
+
+/** "1 thread", "3 threads". */
+function threadsWord(count: number): string {
+  return count === 1 ? "1 thread" : `${count} threads`
+}
+
+/**
+ * The card of a runner that the owner removed from the hub, while the hub
+ * still holds its threads (hub copy spec 5.9). The copy stays readable until
+ * the owner deletes it here. The confirm says how many threads go.
+ */
+function RemovedRunnerCard({
+  runner,
+  now,
+}: {
+  runner: HubRunner
+  now: number
+}) {
+  const [deleting, setDeleting] = React.useState(false)
+  const remove = useDeleteRunnerCopy()
+  const count = threadsWord(runner.threads)
+  return (
+    <section
+      data-machine="removed-runner"
+      data-runner={runner.id}
+      className={machineBox.card}
+    >
+      <CardHead
+        icon={LaptopIcon}
+        name={runner.name}
+        sub={`Last heard ${shortAge(Math.max(0, now - runner.heardAt))} ago`}
+        state={<StatePill on={false} label="Removed" />}
+      />
+      <NoticeRow
+        tone="plain"
+        action={
+          <Button
+            variant="outline"
+            size="sm"
+            data-command="delete-runner-copy"
+            disabled={remove.isPending}
+            onClick={() => setDeleting(true)}
+          >
+            Delete its threads from the hub
+          </Button>
+        }
+      >
+        The hub keeps {count} of this Mac. They stay readable.
+      </NoticeRow>
+      <AlertDialog open={deleting} onOpenChange={setDeleting}>
+        <AlertDialogContent data-slot="delete-runner-copy-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-all">
+              Delete {count} of {runner.name} from the hub?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Each device loses {runner.threads === 1 ? "it" : "them"}. The
+              threads stay on that Mac, and come back if it pairs again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                setDeleting(false)
+                remove.mutate(runner.id, {
+                  onError: showError("Could not delete the threads"),
+                })
+              }}
+            >
+              Delete {count}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  )
+}
+
+/**
+ * The cards of the removed runners whose threads the hub holds, after the
+ * paired runners. A failed read shows nothing: the paired runners above say
+ * whether the hub answers.
+ */
+function RemovedRunnerCards() {
+  const { data } = useQuery(hubRunnersQuery)
+  const now = useNow()
+  const removed = (data ?? []).filter((row) => row.removed && row.threads > 0)
+  return (
+    <>
+      {removed.map((runner) => (
+        <RemovedRunnerCard key={runner.id} runner={runner} now={now} />
+      ))}
+    </>
+  )
+}
+
 /** "Pair a machine" in the header: the pairing sheet for a runner. */
 function PairMachine() {
   const [open, setOpen] = React.useState(false)
@@ -1005,6 +1112,7 @@ export function MachinesScreen() {
         {shell && <RemoteMachineCards />}
         {readsHost ? <HostCard /> : <HostPairCard />}
         {readsHub && <PairedRunnerCards />}
+        {readsHub && <RemovedRunnerCards />}
       </WorkspaceColumn>
     </div>
   )

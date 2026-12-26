@@ -1,6 +1,13 @@
 # A removed runner
 
-Status: not built.
+Status: built in PR NNN (stacked on PR 951).
+
+Known gaps:
+
+- A removal from the host command line runs in another process, so the copy streams of the hub hear of it only at their next write. A removal from the app wakes them at once.
+- The composer of a thread of a removed runner stays on. A send gets 409 with "The Mac was removed from the hub.", and the line offers Retry and Remove.
+- A runner that paired again but has no line yet keeps `removed_at` until its line opens. Until then a new command gets 409, and "Delete its threads from the hub" answers 409 too.
+- The tests have other names than the list below, named for the behavior they prove: "a removal refuses the waiting commands of the runner and keeps its copy readable" covers test 1, and "a delete of the copy answers 409 while the runner is paired, and deletes only the copy of a removed runner" covers test 2.
 
 Wave 4. Spec: [the hub copy and the mailbox](../spec.md), section 5.9, rule 6, decision 6.2 item 8, and "done when" item 7. Sign-in: [sign-in and pairing](../../sign-in/spec.md), section 5.10 (a removal).
 

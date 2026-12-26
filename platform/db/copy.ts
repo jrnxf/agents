@@ -30,15 +30,21 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   lt,
   or,
   sql,
 } from "drizzle-orm"
 
 import { entryOf, foldGaps } from "./copy-reads"
+import { RUNNER_REMOVED } from "./hub-line"
+import { moveMailboxIn } from "./mailbox"
 import { run, type Db, type Orm } from "./pool"
 import { inTransaction, ormOf } from "./runs"
 import {
+  accessCredentials,
+  hubRunners,
+  mailboxCommands,
   threadCopies,
   threadCopyPurged,
   threadEntries,
@@ -427,6 +433,148 @@ export async function copyGone(
       )
     }
     return { kind: "stored" }
+  })
+}
+
+/**
+ * The removal of a runner from the hub (spec 5.9), in the transaction of
+ * `tx` that removes its credential. It sets `removed_at` on the row of the
+ * runner, refuses each waiting and sent command of the runner with
+ * `runner_removed`, and bumps `change` of each live copy of the runner, so
+ * the list streams send its rows again with the mark "Removed". The copy
+ * stays readable. Gives each thread whose copy or mailbox changed, for the
+ * wake of the streams.
+ */
+export async function removeRunnerIn(
+  tx: Orm,
+  runner: string,
+  at: Date,
+): Promise<string[]> {
+  // The row lock first: a store of the mailbox of the runner holds it while
+  // it checks the mark (`lockRunner`), so no store slips past the removal.
+  await run(
+    tx
+      .update(hubRunners)
+      .set({ removedAt: sql`coalesce(${hubRunners.removedAt}, ${at})` })
+      .where(eq(hubRunners.id, runner)),
+  )
+  const moved = await moveMailboxIn(tx, {
+    type: "remove",
+    runner,
+    reason: RUNNER_REMOVED,
+  })
+  const threads = new Set(
+    moved.kind === "moved" ? moved.changes.map((change) => change.thread) : [],
+  )
+  const live = and(
+    eq(threadCopies.runnerId, runner),
+    isNull(threadCopies.goneAt),
+  )
+  const copies = await run(
+    tx
+      .select({ threadId: threadCopies.threadId })
+      .from(threadCopies)
+      .where(live)
+      .orderBy(asc(threadCopies.threadId))
+      .for("update"),
+  )
+  if (copies.length > 0) {
+    await lockChanges(tx)
+    await run(tx.update(threadCopies).set({ change: nextChange }).where(live))
+  }
+  for (const copy of copies) threads.add(copy.threadId)
+  return [...threads]
+}
+
+/** What `deleteRunnerCopy` did. */
+export type CopyDelete =
+  | { kind: "deleted"; threads: string[] }
+  | { kind: "unknown" }
+  | { kind: "not_removed" }
+
+/**
+ * Deletes the copy of a removed runner (spec 5.9): the owner's "Delete its
+ * threads from the hub". Each live copy of the runner goes as a `gone` frame
+ * would take it: its entries go, and its row stays `GONE_KEEP_MS` so a list
+ * cursor gives `thread.gone`. The refused commands of the runner go too. A
+ * runner that is not removed, or that paired again and has a credential,
+ * keeps its copy: `not_removed`. A runner that never opened a line is
+ * `unknown`. A new line of the runner later takes each log from 1.
+ */
+export async function deleteRunnerCopy(
+  db: Db,
+  runner: string,
+  now: Date = new Date(),
+): Promise<CopyDelete> {
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const [row] = await run(
+      tx
+        .select({ removedAt: hubRunners.removedAt })
+        .from(hubRunners)
+        .where(eq(hubRunners.id, runner))
+        .for("update"),
+    )
+    if (row === undefined) return { kind: "unknown" }
+    const [paired] = await run(
+      tx
+        .select({ id: accessCredentials.id })
+        .from(accessCredentials)
+        .where(
+          and(
+            eq(accessCredentials.runnerId, runner),
+            eq(accessCredentials.kind, "runner"),
+          ),
+        ),
+    )
+    if (row.removedAt === null || paired !== undefined) {
+      return { kind: "not_removed" }
+    }
+    const live = and(
+      eq(threadCopies.runnerId, runner),
+      isNull(threadCopies.goneAt),
+    )
+    const copies = await run(
+      tx
+        .select({ threadId: threadCopies.threadId })
+        .from(threadCopies)
+        .where(live)
+        .orderBy(asc(threadCopies.threadId))
+        .for("update"),
+    )
+    await run(
+      tx.delete(mailboxCommands).where(eq(mailboxCommands.runnerId, runner)),
+    )
+    // Before the change lock: this delete takes the row locks of other
+    // copies.
+    await purgeGone(tx, now)
+    const threads = copies.map((copy) => copy.threadId)
+    if (threads.length === 0) return { kind: "deleted", threads }
+    await run(
+      tx.delete(threadEntries).where(inArray(threadEntries.threadId, threads)),
+    )
+    await run(
+      tx.delete(threadFiles).where(inArray(threadFiles.threadId, threads)),
+    )
+    await run(
+      tx.delete(threadSeen).where(inArray(threadSeen.threadId, threads)),
+    )
+    await lockChanges(tx)
+    await run(
+      tx
+        .update(threadCopies)
+        .set({
+          seq: 0,
+          state: null,
+          stateSeq: 0,
+          stateSince: null,
+          gaps: null,
+          goneAt: now,
+          change: nextChange,
+        })
+        .where(live),
+    )
+    return { kind: "deleted", threads }
   })
 }
 

@@ -8,12 +8,14 @@
 import {
   deviceListSchema,
   deviceRowSchema,
+  hubRunnerListSchema,
   pairingSchema,
   pairingStatusSchema,
   runnerAccessListSchema,
   type AccessKind,
   type DeviceClient,
   type DeviceRow,
+  type HubRunner,
   type Pairing,
   type PairingStatus,
   type RunnerAccessRow,
@@ -41,6 +43,7 @@ export const CLIENT_LABEL: Record<DeviceClient | "unknown", string> = {
 
 export const devicesKey = ["access", "devices"] as const
 export const runnersAccessKey = ["access", "runners"] as const
+export const hubRunnersKey = ["hub", "runners"] as const
 
 /** `GET /v1/devices`: each device that can reach the hub. */
 export const devicesQuery = queryOptions({
@@ -55,6 +58,16 @@ export const runnersAccessQuery = queryOptions({
   queryFn: async ({ signal }): Promise<RunnerAccessRow[]> =>
     runnerAccessListSchema.parse(await api.get("/v1/runners/access", signal))
       .runners,
+})
+
+/**
+ * `GET /v1/runners`: each runner that ever opened a line to the hub, with
+ * its counts and its removal mark (hub copy spec 5.12).
+ */
+export const hubRunnersQuery = queryOptions({
+  queryKey: hubRunnersKey,
+  queryFn: async ({ signal }): Promise<HubRunner[]> =>
+    hubRunnerListSchema.parse(await api.get("/v1/runners", signal)).runners,
 })
 
 const devicePath = (id: string) => `/v1/devices/${encodeURIComponent(id)}`
@@ -99,6 +112,28 @@ export function useRemoveRunner() {
     onSuccess: (_, runner) => {
       client.setQueryData<RunnerAccessRow[]>(runnersAccessKey, (rows) =>
         rows?.filter((each) => each.runner !== runner),
+      )
+      // The runner now has the mark "Removed" on the hub, and its card of
+      // a removed runner shows (hub copy spec 5.9).
+      void client.invalidateQueries({ queryKey: hubRunnersKey })
+    },
+  })
+}
+
+/**
+ * `DELETE /v1/runners/:id/copy`: deletes the threads of a removed runner
+ * from the hub (hub copy spec 5.9). The list streams send `thread.gone`.
+ */
+export function useDeleteRunnerCopy() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (runner: string) =>
+      api.delete<undefined>(`/v1/runners/${encodeURIComponent(runner)}/copy`),
+    onSuccess: (_, runner) => {
+      client.setQueryData<HubRunner[]>(hubRunnersKey, (rows) =>
+        rows?.map((each) =>
+          each.id === runner ? { ...each, threads: 0, waiting: 0 } : each,
+        ),
       )
     },
   })
