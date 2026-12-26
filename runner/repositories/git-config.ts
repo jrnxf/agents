@@ -965,7 +965,8 @@ const GIT_LONG_RUNS = [
 /**
  * The subcommands of `git` that read and change the repository and run no
  * command of their words. Each other one blocks: `config` sets a command,
- * `checkout-index --prefix` and `apply` write files where they run,
+ * `checkout-index --prefix`, `apply` and `mv` write files where they run
+ * (git 2.54 moves a file into `.git/hooks` with an error and exit code 0),
  * `instaweb` runs a server, and an alias of the config is its own setting.
  */
 const GIT_DATA = new Set([
@@ -997,7 +998,6 @@ const GIT_DATA = new Set([
   "merge",
   "merge-base",
   "mergetool",
-  "mv",
   "notes",
   "pull",
   "push",
@@ -1077,38 +1077,85 @@ const SHELL_LONG =
 
 /**
  * The programs that run their later words as a command (`nice sh run.sh`,
- * `env -i ./x`, `busybox sh x`): `args`, the options that take the next
- * word, and `skip`, the count of words before the command.
+ * `env -i ./x`, `busybox sh x`): `values`, the options that take a value,
+ * `flags`, those that take none, and `skip`, the count of words before the
+ * command. Any other option blocks, as it can take the next word, which is
+ * then not the command (`env -iu cat ./x` runs `./x`).
  */
-const WRAPPER = new Map<string, { args: string[]; skip: number }>([
-  ["exec", { args: ["-a"], skip: 0 }],
-  ["command", { args: [], skip: 0 }],
-  ["builtin", { args: [], skip: 0 }],
-  ["nohup", { args: [], skip: 0 }],
-  ["setsid", { args: [], skip: 0 }],
-  ["unbuffer", { args: [], skip: 0 }],
-  ["busybox", { args: [], skip: 0 }],
-  ["arch", { args: [], skip: 0 }],
-  ["xcrun", { args: ["--sdk", "--toolchain"], skip: 0 }],
-  ["time", { args: ["-o", "-f", "--output", "--format"], skip: 0 }],
-  ["env", { args: ["-u", "--unset", "-P"], skip: 0 }],
-  ["nice", { args: ["-n", "--adjustment"], skip: 0 }],
-  ["caffeinate", { args: ["-w", "-t"], skip: 0 }],
-  ["stdbuf", { args: ["-i", "-o", "-e"], skip: 0 }],
-  ["ionice", { args: ["-c", "-n", "-p"], skip: 0 }],
-  ["timeout", { args: ["-s", "--signal", "-k", "--kill-after"], skip: 1 }],
-  ["gtimeout", { args: ["-s", "--signal", "-k", "--kill-after"], skip: 1 }],
-  ["chrt", { args: [], skip: 1 }],
-  ["taskset", { args: [], skip: 1 }],
+const WRAPPER = new Map<
+  string,
+  { values?: Options; flags?: Options; skip?: number }
+>([
+  ["exec", { values: { short: "a" }, flags: { short: "cl" } }],
+  ["command", { flags: { short: "pvV" } }],
+  ["builtin", {}],
+  ["nohup", {}],
+  ["setsid", { flags: { short: "cfw", long: ["ctty", "fork", "wait"] } }],
+  ["unbuffer", { flags: { short: "p" } }],
+  ["busybox", {}],
+  [
+    "xcrun",
+    {
+      values: { long: ["sdk", "toolchain"] },
+      flags: {
+        short: "rvlnk",
+        long: ["run", "verbose", "log", "no-cache", "kill-cache"],
+      },
+    },
+  ],
+  [
+    "time",
+    {
+      values: { short: "of", long: ["output", "format"] },
+      flags: {
+        short: "apvql",
+        long: ["append", "portability", "verbose", "quiet"],
+      },
+    },
+  ],
+  [
+    "env",
+    {
+      values: {
+        short: "uPCa",
+        long: ["unset", "chdir", "argv0"],
+      },
+      flags: { short: "i0v", long: ["ignore-environment", "null", "debug"] },
+    },
+  ],
+  ["nice", { values: { short: "n", long: ["adjustment"] } }],
+  ["caffeinate", { values: { short: "wt" }, flags: { short: "disum" } }],
+  ["stdbuf", { values: { short: "ioe", long: ["input", "output", "error"] } }],
+  [
+    "ionice",
+    {
+      values: { short: "cnp", long: ["class", "classdata", "pid"] },
+      flags: { short: "t", long: ["ignore"] },
+    },
+  ],
+  ...["timeout", "gtimeout"].map(
+    (name): [string, { values: Options; flags: Options; skip: number }] => [
+      name,
+      {
+        values: { short: "sk", long: ["signal", "kill-after"] },
+        flags: {
+          short: "v",
+          long: ["preserve-status", "foreground", "verbose"],
+        },
+        skip: 1,
+      },
+    ],
+  ),
 ])
 
 /**
  * The programs that run a command the text does not hold: from their input
  * (`xargs`, `parallel`), as another user (`sudo`, `doas`, `su`), from a
- * string (`watch`, `flock -c`), or in a profile (`sandbox-exec`).
+ * string (`watch`, `flock -c`), or in a profile (`sandbox-exec`), and the
+ * wrappers whose options the rule does not read (`arch -d`, `chrt`).
  */
 const RUNS_UNSEEN =
-  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec)$/
+  /^(xargs|parallel|sudo|doas|su|runuser|pkexec|script|flock|watch|sandbox-exec|arch|chrt|taskset)$/
 
 /**
  * The options of an interpreter or a shell that load more code from a
@@ -1248,6 +1295,9 @@ function gitWords(text: string): string[] | null {
   return words
 }
 
+/** A word that the shell turns into file names: `*`, `?` or `[...]`. */
+const GLOB = /[*?]|\[[\s\S]*\]/
+
 /** The value of an option word (`--file=x`), or null. */
 function valueOf(word: string): string | null {
   return /^--?[^=]+=(.*)$/s.exec(word)?.[1] ?? null
@@ -1285,6 +1335,16 @@ function runShape(
   let blocked = false
   const placeholders = PLACEHOLDER_KEY.test(key) || APPENDS_FILE.test(key)
   const alias = ALIAS_KEY.test(key)
+  // The text reads the words after an alias (`$1`, `"$@"`).
+  const positional = /\$\{?[1-9@*]/.test(command)
+  // The functions that the text defines (`f() { ... }`, `function f`).
+  const functions = new Set(
+    [
+      ...command.matchAll(
+        /(?:function[ \t]+)?([A-Za-z_][\w-]*)[ \t]*\([ \t]*\)|function[ \t]+([A-Za-z_][\w-]*)/g,
+      ),
+    ].map((match) => match[1] ?? match[2] ?? ""),
+  )
   const run = (word: string) => {
     if (word === "") return
     if (STDIN.test(word)) blocked = true
@@ -1300,7 +1360,7 @@ function runShape(
     }
     // A glob, and a home folder of another user (`~root/x`), name a file
     // that the rule does not know.
-    if (/[*?[]/.test(word) || /^~(?!\/)/.test(word)) blocked = true
+    if (GLOB.test(word) || /^~(?!\/)/.test(word)) blocked = true
     runs.add(word)
   }
   const read = (text: string, depth: number) => {
@@ -1309,9 +1369,24 @@ function runShape(
       blocked = true
       return
     }
+    // Bash and zsh run a `$(...)` or a backtick in the index of an array
+    // wherever they read a word as a number (`shift 'a[$(x)]'`, `test x
+    // -eq 'a[$(x)]'`, `declare`, `((`), also in single quotes.
+    if (/\[[\s\S]*(\$\(|`)/.test(text)) blocked = true
     for (const part of simpleCommands(text)) {
       const { words, inputs, outputs } = redirects(part)
       if (words.some((word) => MOVE_WORD.test(word))) blocked = true
+      // A glob that can make a word that starts with `-` makes an option
+      // of a file name (`rg x *` with a file `--pre=sh`), but after `--`.
+      const end = words.indexOf("--")
+      if (
+        words.some(
+          (word, at) =>
+            GLOB.test(word) && /^[-*?[]/.test(word) && (end < 0 || at < end),
+        )
+      ) {
+        blocked = true
+      }
       // A file that the command writes can be one that runs later (a hook
       // of the git folder), with the content of a file a thread wrote.
       if (outputs.some((file) => !WRITE_OK.test(file))) blocked = true
@@ -1337,12 +1412,23 @@ function runShape(
         const used = words[at] ?? ""
         if (used.includes("/") || used.startsWith("~")) run(used)
         let next = at + 1
-        let skip = wrapper.skip
+        let skip = wrapper.skip ?? 0
+        let options = true
         for (; next < words.length; next += 1) {
           const word = words[next] ?? ""
-          if (wrapper.args.includes(word)) next += 1
-          else if (word.startsWith("-")) continue
-          else if (ASSIGNMENT.test(word)) {
+          if (options && word === "--") options = false
+          // `env -` is `env -i`.
+          else if (options && word === "-" && name === "env") continue
+          else if (options && /^-./s.test(word)) {
+            const option = optionOf(
+              words,
+              next,
+              [["value", wrapper.values ?? {}]],
+              wrapper.flags ?? {},
+            )
+            if (option.kind === "unknown") blocked = true
+            next += option.skip
+          } else if (ASSIGNMENT.test(word)) {
             if (!plainEnv(word)) blocked = true
           } else if (skip > 0) skip -= 1
           else break
@@ -1363,9 +1449,13 @@ function runShape(
       if (program.includes("/") || program.startsWith("~")) run(program)
       if (RUNS_UNSEEN.test(name) || SHELL_CHANGE.test(name)) blocked = true
       if (CWD_TOOL.test(name)) cwdCode = true
+      // A function of the text gets the words of its call as `$1` and `$@`,
+      // which count only when git gives them, from the words after the alias.
+      if (functions.has(name) && later.length > 0 && positional) blocked = true
       if (SHELL_SET.test(name)) {
         for (const word of later) {
-          if (ASSIGNMENT.test(word) && !plainEnv(word)) blocked = true
+          if (word.startsWith("-")) continue
+          if (!ASSIGNMENT.test(word) || !plainEnv(word)) blocked = true
         }
         continue
       }
@@ -1447,7 +1537,7 @@ function runShape(
     if (sub !== "" && !GIT_DATA.has(sub)) blocked = true
     // A push to a repository on the disk runs its hooks, with its config.
     if (sub === "push") {
-      for (const word of after) if (!word.startsWith("-")) run(word)
+      for (const word of after) run(valueOf(word) ?? word)
     }
     const runs = GIT_SUBCOMMAND_RUNS[sub]
     if (runs instanceof RegExp) {
