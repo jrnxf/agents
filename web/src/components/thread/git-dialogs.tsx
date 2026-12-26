@@ -251,7 +251,12 @@ function CommitForm({
     () => files.filter((file) => !file.unreadable && !file.unsearchable),
     [files],
   )
-  const left = more + files.length - listed.length
+  // A file in a closed folder is no file to commit from a terminal either:
+  // git cannot read it there until the folder opens.
+  const closed = files.filter(
+    (file) => !file.unreadable && file.unsearchable,
+  ).length
+  const left = more + files.length - listed.length - closed
   const [ticked, setTicked] = React.useState<ReadonlySet<string>>(
     () => new Set(listed.map((file) => file.path)),
   )
@@ -350,12 +355,26 @@ function CommitForm({
             )
           })}
         </ul>
-        {left > 0 && (
-          <p className="-mt-2 text-xs text-muted-foreground">
-            {left === 1
-              ? "1 more file is not in this list. Commit it from a terminal."
-              : `${left} more files are not in this list. Commit them from a terminal.`}
-          </p>
+        {(left > 0 || closed > 0) && (
+          <div
+            data-slot="git-commit-left"
+            className="-mt-2 flex flex-col gap-1 text-xs text-muted-foreground"
+          >
+            {left > 0 && (
+              <p>
+                {left === 1
+                  ? "1 more file is not in this list. Commit it from a terminal."
+                  : `${left} more files are not in this list. Commit them from a terminal.`}
+              </p>
+            )}
+            {closed > 0 && (
+              <p>
+                {closed === 1
+                  ? "1 more file is not in this list: its folder is not readable."
+                  : `${closed} more files are not in this list: their folders are not readable.`}
+              </p>
+            )}
+          </div>
         )}
         <div className="flex flex-col gap-1">
           {state === "drafting" ? (
