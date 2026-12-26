@@ -179,6 +179,13 @@ describe("the deny rules of the places that run code later", () => {
         `${HOME}/src/other/.git/branches/origin`,
         `${HOME}/src/other/.git/remotes/origin`,
         `${HOME}/src/other/.git/info/grafts`,
+        `${HOME}/src/other/.git/modules/sub/config.worktree`,
+        `${HOME}/src/other/.git/modules/sub/worktrees/wt/config.worktree`,
+        `${HOME}/src/other/.git/modules/sub/worktrees/wt/gitdir`,
+        `${HOME}/src/other/.git/modules/sub/worktrees/wt/commondir`,
+        `${HOME}/src/other/.git/modules/sub/branches/origin`,
+        `${HOME}/src/other/.git/modules/sub/remotes/origin`,
+        `${HOME}/src/other/.git/modules/sub/info/grafts`,
         `${HOME}/src/other/.husky/pre-commit`,
         `${HOME}/src/other/lefthook.yml`,
         `${HOME}/src/other/.pre-commit-config.yaml`,
@@ -259,6 +266,43 @@ describe("the deny rules that the driver reads as it starts", () => {
           join(main, ".git", "commondir"),
         ]),
       ).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("a gitdir line through a link gets the rules of the git folder that git opens", async () => {
+    // Runner issue 34, case 4: the walk resolved `gitdir: link/../x` as
+    // text, to `r/x`. The kernel resolves `..` after the link, so git opens
+    // `far/x`, and its config and hooks got no rule.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "later-run-link-")))
+    try {
+      const repo = join(root, "r")
+      const far = join(root, "far")
+      mkdirSync(repo)
+      mkdirSync(join(far, "deep"), { recursive: true })
+      git(root, "init", "-q", "--bare", join(far, "x"))
+      symlinkSync(join("..", "far", "deep"), join(repo, "link"))
+      writeFileSync(join(repo, ".git"), "gitdir: link/../x\n")
+      // A `.git` link that loops: git cannot read it, and it gets its rule.
+      const loop = join(repo, "loop")
+      mkdirSync(loop)
+      symlinkSync(".git", join(loop, ".git"))
+
+      for (const [cwd, paths] of [
+        [
+          repo,
+          [
+            join(repo, ".git"),
+            join(far, "x", "config"),
+            join(far, "x", "hooks", "pre-commit"),
+          ],
+        ],
+        [loop, [join(loop, ".git")]],
+      ] as const) {
+        const rules = await readCheckoutDeny(cwd, join(root, "home"), {})
+        expect(uncovered(rules, [...paths])).toEqual([])
+      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

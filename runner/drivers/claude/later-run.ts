@@ -148,6 +148,13 @@ const ANY_DEPTH = [
   "**/.git/branches/**",
   "**/.git/remotes/**",
   "**/.git/info/grafts",
+  "**/.git/modules/**/config.worktree",
+  "**/.git/modules/**/worktrees/*/config.worktree",
+  "**/.git/modules/**/worktrees/*/gitdir",
+  "**/.git/modules/**/worktrees/*/commondir",
+  "**/.git/modules/**/branches/**",
+  "**/.git/modules/**/remotes/**",
+  "**/.git/modules/**/info/grafts",
   "**/.husky/**",
   "**/lefthook.yml",
   "**/.lefthook.yml",
@@ -726,7 +733,20 @@ function walkGitEntries(cwd: string): {
           ?.split("\n")
           .find((text) => text.startsWith("gitdir: "))
         const gitDir = line?.slice("gitdir: ".length).trim()
-        if (gitDir) pinGitFolder(resolvePath(folder, gitDir), files, hooks)
+        if (gitDir) {
+          pinGitFolder(resolvePath(folder, gitDir), files, hooks)
+          // The kernel resolves a `..` after a link, and `resolvePath`
+          // resolves it as text: `link/../x` opens the `x` beside the
+          // target of `link`. So the folder that git opens gets its rules.
+          const opened = openedPath(
+            gitDir.startsWith("/") ? gitDir : `${folder}/${gitDir}`,
+          )
+          if (opened !== null) pinGitFolder(opened, files, hooks)
+        }
+      } else if (isLink(dotGit)) {
+        // A link that names nothing yet, or loops: git cannot read it now,
+        // and the rule keeps a thread from pointing it at a git folder.
+        files.push(dotGit)
       }
       if (dirname(folder) === folder) break
     }
@@ -736,6 +756,27 @@ function walkGitEntries(cwd: string): {
     hooks: unique(hooks),
     top,
     folders: unique(folders),
+  }
+}
+
+/**
+ * The real path of `path` as the kernel opens it, with each `..` after the
+ * link that comes before it, else null when it does not exist.
+ */
+function openedPath(path: string): string | null {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return null
+  }
+}
+
+/** Whether the path itself is a link, whatever it names. */
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    return false
   }
 }
 
