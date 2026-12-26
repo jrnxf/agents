@@ -1,6 +1,6 @@
 # 18 — Read a `.git` entry the way git reads it
 
-Status: built in PR <N>. Reproduced on main 28ed344b1: a thread in a folder below a dangling `.git` link, or below an empty `.git` folder, in a repository could not open its Changes row, because the walk stopped at the stray entry. The owner and mode rule for folders above the thread folder was in topOf already (`unshared`).
+Status: built in PR 1004. Reproduced on main 28ed344b1: a thread in a folder below a dangling `.git` link, or below an empty `.git` folder, in a repository could not open its Changes row, because the walk stopped at the stray entry. The owner and mode rule for folders above the thread folder was in topOf already (`unshared`).
 
 Known gaps:
 
