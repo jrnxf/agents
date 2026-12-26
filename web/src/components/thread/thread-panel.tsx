@@ -1043,7 +1043,7 @@ function FailureCause({
         aria-label="Why the read failed"
         className="max-w-[min(18rem,calc(100vw-2rem))]"
       >
-        <p className="meta-size break-words">{reason}</p>
+        <p className="meta-size wrap-anywhere">{reason}</p>
       </PopoverContent>
     </Popover>
   )
@@ -1144,7 +1144,7 @@ function PendingChanges({
               className="min-h-0"
               focusLost={focusLost}
             >
-              <span className="line-clamp-3 text-pretty break-words text-muted-foreground">
+              <span className="line-clamp-3 text-pretty wrap-anywhere text-muted-foreground">
                 {error.reason}
               </span>
             </FailureCause>
@@ -1472,7 +1472,7 @@ function GitChanges({
         onStep={onStep}
       />
       {failure !== null && (
-        <p role="alert" className="-mt-3 text-xs text-fail">
+        <p role="alert" className="-mt-3 text-xs wrap-anywhere text-fail">
           {failure}
         </p>
       )}
@@ -1481,7 +1481,7 @@ function GitChanges({
           data-slot="thread-panel-git-refused"
           className="-mt-3 flex items-center gap-2 text-xs"
         >
-          <p role="alert" className="min-w-0 flex-1 text-fail">
+          <p role="alert" className="min-w-0 flex-1 wrap-anywhere text-fail">
             {refused.line}
           </p>
           <Button
@@ -2311,7 +2311,7 @@ export function ThreadPanel({
         )}
       />
       {failure !== null && (
-        <p role="alert" className="-mt-3 text-xs text-fail">
+        <p role="alert" className="-mt-3 text-xs wrap-anywhere text-fail">
           {failure}
         </p>
       )}

@@ -576,7 +576,7 @@ function PullRequestForm({
     <>
       <DialogHeader>
         <DialogTitle>Create a pull request</DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="wrap-anywhere">
           {branch !== null && base !== null
             ? `${branch} into ${base}`
             : "The current branch into its base branch"}
