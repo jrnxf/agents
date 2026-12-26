@@ -1,95 +1,220 @@
-// The rows of a long diff in a capped block draw only near the view. A write
-// of 10,000 lines drew each row: the block took 8.6s to open at 4x CPU
-// slowdown, and a scroll frame took up to 2.6s. Windowed, it opens in 154ms.
-// The rows draw at their place in a box of the full height, so the
-// scrollbar and the height of the block stay as they were. A short diff
+// The rows of a long diff in a capped block draw in chunks. A write of
+// 10,000 lines drew each row at once: the block took 8.6s to open at 4x CPU
+// slowdown, and a scroll frame took up to 2.6s. Each row stays in the page
+// from the first frame, so find in page and a selection see each line. A
+// chunk far from the view first holds its lines as plain text, and the
+// browser skips its layout (`content-visibility: auto`). A chunk draws its
+// full rows when it comes near the view, and the rest draw one chunk at a
+// time while the page is idle. A chunk never goes back to plain text, so in
+// the end the rows are the same as in a block drawn whole. A short diff
 // draws each row, as before.
-import {
-  defaultRangeExtractor,
-  useVirtualizer,
-  type Range,
-  type VirtualItem,
-} from "@tanstack/react-virtual"
 import * as React from "react"
 
 /**
- * From this many rows, a capped block draws only the rows near the view.
- * At 4x CPU slowdown a block of 100 rows drawn whole opened in 176ms, and a
- * windowed block of any length in about 140ms.
+ * From this many rows, a capped block draws its rows in chunks. At 4x CPU
+ * slowdown a block of 100 rows drawn whole opened in 176ms.
  */
-export const WINDOW_FROM = 100
+export const CHUNK_FROM = 100
+
+/** The rows of a chunk. */
+export const CHUNK_ROWS = 50
 
 /** A row of code: one line of `text-xs` at `leading-relaxed`. */
-const ROW_HEIGHT = 19.5
+export const ROW_HEIGHT = 19.5
 /** A gap or a cut row: its margin, padding and border round one line. */
-const BREAK_HEIGHT = 41.5
-/** The max height of a capped block (`max-h-72`). */
-const CAP_HEIGHT = 288
+export const BREAK_HEIGHT = 41.5
 
-export type DiffWindow = {
-  items: readonly VirtualItem[]
-  /** The height of all the rows. */
-  height: number
-  measure: (element: HTMLElement | null) => void
+/** A chunk starts to draw when it comes this near the view. */
+const NEAR = "600px 0px"
+
+type Idle = { cancel: () => void }
+
+/** The next idle time of the page, or a short wait where the browser has no idle callback. */
+function whenIdle(run: () => void): Idle {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(run, { timeout: 500 })
+    return { cancel: () => window.cancelIdleCallback(handle) }
+  }
+  const handle = window.setTimeout(run, 16)
+  return { cancel: () => window.clearTimeout(handle) }
+}
+
+export type DrawnChunks = {
+  /** True when the chunk draws its full rows. */
+  drawn: (chunk: number) => boolean
+  /** The ref of a chunk box, to draw the chunk as it nears the view. */
+  observe: (chunk: number, element: HTMLElement | null) => void
 }
 
 /**
- * The rows to draw, or null when each row draws: no scroll box, or a short
- * diff. `pinned` items always draw, so the picked rows, the focused cell
- * and the Tab stop of the gutter stay in the page.
+ * The chunks that draw their full rows. The first chunk and the `forced`
+ * chunks (the picked rows, the Tab stop of the gutter) draw at once. A
+ * chunk draws no new rows while a pointer is down or a selection touches
+ * the block, so the rows under a selection stay the same nodes.
  */
-export function useDiffWindow({
-  count,
-  windowed,
+export function useDrawnChunks({
+  chunks,
   scroller,
-  pinned,
-  isBreak,
+  forced,
+  reset,
 }: {
-  count: number
-  windowed: boolean
+  chunks: number
   scroller: HTMLElement | null
-  pinned: readonly number[]
-  isBreak: (index: number) => boolean
-}): DiffWindow | null {
-  const enabled = windowed && count >= WINDOW_FROM
-  const pinnedKey = pinned.join(",")
-  const rangeExtractor = React.useCallback(
-    (range: Range) => {
-      const indexes = defaultRangeExtractor(range)
-      const extra = pinnedKey === "" ? [] : pinnedKey.split(",").map(Number)
-      const missing = extra.filter(
-        (index) =>
-          index >= 0 && index < range.count && !indexes.includes(index),
-      )
-      if (missing.length === 0) return indexes
-      return [...new Set([...indexes, ...missing])].toSorted((a, b) => a - b)
-    },
-    [pinnedKey],
+  forced: readonly number[]
+  /** A new value draws the chunks again from the start. */
+  reset: unknown
+}): DrawnChunks {
+  const [state, setState] = React.useState(() => ({
+    reset,
+    set: new Set([0]),
+  }))
+  let current = state
+  if (state.reset !== reset) {
+    current = { reset, set: new Set([0]) }
+    setState(current)
+  }
+  const missing = forced.filter(
+    (chunk) => chunk >= 0 && chunk < chunks && !current.set.has(chunk),
   )
 
-  // oxlint-disable-next-line react/incompatible-library -- the app has no React Compiler, and the rows draw again on each scroll by design
-  const virtualizer = useVirtualizer({
-    count: enabled ? count : 0,
-    enabled,
-    getScrollElement: () => scroller,
-    estimateSize: (index) => (isBreak(index) ? BREAK_HEIGHT : ROW_HEIGHT),
-    overscan: 12,
-    // The first render draws the rows of a full block, before the box
-    // reports its size.
-    initialRect: { width: 0, height: CAP_HEIGHT },
-    // The padding of the block (6px) sits above the rows. The overscan
-    // covers it, so the rows need no scroll margin.
-    rangeExtractor,
-    // A row is 19.5px tall. The default measure rounds it to 20px, and the
-    // rows then show a seam of 0.5px between them.
-    measureElement: (element, entry) =>
-      entry?.borderBoxSize[0]?.blockSize ??
-      element.getBoundingClientRect().height,
-  })
-  if (!enabled) return null
-  return {
-    items: virtualizer.getVirtualItems(),
-    height: virtualizer.getTotalSize(),
-    measure: virtualizer.measureElement,
+  // The picked rows and the Tab stop draw at once, even while a pointer is
+  // down: a drag of the gutter moves the pick.
+  if (missing.length > 0) {
+    current = { reset, set: new Set([...current.set, ...missing]) }
+    setState(current)
   }
+  const set = current.set
+
+  const draw = React.useCallback((add: readonly number[]) => {
+    setState((before) => {
+      const more = add.filter((chunk) => !before.set.has(chunk))
+      if (more.length === 0) return before
+      return { reset: before.reset, set: new Set([...before.set, ...more]) }
+    })
+  }, [])
+
+  const held = React.useRef(false)
+  const wanted = React.useRef(new Set<number>())
+  const drawnRef = React.useRef(set)
+  React.useLayoutEffect(() => {
+    drawnRef.current = set
+  }, [set])
+
+  const want = React.useCallback(
+    (add: readonly number[]) => {
+      if (!held.current) {
+        draw(add)
+        return
+      }
+      for (const chunk of add) wanted.current.add(chunk)
+    },
+    [draw],
+  )
+
+  // A pointer down in the block or a selection that touches it holds new
+  // rows back. The held chunks draw when it ends.
+  React.useEffect(() => {
+    if (scroller === null) return
+    let down = false
+    const update = () => {
+      const selection = document.getSelection()
+      const selecting =
+        selection !== null &&
+        !selection.isCollapsed &&
+        selection.rangeCount > 0 &&
+        selection.getRangeAt(0).intersectsNode(scroller)
+      held.current = down || selecting
+      if (held.current || wanted.current.size === 0) return
+      const add = [...wanted.current]
+      wanted.current.clear()
+      draw(add)
+    }
+    const press = () => {
+      down = true
+      update()
+    }
+    const release = () => {
+      if (!down) return
+      down = false
+      update()
+    }
+    scroller.addEventListener("pointerdown", press)
+    window.addEventListener("pointerup", release)
+    window.addEventListener("pointercancel", release)
+    document.addEventListener("selectionchange", update)
+    return () => {
+      scroller.removeEventListener("pointerdown", press)
+      window.removeEventListener("pointerup", release)
+      window.removeEventListener("pointercancel", release)
+      document.removeEventListener("selectionchange", update)
+    }
+  }, [scroller, draw])
+
+  // A chunk near the view draws.
+  const boxes = React.useRef(new Map<number, HTMLElement>())
+  const observer = React.useRef<IntersectionObserver | null>(null)
+  React.useEffect(() => {
+    if (scroller === null) return
+    const seen = new IntersectionObserver(
+      (entries) => {
+        const near: number[] = []
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const chunk = Number((entry.target as HTMLElement).dataset.chunk)
+          near.push(chunk)
+          seen.unobserve(entry.target)
+        }
+        if (near.length > 0) want(near)
+      },
+      { root: scroller, rootMargin: NEAR },
+    )
+    observer.current = seen
+    for (const [chunk, element] of boxes.current) {
+      if (!drawnRef.current.has(chunk)) seen.observe(element)
+    }
+    return () => {
+      seen.disconnect()
+      observer.current = null
+    }
+  }, [scroller, want])
+
+  const observe = React.useCallback(
+    (chunk: number, element: HTMLElement | null) => {
+      const before = boxes.current.get(chunk)
+      if (before !== undefined && before !== element) {
+        observer.current?.unobserve(before)
+        boxes.current.delete(chunk)
+      }
+      if (element === null) return
+      boxes.current.set(chunk, element)
+      if (!drawnRef.current.has(chunk)) observer.current?.observe(element)
+    },
+    [],
+  )
+
+  // The other chunks draw one at a time while the page is idle.
+  React.useEffect(() => {
+    if (set.size >= chunks) return
+    const idle = whenIdle(() => {
+      if (held.current) {
+        // A new idle time comes with the next state change: wait for it.
+        wanted.current.add(firstMissing(set, chunks))
+        return
+      }
+      draw([firstMissing(set, chunks)])
+    })
+    return () => idle.cancel()
+  }, [set, chunks, draw])
+
+  return {
+    drawn: (chunk) => set.has(chunk),
+    observe,
+  }
+}
+
+function firstMissing(set: ReadonlySet<number>, chunks: number): number {
+  for (let chunk = 0; chunk < chunks; chunk += 1) {
+    if (!set.has(chunk)) return chunk
+  }
+  return chunks
 }

@@ -93,8 +93,8 @@ export function DiffCard({
   const phone = useIsPhone()
   // A phone has no room for two files side by side.
   const layout = phone ? "unified" : chosen
-  // State, not a ref: the rows read the box in their layout effect, which
-  // runs before React attaches a ref of an element around them.
+  // State, not a ref: the rows watch the box from an effect, and the effect
+  // must run again when React attaches the box after the rows.
   const [scroller, setScroller] = React.useState<HTMLElement | null>(null)
   return (
     <CodeBlock data-slot="diff-block" size="sm">
