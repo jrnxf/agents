@@ -89,7 +89,7 @@ describe("repositoryRows", () => {
         group({ repository: "acme/web", folder: "/home/user/web" }, 2),
         group({ folder: "/home/user/sketches" }, 1),
       ],
-      { marks: ["acme/web", "acme/api"], waits: [], profiled: [] },
+      { marks: ["acme/web", "acme/api"], waits: [], profiled: [], folders: [] },
     )
     expect(rows.map((row) => [row.label, row.repository, row.open])).toEqual([
       ["acme/web", "acme/web", 2],
@@ -105,7 +105,35 @@ describe("repositoryRows", () => {
       marks: [],
       waits: ["acme/api"],
       profiled: ["acme/site"],
+      folders: [],
     })
     expect(rows.map((row) => row.repository)).toEqual(["acme/api", "acme/site"])
+  })
+
+  // Bug: a folder that "Add a repository" trusted shows no row, or a folder
+  // of a thread shows a second row from the runner's list.
+  test("the runner's folders that no thread names follow the groups", () => {
+    const web = group({ repository: "acme/web", folder: "/home/user/web" }, 1)
+    web.threads = [
+      {
+        summary: { place: { folder: "/home/user/web-2" } },
+      } as unknown as ThreadGroup["threads"][number],
+    ]
+    const rows = repositoryRows([web], {
+      marks: ["acme/api"],
+      waits: [],
+      profiled: [],
+      folders: [
+        { folder: "/home/user/web-2", repository: null },
+        { folder: "/home/user/web", repository: "acme/web" },
+        { folder: "/home/user/new-repo", repository: null },
+        { folder: "/home/user/api", repository: "acme/api" },
+      ],
+    })
+    expect(rows.map((row) => [row.label, row.repository, row.open])).toEqual([
+      ["acme/web", "acme/web", 1],
+      ["acme/api", "acme/api", 0],
+      ["new-repo", null, 0],
+    ])
   })
 })

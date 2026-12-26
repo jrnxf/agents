@@ -1,5 +1,5 @@
-// The rows of the Repositories screen, from the thread list and two reads of
-// the host with no Podman (desktop shell spec 5.12 and 5.13). The screen and
+// The rows of the Repositories screen, from the thread list, the runner's
+// folders and two reads of the host with no Podman (desktop shell spec 5.12 and 5.13). The screen and
 // the count of its Workspace row both call `useRepositoryRows`, so the count
 // is the number of rows that the screen shows (issue 22). The images of the
 // rows need Podman, so only the screen reads them, and a row shows its
@@ -7,19 +7,25 @@
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
+import { useRunnerFolders } from "@/api/protocol-source"
 import { repositoryNamesQuery, sidebarQuery } from "@/api/queries"
-import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
+import {
+  repositoryRows,
+  type RepositoryRow,
+  type RunnerFolder,
+} from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { readsHost } from "@/lib/shell"
 
 const NO_WAITS: readonly string[] = []
+const NO_FOLDERS: readonly RunnerFolder[] = []
 
 export type RepositoryRowsView = {
   rows: RepositoryRow[]
   /**
    * The thread list and each read of the rows settled (an answer or a
    * failure), so the rows do not grow after this. With no host, the
-   * thread list alone.
+   * thread list and the runner's list alone.
    */
   settled: boolean
   /** The marks read failed and holds no answer: the rows may miss one. */
@@ -37,6 +43,8 @@ export function useRepositoryRows(): RepositoryRowsView {
     enabled: readsHost,
     select: (sidebar) => sidebar.profiles.map((need) => need.repository),
   })
+  // Undefined while the runner's list loads, null with no runner list.
+  const runnerFolders = useRunnerFolders()
   const waitNames = waitList.data ?? NO_WAITS
   const waits = React.useMemo(
     () => new Set(waitNames.map((name) => name.toLowerCase())),
@@ -48,15 +56,16 @@ export function useRepositoryRows(): RepositoryRowsView {
         marks: names.data?.marks ?? [],
         waits: waitNames,
         profiled: names.data?.profiled ?? [],
+        folders: runnerFolders ?? NO_FOLDERS,
       }),
-    [snapshot.groups, names.data, waitNames],
+    [snapshot.groups, names.data, waitNames, runnerFolders],
   )
   // A read that is disabled stays pending, so with no host only the list
   // counts.
   const hostSettled = !readsHost || (!names.isPending && !waitList.isPending)
   return {
     rows,
-    settled: snapshot.loaded && hostSettled,
+    settled: snapshot.loaded && runnerFolders !== undefined && hostSettled,
     marksFailed: readsHost && names.isError && names.data === undefined,
     waits,
   }
