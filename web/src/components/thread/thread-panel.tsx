@@ -1400,8 +1400,10 @@ export function ThreadPanel({
       setFailure(null)
       setPending(true)
       // "Ask to fix" is a send, so it shows at the end, as one from the
-      // composer does (spec 5.3).
-      if (command.type === "message.send") toEnd?.()
+      // composer does (spec 5.3). A refused or failed send gets no message
+      // there, so the place the owner read comes back (thread-screens 31).
+      // A send that waits at the hub keeps the end: the composer shows it.
+      const back = command.type === "message.send" ? toEnd?.() : undefined
       ;(fixOff === null ? Promise.resolve(null) : client.command(fixOff))
         // A refused turn-off shows as the refusal, and the fix turn runs
         // on: a cancel would only let the next fix turn start.
@@ -1410,7 +1412,10 @@ export function ThreadPanel({
         )
         .then(
           (answer) => {
-            if (answer.state === "refused") setFailure(answer.reason.message)
+            if (answer.state === "refused") {
+              setFailure(answer.reason.message)
+              back?.()
+            }
             // The hub holds the message for a Mac that sleeps. Keep its id,
             // so the composer shows it with its delivery line (spec 5.10).
             // Stop gets no line (spec 5.14).
@@ -1421,8 +1426,10 @@ export function ThreadPanel({
                 listed: false,
               })
           },
-          (error: unknown) =>
-            setFailure(error instanceof Error ? error.message : String(error)),
+          (error: unknown) => {
+            setFailure(error instanceof Error ? error.message : String(error))
+            back?.()
+          },
         )
         .finally(() => {
           inFlight.current = false
