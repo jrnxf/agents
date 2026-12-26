@@ -14,6 +14,7 @@ import {
   contextUse,
   fixBox,
   formatDuration,
+  gitStep,
   formatTokens,
   formatUsd,
   keptStops,
@@ -31,6 +32,8 @@ import {
   threadStatus,
   type ChangedFile,
   type ChangesView,
+  type GitStep,
+  type GitStepId,
   type PullRequestCheck,
   type PullRequestItem,
   type PullRequestPanel,
@@ -63,6 +66,7 @@ import {
 import * as React from "react"
 
 import { ChildMark, childStateWords } from "./child-mark"
+import { CommitDialog, PullRequestDialog } from "./git-dialogs"
 import { keepSent } from "./sent-commands"
 import { PanelPlaceContext, useThreadView } from "./thread-context"
 import { Counts } from "@/components/review/parts"
@@ -732,20 +736,30 @@ function PendingChanges({ reading }: { reading: boolean }) {
 function Changes({
   changes,
   reviewUrl,
+  step,
+  stepPending,
+  onStep,
 }: {
   changes: PlaceChanges | "reading" | undefined | null
   reviewUrl: string | null
+  /** The owner's next git step (owner git spec 5.1). */
+  step: GitStep
+  /** A step command is on its way. */
+  stepPending: boolean
+  onStep: (id: GitStepId) => void
 }) {
   const [picked, setPicked] = React.useState<ChangesView | null>(null)
   const panel = changesPanel(changes === null ? "reading" : changes, picked)
   const list = panel.reading ? null : panel.list
   const sum = list === null ? null : changesSum(list)
   const hasFiles = list !== null && list.files.length > 0
+  const shown = step.kind === "step" ? step : null
+  const line = step.kind === "filtered" ? step.line : (shown?.waits ?? null)
   return (
     <section aria-label="Changes" className="flex flex-col">
       <SectionLabel
         end={
-          !hasFiles && reviewUrl === null ? undefined : (
+          !hasFiles && reviewUrl === null && shown === null ? undefined : (
             <>
               {hasFiles && sum !== null && (
                 <Counts
@@ -753,6 +767,24 @@ function Changes({
                   removed={sum.removed}
                   className={COUNTS}
                 />
+              )}
+              {shown !== null && (
+                <button
+                  type="button"
+                  data-slot="thread-panel-git-step"
+                  data-step={shown.id}
+                  aria-disabled={shown.waits !== null || stepPending}
+                  onClick={() => {
+                    if (shown.waits === null && !stepPending) onStep(shown.id)
+                  }}
+                  className={cn(
+                    "-mr-1.5 inline-flex h-5 items-center rounded px-1.5 font-medium text-foreground outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50",
+                    (shown.waits !== null || stepPending) &&
+                      "cursor-default opacity-50 hover:bg-transparent",
+                  )}
+                >
+                  {shown.label}
+                </button>
               )}
               {reviewUrl !== null && (
                 <a
@@ -772,6 +804,14 @@ function Changes({
       >
         Changes
       </SectionLabel>
+      {line !== null && (
+        <p
+          data-slot="thread-panel-git-line"
+          className="mb-1 text-xs text-muted-foreground"
+        >
+          {line}
+        </p>
+      )}
       {panel.reading ? (
         <PendingChanges
           key={changes === null ? "waiting" : "reading"}
@@ -809,6 +849,133 @@ function Changes({
         </>
       )}
     </section>
+  )
+}
+
+/**
+ * The Changes section with the owner's git step and its dialogs (owner git
+ * spec 5.1 to 5.5). "Push" sends its command at once. "Commit" and "Create
+ * PR" open a dialog. The result shows as the next step and the emptied
+ * list: no toast, because the receipt holds no commit id and no number.
+ */
+function GitChanges({
+  client,
+  threadId,
+  session,
+  openPullRequest,
+  mergedHeads,
+  branch,
+  reviewUrl,
+}: {
+  client: ProtocolClient
+  threadId: string
+  session: ThreadLog["state"]
+  openPullRequest: boolean
+  mergedHeads: readonly string[]
+  branch: string | null
+  reviewUrl: string | null
+}) {
+  // null until the first session frame, undefined for a non-git folder.
+  const changes = session === null ? null : session.changes
+  const busy = session?.state === "running" || session?.state === "waiting"
+  const step = gitStep(changes, { busy, openPullRequest, mergedHeads })
+  const [dialog, setDialog] = React.useState<"commit" | "pr" | null>(null)
+  const [pushing, setPushing] = React.useState(false)
+  const [failure, setFailure] = React.useState<string | null>(null)
+  const send = React.useCallback(
+    (command: Command) => client.command(command),
+    [client],
+  )
+  const head = step.kind === "step" ? step.head : null
+  const at = step.kind === "step" ? `${step.id} ${step.head}` : null
+  // The step that the runner took: it stays off until the next changes
+  // frame moves the step or the head, so a second press sends nothing stale.
+  const [sent, setSent] = React.useState<string | null>(null)
+  // A failure line belongs to one step at one head.
+  const [failedAt, setFailedAt] = React.useState<string | null>(null)
+  if (failure !== null && failedAt !== at) {
+    setFailure(null)
+    setFailedAt(null)
+  }
+  const fail = (text: string) => {
+    setFailure(text)
+    setFailedAt(at)
+  }
+  const onStep = (id: GitStepId) => {
+    setFailure(null)
+    if (id === "git-commit") setDialog("commit")
+    else if (id === "pr-create") setDialog("pr")
+    else if (head !== null) {
+      setPushing(true)
+      send({
+        id: crypto.randomUUID(),
+        thread: threadId,
+        type: "git.push",
+        head,
+      })
+        .then(
+          (answer) => {
+            if (answer.state === "refused") fail(answer.reason.message)
+            else setSent(at)
+          },
+          (error: unknown) =>
+            fail(error instanceof Error ? error.message : String(error)),
+        )
+        .finally(() => setPushing(false))
+    }
+  }
+  const place = typeof changes === "object" && changes !== null ? changes : null
+  const view = place === null ? null : changesPanel(place, "uncommitted")
+  const uncommitted = view === null || view.reading ? [] : view.list.files
+  // A turn that starts while a dialog is open turns its button off.
+  const waits = busy
+    ? step.kind === "step" && step.waits !== null
+      ? step.waits
+      : "The agent is working. Wait for the turn to end."
+    : null
+  return (
+    <>
+      <Changes
+        changes={changes}
+        reviewUrl={reviewUrl}
+        step={step}
+        stepPending={pushing || (sent !== null && sent === at)}
+        onStep={onStep}
+      />
+      {failure !== null && (
+        <p role="alert" className="-mt-3 text-xs text-fail">
+          {failure}
+        </p>
+      )}
+      {place !== null && place.head !== undefined && (
+        <>
+          <CommitDialog
+            open={dialog === "commit"}
+            onOpenChange={(open) => setDialog(open ? "commit" : null)}
+            thread={threadId}
+            files={uncommitted}
+            more={place.uncommitted.more}
+            head={place.head}
+            draft={session?.gitDraft}
+            waits={waits}
+            send={send}
+            onSent={() => setSent(at)}
+          />
+          <PullRequestDialog
+            open={dialog === "pr"}
+            onOpenChange={(open) => setDialog(open ? "pr" : null)}
+            thread={threadId}
+            head={place.head}
+            base={place.branch?.base ?? null}
+            branch={place.current ?? branch}
+            draft={session?.gitDraft}
+            waits={waits}
+            send={send}
+            onSent={() => setSent(at)}
+          />
+        </>
+      )}
+    </>
   )
 }
 
@@ -1209,6 +1376,7 @@ function noPullRequestWhy(
   log: ThreadLog,
   turns: readonly ThreadTurn[],
   info: SourceInfo | null,
+  hasGitStep: boolean,
 ) {
   const github = info === null ? "unknown" : githubSignInOf(info)
   if (github === "signed_out")
@@ -1222,7 +1390,10 @@ function noPullRequestWhy(
     case "working":
       return "It opens one when the work is done."
     default:
-      return "Nothing to ship."
+      // The owner's git step of the Changes head leads to one.
+      return hasGitStep
+        ? "Commit, push and open one under Changes."
+        : "Nothing to ship."
   }
 }
 
@@ -1363,6 +1534,13 @@ export function ThreadPanel({
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
+  )
+  const mergedHeads = React.useMemo(
+    () =>
+      (prs ?? []).flatMap((pr) =>
+        pr.state === "merged" && pr.head !== undefined ? [pr.head] : [],
+      ),
+    [prs],
   )
   const children = React.useMemo(
     () => childThreadsOf(summaries, threadId),
@@ -1567,18 +1745,30 @@ export function ThreadPanel({
         onCommand={send}
         canStop={turn !== null && log.state?.can.cancel === true}
         pending={pending}
-        why={noPullRequestWhy(log, turns, info)}
+        why={noPullRequestWhy(
+          log,
+          turns,
+          info,
+          gitStep(log.state?.changes, {
+            busy: false,
+            openPullRequest: panel.items.length > 0,
+            mergedHeads,
+          }).kind === "step",
+        )}
       />
       {failure !== null && (
         <p role="alert" className="-mt-3 text-xs text-fail">
           {failure}
         </p>
       )}
-
-      <Changes
+      <GitChanges
         key={threadId}
-        // null until the first session frame, undefined for a non-git folder.
-        changes={log.state === null ? null : log.state.changes}
+        client={client}
+        threadId={threadId}
+        session={log.state}
+        openPullRequest={panel.items.length > 0}
+        mergedHeads={mergedHeads}
+        branch={start?.place.branch ?? summary?.place.branch ?? null}
         reviewUrl={reviewUrl}
       />
       <ChildThreads

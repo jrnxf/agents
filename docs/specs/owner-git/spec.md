@@ -1,6 +1,6 @@
 # Spec: the owner's git buttons
 
-Status: approved. The owner decided the five choices of section 6.1 on 2026-12-23. Issues 01 to 04 are built. Issues 05 and 06 are not built. 10 issue files are in `issues/`.
+Status: approved. The owner decided the five choices of section 6.1 on 2026-12-23. Issues 01 to 05 are built. Issue 06 is not built. 10 issue files are in `issues/`.
 Date: 2026-12-24.
 
 The layout is in [the issue tracker note](../../agents/issue-tracker.md). It builds on the [thread protocol spec](../thread-protocol/spec.md), the [thread screens spec](../thread-screens/spec.md) section 5.7 and the [hub copy spec](../hub-copy/spec.md) section 5.8.
