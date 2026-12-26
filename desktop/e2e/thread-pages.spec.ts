@@ -23,6 +23,12 @@
 // owner, as in Chromium, so the jump must not come. It guards the press
 // rule of the third check, which lets the scroll of a page through.
 //
+// The fifth check: a restore into an older turn shows only the skeleton of
+// the turns until the jump (thread protocol issue 17). Value score: 60. The
+// view showed the tail, then each page that landed, then the kept turn: two
+// moves of turns that are not the owner's place. Only painted frames of a
+// real layout prove it.
+//
 // The fake runner serves the tail and the pages of a log of its own, cut by
 // the same functions as the runner, and holds the first page until the
 // check lets it go.
@@ -480,6 +486,99 @@ test("a thread opens at the older turn the owner left it at", async () => {
     // The next checks need each scroll event on time.
     await slow.evaluate((off) => off.abort())
   }
+})
+
+test("a restore into an older turn shows no tail turn before the jump", async () => {
+  answerAll = true
+  await page.goto(`app://app/threads/${ID}`)
+  const view = page.locator('[data-slot="thread-view"] [aria-label="Thread"]')
+  const messages = view.locator("[data-message-id]")
+  // The owner reads turn 8, two pages before the tail.
+  await expect(async () => {
+    await view.evaluate((element) => {
+      element.scrollTop = 0
+    })
+    await expect(messages).toHaveCount(TURNS, { timeout: 500 })
+  }).toPass()
+  await view.evaluate(async (element) => {
+    const item = element.querySelector<HTMLElement>('[data-message-id="t8"]')
+    if (item === null) return
+    const scrolled = new Promise((resolve) => {
+      element.addEventListener("scroll", resolve, { once: true })
+    })
+    element.scrollTop +=
+      item.getBoundingClientRect().top - element.getBoundingClientRect().top
+    await scrolled
+  })
+  await expect.poll(topMessage).toBe("t8")
+
+  holdPages(1)
+  await page.getByRole("link", { name: "Workspace" }).click()
+  await page.waitForURL("app://app/agents")
+  // The turns that show in the view, from the top, after each change of the
+  // page and each scroll: a change that could paint. Not each frame: the
+  // hidden window paints about one frame a second.
+  await using frames = await page.evaluateHandle(() => {
+    const shown: string[][] = []
+    const sample = () => {
+      const view = document.querySelector<HTMLElement>(
+        '[data-slot="thread-view"] [aria-label="Thread"]',
+      )
+      if (view === null) return
+      const box = view.getBoundingClientRect()
+      const ids: string[] = []
+      for (const item of view.querySelectorAll<HTMLElement>(
+        "[data-message-id]",
+      )) {
+        const at = item.getBoundingClientRect()
+        if (
+          at.bottom > box.top + 1 &&
+          at.top < box.bottom - 1 &&
+          getComputedStyle(item).visibility === "visible"
+        ) {
+          ids.push(item.dataset.messageId ?? "")
+        }
+      }
+      shown.push(ids)
+    }
+    const changes = new MutationObserver(sample)
+    changes.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    })
+    window.addEventListener("scroll", sample, { capture: true })
+    return {
+      shown,
+      stop: () => {
+        changes.disconnect()
+        window.removeEventListener("scroll", sample, { capture: true })
+      },
+    }
+  })
+  await page.getByRole("link", { name: /^Threads/ }).click()
+  await page.waitForURL(`app://app/threads/${ID}`)
+  // The tail is in place, and the first page waits: only the skeleton shows.
+  await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
+  await expect(messages).toHaveCount(2)
+  await expect(
+    page.locator('[data-slot="thread-restore-skeleton"]'),
+  ).toBeVisible()
+  openHold()
+  await expect(view.locator('[data-message-id="t8"]')).toBeVisible()
+  await expect.poll(topMessage).toBe("t8")
+  hold = null
+  const shown = await frames.evaluate(({ shown, stop }) => {
+    stop()
+    return shown
+  })
+  const first = shown.findIndex((ids) => ids.length > 0)
+  expect(first, "a frame with turns").toBeGreaterThan(0)
+  // The first frame with turns is the jump: turn 8 at the top.
+  expect(shown[first]?.[0]).toBe("t8")
+  await expect(
+    page.locator('[data-slot="thread-restore-skeleton"]'),
+  ).toHaveCount(0)
 })
 
 test("a margin press while the first page lands keeps the restore", async () => {
