@@ -933,6 +933,34 @@ describe("the skills of a repository", () => {
   })
 })
 
+describe("entries at a commit", () => {
+  // Bug: "a link or a folder in .agents/ makes a valid .tiller/ profile
+  // invalid", because the loader read the old folder to learn what is there.
+  test("counts a folder and a link as entries, and a missing path as none", async () => {
+    const remote = github()
+    const work = join(root, "author")
+    await Bun.write(join(work, ".agents/profile.json/x"), "x")
+    Bun.spawnSync([
+      "ln",
+      "-s",
+      "../notes.txt",
+      join(work, ".agents/Containerfile"),
+    ])
+    git(work, "add", "--all")
+    const commit = await remote.commit("the old folder")
+    const mirrors = localMirrors()
+    expect(await mirrors.head(repository)).toBe(commit)
+
+    expect(
+      await mirrors.exists(repository, commit, [
+        ".agents/profile.json",
+        ".agents/Containerfile",
+        ".agents/profile.jsonc",
+      ]),
+    ).toEqual([true, true, false])
+  })
+})
+
 describe("files at a commit", () => {
   // Bug: "the run profile page shows the target of a link, or a huge file
   // stalls the service, in place of the profile file" (run profile spec 3.2).

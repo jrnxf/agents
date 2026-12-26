@@ -5,6 +5,25 @@
 // optional (rule 7), so an older app reads the answer of a newer runner.
 import { z } from "zod"
 
+/** One step of a setup script: its name and its argv. */
+export const setupStepSchema = z.looseObject({
+  name: z.string(),
+  run: z.array(z.string()),
+})
+export type SetupStep = z.infer<typeof setupStepSchema>
+
+/**
+ * The setup script of a repository (runner issue 30): the steps of
+ * `.tiller/worktree.jsonc` in the folder, their hash, and whether the owner
+ * approved that hash.
+ */
+export const repositorySetupSchema = z.looseObject({
+  hash: z.string(),
+  steps: z.array(setupStepSchema),
+  approved: z.boolean(),
+})
+export type RepositorySetup = z.infer<typeof repositorySetupSchema>
+
 /** One folder of the list, as `GET /v1/repositories` gives it. */
 export const repositorySchema = z.looseObject({
   id: z.string(),
@@ -20,6 +39,11 @@ export const repositorySchema = z.looseObject({
   trustedAt: z.number().nullable(),
   /** False when the folder is gone from the Mac. */
   exists: z.boolean(),
+  /**
+   * The setup script of the folder, or null with none (runner issue 30). An
+   * older runner leaves it out.
+   */
+  setup: repositorySetupSchema.nullable().optional(),
 })
 export type Repository = z.infer<typeof repositorySchema>
 
@@ -39,8 +63,15 @@ export const repositoryAddSchema = z.looseObject({
 })
 export type RepositoryAdd = z.infer<typeof repositoryAddSchema>
 
-/** The body of `PATCH /v1/repositories/:id`: sets or takes back the mark. */
-export const repositoryPatchSchema = z.looseObject({
-  trust: z.boolean(),
-})
+/**
+ * The body of `PATCH /v1/repositories/:id`: sets or takes back the mark,
+ * and approves the setup script by its hash (runner issue 30). The runner
+ * refuses a hash that is not the hash of the file now.
+ */
+export const repositoryPatchSchema = z
+  .looseObject({
+    trust: z.boolean().optional(),
+    setup: z.string().min(1).optional(),
+  })
+  .refine((body) => body.trust !== undefined || body.setup !== undefined)
 export type RepositoryPatch = z.infer<typeof repositoryPatchSchema>

@@ -779,3 +779,47 @@ test("pr.merge gets past the changing tool guard in plan mode", async () => {
   const result = await call(s, id, "merge", { number: 42, when: "now" })
   expect(result.error).toContain('mode "plan"')
 })
+
+// Owner git spec 5.3. Bug: `pr.create` ran in the lane of the thread host,
+// and the link to the thread waited for that lane, so the command never
+// answered. Rule 3: a push from a stale view publishes a commit that the
+// owner did not see.
+test("an owner pull request never answers, or a stale head pushes", async () => {
+  const s = setup()
+  const id = await thread(s)
+  const turn = s.runner.threads().find((one) => one.id === id)?.turn ?? ""
+  await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "turn.cancel",
+    turn,
+  })
+  await waitFor(() => s.runner.state(id)?.state === "idle", "the turn ends")
+  feature(s)
+  const head = git(s.work, "rev-parse", "HEAD")
+
+  const stale = await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "git.push",
+    head: "0".repeat(40),
+  })
+  expect(stale).toMatchObject({ reason: { code: "head_moved" } })
+  expect(tip(s.remote, "feature")).toBeNull()
+
+  const opened = await s.runner.command({
+    id: crypto.randomUUID(),
+    thread: id,
+    type: "pr.create",
+    head,
+    title: "Fix the widgets",
+    body: "",
+    draft: false,
+  })
+  expect(opened.state).toBe("accepted")
+  expect(tip(s.remote, "feature")).toBe(head)
+  await waitFor(
+    () => s.runner.pulls?.rows(id).some((row) => row.number === 42) === true,
+    "the pull request links to the thread",
+  )
+})
