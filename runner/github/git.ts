@@ -36,6 +36,8 @@ const LOCAL_LIMIT_MS = 10_000
 export const PUSH_LIMIT_MS = 120_000
 /** The most output of git that the runner holds: git says little here. */
 const OUTPUT_TAIL_BYTES = 65_536
+/** The ref of the push copy at the commit to push. */
+const PUSH_TIP = "refs/runner/head"
 
 /**
  * Config of each call. It wins over each file of the folder:
@@ -635,6 +637,12 @@ export async function pushBranch(request: Push) {
       bare,
     )
     if (headInCopy.code !== 0) throw new GitError(MISSING_OBJECTS)
+    // A ref at the commit gives the fetch of the base a local tip. With no
+    // ref, its connectivity check walks every object of the copy, and when
+    // the base tip is not in the copy, it offers the remote no commit, so
+    // the remote sends the whole history.
+    const pinned = await git(dir, ["update-ref", PUSH_TIP, sha], bare)
+    if (pinned.code !== 0) throw new GitError(MISSING_OBJECTS)
 
     base = await request.checkedBase()
     if (!isBranchName(base)) {

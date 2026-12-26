@@ -28,7 +28,18 @@ import {
   type PlaceFile,
 } from "@jrnxf/tiller/chat/protocol"
 import { constants, watch, type FSWatcher } from "node:fs"
-import { access, lstat, open } from "node:fs/promises"
+import {
+  access,
+  copyFile,
+  lstat,
+  mkdtemp,
+  open,
+  rename,
+  rm,
+  stat,
+  utimes,
+} from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { scheduler } from "node:timers/promises"
 
@@ -129,10 +140,38 @@ export type ChangesMemo = {
     remote: { ref: string; exists: boolean } | null
   } | null
   counts: Map<string, { size: number; mtimeMs: number; count: Count }>
+  /** The copy of the index that the diffs read (`indexCopy`), or null. */
+  index: IndexCopy | null
 }
 
 export function newChangesMemo(): ChangesMemo {
-  return { keepRefs: false, epoch: 0, refs: null, counts: new Map() }
+  return {
+    keepRefs: false,
+    epoch: 0,
+    refs: null,
+    counts: new Map(),
+    index: null,
+  }
+}
+
+/**
+ * The runner's own copy of the index of a place, in a temp folder of the
+ * watch. `key` names the index that it copies, by its stat, or is null
+ * before the first copy. `stale` says that the last read found a file whose
+ * only change is its time, or ran out of time: the next read refreshes the
+ * copy first.
+ */
+type IndexCopy = { dir: string; key: string | null; stale: boolean }
+
+/**
+ * Removes the copy of the index of a memo. A read that still runs with the
+ * memo can make a new one, so the watch calls it once that read ended.
+ */
+export async function dropChangesMemo(memo: ChangesMemo): Promise<void> {
+  const copy = memo.index
+  memo.index = null
+  if (copy === null) return
+  await rm(copy.dir, { recursive: true, force: true }).catch(() => {})
 }
 
 /**
@@ -630,7 +669,10 @@ type DiffFile = Omit<PlaceFile, "uncommitted"> & {
  * records (`:<modes> <ids> <status>`, then the path) give the marks, and the
  * numstat records (`<added>\t<removed>\t<path>`) give the counts.
  */
-export function parseDiff(out: string): Map<string, DiffFile> {
+export function parseDiff(
+  out: string,
+  seen?: { statOnly: number },
+): Map<string, DiffFile> {
   const files = new Map<string, DiffFile>()
   // A file whose stat changed but whose content did not: git lists a text
   // file whose only change is its time as `M` with no count line, because
@@ -674,6 +716,7 @@ export function parseDiff(out: string): Map<string, DiffFile> {
     files.set(path, file)
   }
   for (const path of statOnly) files.delete(path)
+  if (seen !== undefined) seen.statOnly += statOnly.size
   return files
 }
 
@@ -1100,12 +1143,15 @@ const DIFF_ARGS = [
  * folder that it cannot search, yet a push sends the file. Such a row gets
  * the `unsearchable` mark, and `unknown` when the index holds the file as
  * in HEAD.
+ *
+ * `seen` counts the files whose only change is their time.
  */
 async function readDiff(
   top: string,
   rev: string,
   signal: AbortSignal,
   config: Record<string, string>,
+  seen: { statOnly: number },
   head?: string,
 ): Promise<Map<string, DiffFile>> {
   const run = (more: readonly string[]) =>
@@ -1114,7 +1160,7 @@ async function readDiff(
     })
   const counted = await run(["--numstat", rev])
   let files: Map<string, DiffFile>
-  if (counted.code === 0) files = parseDiff(counted.out)
+  if (counted.code === 0) files = parseDiff(counted.out, seen)
   else {
     const raw = ok(await run([rev]), "diff")
     const blocked = await unreadable(top, raw)
@@ -1140,7 +1186,7 @@ async function readDiff(
         return `:(exclude,glob,top)${glob}`
       }),
     ])
-    files = parseDiff(ok(rest, "diff"))
+    files = parseDiff(ok(rest, "diff"), seen)
     // Each name of the raw diff that a glob can match, and that the second
     // diff lacks, keeps its row: a glob drops counts, never a row.
     const near = (path: string) =>
@@ -1194,7 +1240,7 @@ async function readDiff(
     }
     if (third === null) for (const row of waiting) files.set(row.path, row)
     else {
-      for (const [path, file] of parseDiff(ok(third, "diff"))) {
+      for (const [path, file] of parseDiff(ok(third, "diff"), seen)) {
         files.set(path, file)
       }
     }
@@ -1385,16 +1431,114 @@ function closedMarks(
 }
 
 /**
+ * The path of the runner's own copy of the index of a place, which the
+ * diffs of a read take as `GIT_INDEX_FILE`, or null to read the index
+ * itself: the place has no index yet, or the runner has `GIT_INDEX_FILE` in
+ * its environment.
+ *
+ * Git hashes each file whose stat is not the one in the index. A read never
+ * writes the index (`DIFF_ARGS`), so after a formatter, a `touch` or a copy
+ * gave many files a new time, each read hashed and compared each of them
+ * again, until a git command of the agent refreshed the index: 2s for
+ * 100,000 such files, past the time limit. So the read keeps a copy of the
+ * index, and refreshes the copy when the last read found such a file or ran
+ * out of time. A refresh writes only the copy, under a lock in the temp
+ * folder, so it never stops a git command of the agent. The index of the
+ * place gets a new copy each time git writes it.
+ */
+async function indexCopy(
+  place: GitPlace,
+  memo: ChangesMemo,
+  signal: AbortSignal,
+  config: Record<string, string>,
+): Promise<string | null> {
+  if (process.env.GIT_INDEX_FILE !== undefined) return null
+  const real = join(place.gitDir, "index")
+  const info = await stat(real).catch(() => null)
+  if (info === null || !info.isFile()) return null
+  const key = `${real}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`
+  memo.index ??= {
+    dir: await mkdtemp(join(tmpdir(), "tiller-index-")),
+    key: null,
+    stale: false,
+  }
+  const copy = memo.index
+  const path = join(copy.dir, "index")
+  if (copy.key !== key || !(await exists(path))) {
+    copy.key = null
+    const next = join(copy.dir, "next")
+    await copyFile(real, next)
+    // Git takes an entry whose time is not before the time of the index
+    // file as one that may have changed in the same tick (racy git), and
+    // hashes it. A copy with a later time would hide such a change. One
+    // second before the time of the index, in whole seconds, never is.
+    const at = Math.floor(info.mtimeMs / 1000) - 1
+    await utimes(next, at, at)
+    await rename(next, path)
+    copy.key = key
+  }
+  if (copy.stale) {
+    // A refresh that fails leaves the copy as it was, which the diffs read
+    // right. It writes a whole index, never a shared index in the git
+    // folder.
+    await git(
+      place.top,
+      [
+        "-c",
+        "core.splitIndex=false",
+        "update-index",
+        "-q",
+        "--ignore-submodules",
+        "--refresh",
+      ],
+      signal,
+      undefined,
+      { ...config, GIT_INDEX_FILE: path },
+    )
+  }
+  if (signal.aborted) throw new ChangesTimeout()
+  return path
+}
+
+function exists(path: string): Promise<boolean> {
+  return access(path).then(
+    () => true,
+    () => false,
+  )
+}
+
+/**
  * Reads the changes of a place: null when the folder is in no git work
  * tree. It throws when git fails, and `ChangesTimeout` when the read takes
- * longer than the limit. `memo` keeps the refs and the counts of a watch.
+ * longer than the limit. `memo` keeps the refs, the counts and the copy of
+ * the index of a watch.
  */
 export async function readChanges(
   folder: string,
   {
     limitMs = CHANGES_LIMIT_MS,
-    memo = newChangesMemo(),
+    memo,
   }: { limitMs?: number; memo?: ChangesMemo } = {},
+): Promise<PlaceChanges | null> {
+  const held = memo ?? newChangesMemo()
+  try {
+    return await readWith(folder, limitMs, held)
+  } catch (error) {
+    // A read that ran out of time may have hashed files whose only change
+    // is their time: the next read refreshes the copy first.
+    if (error instanceof ChangesTimeout && held.index !== null) {
+      held.index.stale = true
+    }
+    throw error
+  } finally {
+    if (memo === undefined) await dropChangesMemo(held)
+  }
+}
+
+async function readWith(
+  folder: string,
+  limitMs: number,
+  memo: ChangesMemo,
 ): Promise<PlaceChanges | null> {
   const signal = AbortSignal.timeout(limitMs)
   const epoch = memo.epoch
@@ -1428,8 +1572,12 @@ export async function readChanges(
   }
   const own = head.code === 0 && ownBranch(base, current)
   const { config, drivers } = await noFilters(top, signal)
+  const index = await indexCopy(known.place, memo, signal, config)
+  const seen = { statOnly: 0 }
+  const diffConfig =
+    index === null ? config : { ...config, GIT_INDEX_FILE: index }
   const diff = (rev: string, head?: string) =>
-    readDiff(top, rev, signal, config, head)
+    readDiff(top, rev, signal, diffConfig, seen, head)
   const [headDiff, baseDiff, others, ahead] = await Promise.all([
     diff(from),
     // The branch view adds the committed paths: a push sends them.
@@ -1446,6 +1594,15 @@ export async function readChanges(
       ? aheadOf(top, remote?.exists === true ? remote.ref : mergeBase, signal)
       : null,
   ])
+
+  if (index !== null) {
+    // Git reads a missing index file as an empty index, and would list each
+    // file as deleted: a sweep of the temp folder can remove the copy.
+    if (!(await exists(index))) {
+      throw new Error("The copy of the index went during the read.")
+    }
+    if (memo.index !== null) memo.index.stale = seen.statOnly > 0
+  }
 
   // The untracked files are in the work tree of both views. A nested
   // repository shows as its folder, with a `/` at the end: it is not a file.
@@ -1754,6 +1911,11 @@ export function makeChangesWatch(options: {
     for (const watcher of watchers) watcher.close()
     watchers = []
     clearTimers()
+    // A read that still runs can make a copy of the index in the old memo.
+    const old = memo
+    void Promise.resolve(reading)
+      .catch(() => {})
+      .then(() => dropChangesMemo(old))
     memo = newChangesMemo()
     current = null
     landed = false
