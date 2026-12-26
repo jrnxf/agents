@@ -643,7 +643,11 @@ export function ProtocolNewThreadPage({
       field.current?.focus()
       return
     }
-    if (row !== null && shown === null && now !== null && !now.approved) {
+    // Steps that the dialog did not show, or that changed after it showed
+    // them, get the setup dialog, so the owner reads them first.
+    const approvedNow =
+      shown !== null && !shown.approved && shown.hash === now?.hash
+    if (row !== null && now !== null && !now.approved && !approvedNow) {
       setSetupError(null)
       setSettingUp({ id: row.id, setup: now })
       return
@@ -1073,7 +1077,8 @@ function SetupDialog({
     <AlertDialog
       open={setup !== null}
       onOpenChange={(open) => {
-        if (!open) onCancel()
+        // An approval on its way starts the thread: no cancel races it.
+        if (!open && !pending) onCancel()
       }}
     >
       {/* Three buttons need more room than the default width. */}
@@ -1096,7 +1101,7 @@ function SetupDialog({
           )}
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <Button variant="outline" disabled={pending} onClick={onSkip}>
             Start without it
           </Button>

@@ -114,14 +114,25 @@ export async function trustFolder(
 
 /**
  * The setup script of the folder of a new thread (runner issue 30): the
- * row of that folder, with its setup, or null. The runner reads the file in
- * the folder of the row, so a folder inside a row has none of its own.
+ * row of that folder, or else the nearest row above it, with its setup, or
+ * null. The runner reads the file in the checkout of the row, and takes an
+ * approval from any row of that checkout.
  */
 export function setupOf(
   rows: readonly Repository[] | null | undefined,
   folder: string,
 ): { id: string; setup: RepositorySetup } | null {
-  const row = rows?.find((one) => one.folder === folder)
+  const row = (rows ?? [])
+    .filter(
+      (one) => folder === one.folder || folder.startsWith(`${one.folder}/`),
+    )
+    .reduce<Repository | undefined>(
+      (best, one) =>
+        best === undefined || one.folder.length > best.folder.length
+          ? one
+          : best,
+      undefined,
+    )
   if (row?.setup === undefined || row.setup === null) return null
   return { id: row.id, setup: row.setup }
 }

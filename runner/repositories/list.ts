@@ -8,7 +8,8 @@
 // command path that sets one. Each path is compared at its real path, so a
 // `..`, a link or a case change of the name cannot reach a folder outside a
 // mark.
-import { statSync } from "node:fs"
+import { existsSync, statSync } from "node:fs"
+import { dirname, join } from "node:path"
 
 import { formatRepository } from "../github/client"
 import { originOf } from "../github/git"
@@ -90,9 +91,22 @@ export class SetupChanged extends Error {
   }
 }
 
+/**
+ * The checkout that holds a folder: the nearest folder at or above it with
+ * a `.git`. The setup file lives there, so a row of a subfolder or of the
+ * checkout itself shows the same script that a new worktree runs. The
+ * folder itself when none is found.
+ */
+function checkoutOf(folder: string): string {
+  for (let dir = folder; ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return dir
+    if (dirname(dir) === dir) return folder
+  }
+}
+
 /** The setup of a folder, as the list shows it. */
 function setupView(row: StoredRepository): Repository["setup"] {
-  const setup = readSetup(row.folder)
+  const setup = readSetup(checkoutOf(row.folder))
   if (setup === null || "error" in setup) return null
   return {
     hash: setup.hash,
@@ -230,7 +244,7 @@ export function makeRepositories(
     approveSetup(id, hash) {
       const row = store.repositories().find((one) => one.id === id)
       if (row === undefined) return null
-      const setup = readSetup(row.folder)
+      const setup = readSetup(checkoutOf(row.folder))
       if (setup === null || "error" in setup || setup.hash !== hash) {
         throw new SetupChanged()
       }
@@ -242,8 +256,15 @@ export function makeRepositories(
       const setup = readSetup(main)
       if (setup === null) return { kind: "none" }
       if ("error" in setup) return { kind: "invalid", error: setup.error }
-      const row = store.repositories().find((one) => one.folder === main)
-      return row?.setupHash === setup.hash
+      // Any row of this checkout may hold the approval: the row of the
+      // checkout, or of a folder inside it.
+      const approved = store
+        .repositories()
+        .some(
+          (one) =>
+            one.setupHash === setup.hash && checkoutOf(one.folder) === main,
+        )
+      return approved
         ? { kind: "approved", setup }
         : { kind: "unapproved", setup }
     },

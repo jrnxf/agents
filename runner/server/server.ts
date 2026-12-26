@@ -646,11 +646,15 @@ export function startServer(options: ServerOptions): RunnerServer {
       }
       const { trust, setup } = parsed.data
       try {
-        // The hash first: a mark with a hash that changed sets neither.
+        // The mark first: a refused mark sets no hash. A hash that changed
+        // after a mark answers 409 with the mark set, and the owner reads
+        // the new steps.
         let row =
-          setup === undefined ? null : core.repositories.approveSetup(id, setup)
-        if (setup !== undefined && row === null) return repositoryMissing()
-        if (trust !== undefined) row = core.repositories.trust(id, trust)
+          trust === undefined ? null : core.repositories.trust(id, trust)
+        if (trust !== undefined && row === null) return repositoryMissing()
+        if (setup !== undefined) {
+          row = core.repositories.approveSetup(id, setup)
+        }
         return row === null ? repositoryMissing() : Response.json(row)
       } catch (error) {
         if (error instanceof SetupChanged) {

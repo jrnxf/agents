@@ -103,10 +103,13 @@ export async function readNul(
   {
     limitMs = WORKTREE_GIT_LIMIT_MS,
     input,
+    accept = [],
   }: {
     limitMs?: number
     /** Bytes for the stdin of git, such as a NUL-separated list of paths. */
     input?: Uint8Array
+    /** Exit codes other than 0 that still mean an answer, such as 1. */
+    accept?: readonly number[]
   } = {},
 ): Promise<string[] | null> {
   const chunks: Uint8Array[] = []
@@ -119,7 +122,7 @@ export async function readNul(
         chunks.push(chunk.slice())
       },
     })
-    if (done.code !== 0) return null
+    if (done.code !== 0 && !accept.includes(done.code)) return null
   } catch (error) {
     if (error instanceof GitError) return null
     throw error

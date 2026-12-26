@@ -2039,7 +2039,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     // A host that stopped keeps no open state from before the stop.
     opened.clear()
     changes.stop()
+    const setupDone = setupRun?.done
     halting ??= (async () => {
+      // A delete removes the worktree next: the steps end first.
+      await setupDone
       for (const approval of facts.approvals.values()) {
         approval.reply?.reject(new HostStopped(thread))
         approval.reply = undefined

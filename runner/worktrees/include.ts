@@ -7,7 +7,14 @@
 // and each git call takes `SAFE_CONFIG`. It follows no symbolic link, at the
 // source or at the destination, and it never writes over a file.
 import { constants } from "node:fs"
-import { lstat, mkdir, open, realpath } from "node:fs/promises"
+import {
+  type FileHandle,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  unlink,
+} from "node:fs/promises"
 import { dirname, join, relative, sep } from "node:path"
 
 import { readNul } from "./git"
@@ -134,25 +141,35 @@ async function copyOne(from: string, to: string, mode: number): Promise<void> {
     try {
       // The mode of `open` passes the umask.
       await output.chmod(mode)
-      const buffer = Buffer.allocUnsafe(CHUNK_BYTES)
-      for (;;) {
-        const { bytesRead } = await input.read(buffer, 0, CHUNK_BYTES, null)
-        if (bytesRead === 0) break
-        let written = 0
-        while (written < bytesRead) {
-          const { bytesWritten } = await output.write(
-            buffer,
-            written,
-            bytesRead - written,
-          )
-          written += bytesWritten
-        }
-      }
-    } finally {
+      await fill(input, output)
+    } catch (error) {
+      // A half copy would stay, as a later copy skips a file that is there.
+      // This open made the file: O_EXCL refuses one that was there.
       await output.close()
+      await unlink(to).catch(() => undefined)
+      throw error
     }
+    await output.close()
   } finally {
     await input.close()
+  }
+}
+
+/** Copies the bytes of one open file into another, in chunks. */
+async function fill(input: FileHandle, output: FileHandle): Promise<void> {
+  const buffer = Buffer.allocUnsafe(CHUNK_BYTES)
+  for (;;) {
+    const { bytesRead } = await input.read(buffer, 0, CHUNK_BYTES, null)
+    if (bytesRead === 0) return
+    let written = 0
+    while (written < bytesRead) {
+      const { bytesWritten } = await output.write(
+        buffer,
+        written,
+        bytesRead - written,
+      )
+      written += bytesWritten
+    }
   }
 }
 
@@ -191,9 +208,13 @@ async function listed(
   const ignored = await readNul(main, ["check-ignore", "-z", "--stdin"], {
     limitMs: LIST_LIMIT_MS,
     input: Buffer.from(`${others.join("\0")}\0`, "latin1"),
+    // `check-ignore` exits 1 when it names no path.
+    accept: [1],
   })
-  // `check-ignore` exits 1 when it names no path.
-  return { names: ignored ?? [] }
+  if (ignored === null) {
+    return { reason: "git could not check which files it ignores." }
+  }
+  return { names: ignored }
 }
 
 /**
