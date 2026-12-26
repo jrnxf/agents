@@ -725,12 +725,15 @@ export function startRunner(options: RunnerOptions): Runner {
 
   // One count for each task: a start that opens many threads, or a turn
   // that streams many entries, calls this for each change, and the count
-  // reads every host.
+  // reads every host. Not a microtask: the restart rule of each thread at a
+  // start awaits between its steps, so a microtask ran once for each thread
+  // and read every host each time (over 4 minutes of a start at 50,000
+  // threads).
   let countQueued = false
   function countTurns() {
     if (countQueued) return
     countQueued = true
-    queueMicrotask(() => {
+    setImmediate(() => {
       countQueued = false
       let turns = 0
       for (const host of hosts.values()) {
