@@ -682,7 +682,7 @@ function ShellBody() {
                 side="left"
                 showCloseButton={false}
                 data-slot="sidebar-sheet"
-                className="gap-0 bg-sidebar data-[side=left]:w-64"
+                className="max-w-[calc(100%-3.5rem)] gap-0 bg-sidebar data-[side=left]:w-64"
               >
                 <SheetTitle className="sr-only">Menu</SheetTitle>
                 <SheetDescription className="sr-only">
