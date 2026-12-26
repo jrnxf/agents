@@ -834,10 +834,25 @@ async function dropSameBinaries(
  * a last line with no `\n`. A NUL byte in the first 8000 bytes makes it
  * binary, as git checks. `Buffer.indexOf` finds each `\n` in native code,
  * so an 8MB file takes about a millisecond and never blocks the runner.
+ *
+ * The agent can swap the path between the `lstat` of `countAll` and this
+ * open. The open follows no link (a link throws `ELOOP`), and does not wait
+ * for the writer of a FIFO. Only a regular file is read, and no more than
+ * the size that both the `lstat` and the open file give, so the byte budget
+ * holds. Any other path is uncounted.
  */
-async function countFile(path: string | Buffer, size: number): Promise<Count> {
-  const handle = await open(path, "r")
+async function countFile(
+  path: string | Buffer,
+  lstatSize: number,
+): Promise<Count> {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  )
   try {
+    const info = await handle.stat()
+    if (!info.isFile()) return { uncounted: true }
+    const size = Math.min(lstatSize, info.size)
     const bytes = Buffer.allocUnsafe(size)
     let got = 0
     while (got < size) {
@@ -1198,9 +1213,10 @@ async function readDiff(
 /**
  * The rows of a `--raw -z` diff whose work tree file git has to read, as
  * its new id is all zeros, and that the runner cannot open: each with no
- * counts. A deleted file, a link and a submodule need no read. A path that
- * is not a regular file or a link in the work tree (a FIFO, for example)
- * counts as one that the runner cannot open: git cannot hash it.
+ * counts. A deleted file, a link and a submodule need no read, so only a
+ * row with a regular file mode (`10…`) is checked. A path that is no
+ * longer a regular file in the work tree (a FIFO, or a link put in its
+ * place after git listed it) counts as one that the runner cannot open.
  */
 async function unreadable(top: string, out: string): Promise<DiffFile[]> {
   const parts = out.split("\0")
@@ -1224,7 +1240,6 @@ async function unreadable(top: string, out: string): Promise<DiffFile[]> {
       const path = fsPath(top, file.path)
       try {
         const stat = await lstat(path)
-        if (stat.isSymbolicLink()) return true
         if (!stat.isFile()) return false
         await access(path, constants.R_OK)
         return true

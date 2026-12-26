@@ -1,6 +1,6 @@
 // The tests of the changes of a place (thread protocol spec 5.3): each one
 // reads a git repository of its own in a temp folder.
-import { afterEach, describe, expect, jest, test } from "bun:test"
+import { afterEach, describe, expect, jest, mock, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -18,6 +18,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs"
+import * as fsPromises from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { scheduler } from "node:timers/promises"
@@ -140,6 +141,47 @@ describe("readChanges", () => {
       },
     })
   })
+
+  // Bug: an agent that put a link or a FIFO in place of a new file between
+  // the lstat and the open of the count got the line count of a file
+  // outside the work tree, or a read that never ended.
+  test.each(["link", "fifo"] as const)(
+    "a %s put in place of a new file after its lstat is uncounted, and the read ends",
+    async (kind) => {
+      const folder = repository()
+      const outside = mkdtempSync(join(tmpdir(), "runner-changes-outside-"))
+      folders.push(outside)
+      writeFileSync(join(outside, "secret.txt"), "y\n".repeat(1000))
+      const file = join(folder, "swap.txt")
+      writeFileSync(file, "aaaaaaaaa\n".repeat(10))
+      const swap = join(outside, "swap")
+      if (kind === "link") symlinkSync(join(outside, "secret.txt"), swap)
+      else Bun.spawnSync(["mkfifo", swap])
+      const real = { ...fsPromises }
+      let swapped = false
+      // The lstat sees the file, then the path turns into the link or FIFO.
+      void mock.module("node:fs/promises", () => ({
+        ...real,
+        lstat: async (...args: Parameters<typeof real.lstat>) => {
+          const info = await real.lstat(...args)
+          if (!swapped && String(args[0]).endsWith("/swap.txt")) {
+            swapped = true
+            renameSync(swap, file)
+          }
+          return info
+        },
+      }))
+      try {
+        const changes = await readChanges(folder)
+        expect(swapped).toBe(true)
+        expect(
+          changes?.uncommitted.files.find((row) => row.path === "swap.txt"),
+        ).toMatchObject({ uncounted: true })
+      } finally {
+        void mock.module("node:fs/promises", () => real)
+      }
+    },
+  )
 
   // Bug: git diff --numstat stops at a tracked file that it cannot read
   // (mode 000), so the read threw and the view showed nothing, while git
