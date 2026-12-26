@@ -31,7 +31,7 @@ The spec is a success when all of these are true:
 | The mailbox is a pure function `moveMailbox` with five states: `waiting`, `sent`, `accepted`, `refused`, `taken_back`. Only `waiting`, `sent` and `refused` stay in the list. A `drop` puts each sent command with no receipt back to `waiting`, in its place | `chat/protocol/mailbox.ts` (268 lines) |
 | The answer to `POST /v1/threads/:thread/commands` is a receipt, or `{ command, state: "waiting" }` "because the line of the runner is closed" | `chat/protocol/mailbox.ts` (`commandAnswerSchema`) |
 | `hello` holds one version, the runner id and its name. `welcome` holds one version and the hub id (`hub`) | `chat/protocol/line.ts` |
-| The `owner` of a thread on the hub holds `runner`, `open` and `heardAt`. It has no name, so the phone says "the Mac" | `chat/protocol/thread.ts` (`threadOwnerSchema`), [thread screens spec](../thread-screens/spec.md) section 5.10 |
+| The `owner` of a thread on the hub holds `runner`, `name`, `open` and `heardAt`. The delivery line reads `name` ("Waiting for Studio Mac"), and says "the Mac" when the hub gives none | `chat/protocol/thread.ts` (`threadOwnerSchema`), [thread screens spec](../thread-screens/spec.md) section 5.10 |
 | A command and a `user.message` name no device. So "From your phone" waits on a gap | Thread screens spec section 5.10 |
 | The runner has no hub code yet. Its thread host says "the line to the hub" will call it | `runner/thread/host.ts`, line 2 |
 | The client knows three source kinds: `runner`, `hub` and `host`. The hub kind "sends nothing yet" | `chat/client/threads/sources.ts` |

@@ -79,7 +79,7 @@ const MAC = "the Mac"
  * for none or a blank name, so the line says "the Mac" and never
  * "Waiting for ".
  */
-export function ownerNameOf(owner: unknown): string | null {
+function ownerNameOf(owner: unknown): string | null {
   if (typeof owner !== "object" || owner === null) return null
   const name = (owner as { name?: unknown }).name
   if (typeof name !== "string") return null
@@ -99,10 +99,6 @@ export function runnerNameOf(state: unknown): string | null {
 
 /** The line of a message that another device took back from the hub. */
 export const TAKEN_BACK = "Taken back on another device"
-
-function capital(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1)
-}
 
 export type DeliveryInput = {
   /** The `mailbox` of the latest `session` frame. */
@@ -296,7 +292,9 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
 function refusedOf(reason: Refusal, mac: string): Delivery {
   return {
     kind: "refused",
-    text: `${capital(mac)} refused it: ${reason.message}`,
+    // Only the fallback starts with a small letter: a real name keeps its
+    // case ("mac-gaps").
+    text: `${mac === MAC ? "The Mac" : mac} refused it: ${reason.message}`,
     reason,
   }
 }

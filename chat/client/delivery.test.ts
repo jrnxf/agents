@@ -62,6 +62,14 @@ test("the line names the Mac by the name the hub gives", () => {
   expect(
     deliveryOf(sent, { ...none, mailbox: held("refused"), name }).text,
   ).toBe("Studio Mac refused it: The thread is archived.")
+  // A real name keeps its case at the start of a line.
+  expect(
+    deliveryOf(sent, {
+      ...none,
+      mailbox: held("refused"),
+      name: "mac-gaps",
+    }).text,
+  ).toBe("mac-gaps refused it: The thread is archived.")
   // A blank name, or none, reads "the Mac".
   expect(runnerNameOf({ owner: { name: "  " } })).toBeNull()
   expect(runnerNameOf({})).toBeNull()

@@ -9,7 +9,7 @@ import {
   deliveryOf,
   deviceOf,
   fromLine,
-  ownerNameOf,
+  runnerNameOf,
   formatDuration,
   formatLiveDuration,
   formatStepDuration,
@@ -71,7 +71,7 @@ import { useThreadActions } from "./thread-actions"
 import { ChildCard } from "./thread-cards"
 import { ThreadFiles } from "./thread-files"
 import { CutTurnLine, DeliveryLine, FailedTurnLine } from "./thread-lines"
-import { useThreadViewEntries } from "./thread-log-context"
+import { useThreadViewEntries, useThreadViewLog } from "./thread-log-context"
 import { ThreadMessage } from "./thread-reference"
 import { ThreadCallDetail, useWholeText } from "./whole-text"
 import { useThreadListSnapshot } from "@/app/thread-list"
@@ -596,34 +596,43 @@ function useOwnSent(draft: string | undefined) {
 /**
  * The delivery line of a message that this device sent through the hub:
  * "From your phone · Taken by Studio Mac 14:21" (spec 5.10, round 12). The
- * name of the Mac comes from `owner.name` of the hub, else "the Mac".
- * Another device sent the rest, or no hub held them, so they show none.
+ * name of the Mac comes from `owner.name` of the session state, as the
+ * composer reads it, else "the Mac". Another device sent the rest, or no hub
+ * held them, so they show none.
  */
 function TakenLine({
   message,
-  summaries,
 }: {
   message: { draftId?: string | undefined; from?: unknown }
-  summaries: ReadonlyMap<string, ThreadRow>
 }) {
-  const actions = useThreadActions()
   const own = useOwnSent(message.draftId)
+  const log = useThreadViewLog()
   const entries = useThreadViewEntries()
-  if (own === undefined || entries === null) return null
-  const threadId = actions?.threadId
-  const name =
-    threadId === undefined ? null : ownerNameOf(summaries.get(threadId)?.owner)
+  if (own === undefined) return null
   const device = deviceOf(message)
+  const from = device === null ? null : fromLine(device)
+  // Outside a thread view no entries tell the delivery, so the device alone
+  // keeps its place under the message.
+  if (entries === null) {
+    return from === null ? null : (
+      <span
+        data-slot="thread-delivery-from"
+        className="-mt-2 self-end meta-size text-muted-foreground"
+      >
+        {from}
+      </span>
+    )
+  }
   return (
     <DeliveryLine
       // Close under the message, as round 12 draws it.
       className="-mt-2"
-      from={device === null ? null : fromLine(device)}
+      from={from}
       delivery={deliveryOf(own, {
         mailbox: [],
         queued: [],
         entries,
-        name,
+        name: runnerNameOf(log?.state),
       })}
     />
   )
@@ -632,8 +641,9 @@ function TakenLine({
 /**
  * "From your phone" over a message of another device of the owner (hub copy
  * spec 6.1.4). Each device shows it, the Mac too. A message of the Mac has
- * no `from`, so it shows none. The device that sent it shows the device in
- * its delivery line instead (`TakenLine`).
+ * no `from`, so it shows none. The device that sent it shows the device
+ * under the message instead (`TakenLine`), by the same rule, so the line
+ * has one place.
  */
 function DeviceLine({
   message,
@@ -641,9 +651,8 @@ function DeviceLine({
   message: { draftId?: string | undefined; from?: unknown }
 }) {
   const own = useOwnSent(message.draftId)
-  const entries = useThreadViewEntries()
   const device = deviceOf(message)
-  if (device === null || (own !== undefined && entries !== null)) return null
+  if (device === null || own !== undefined) return null
   return (
     <span
       data-slot="thread-message-from"
@@ -1096,7 +1105,7 @@ export const ThreadTurnView = React.memo(function ThreadTurnView({
               )}
             </div>
           )}
-          <TakenLine message={message} summaries={summaries} />
+          <TakenLine message={message} />
         </React.Fragment>
       ))}
       {turn.startLines.map((line, index) => (
