@@ -1564,8 +1564,9 @@ describe("the trust mark", () => {
 
   // Bug: the list of the index of a repository with more than about 14k
   // files was more than the 1MB that a sync spawn reads, so git failed and
-  // the repository could never be trusted.
-  test("a repository with 20k files is trusted", async () => {
+  // the repository could never be trusted. The check keeps the submodules
+  // of an index it read, so a submodule added after a check must count.
+  test("a repository with 20k files is trusted, and a later submodule counts", async () => {
     const h = harness()
     const top = tempFolder("runner-trust-wide-")
     const git = (input: string, ...args: string[]) => {
@@ -1581,7 +1582,17 @@ describe("the trust mark", () => {
     )
     git(lines.join(""), "update-index", "--index-info")
     await trust(h, top)
-    expect(h.core.repositories.trusted(top).kind).toBe("trusted")
+    const kind = () => h.core.repositories.trusted(top).kind
+    expect(kind()).toBe("trusted")
+    mkdirSync(join(top, "vendor", "lib"), { recursive: true })
+    chmodSync(join(top, "vendor", "lib"), 0o777)
+    expect(kind()).toBe("trusted")
+    git(
+      `160000 ${"1".repeat(40)}\tvendor/lib\n`,
+      "update-index",
+      "--index-info",
+    )
+    expect(kind()).toBe("untrusted")
   }, 20_000)
 
   // Bug: a path that is not valid UTF-8 skipped the trust check. The
