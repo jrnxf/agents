@@ -76,3 +76,23 @@ export async function addRepository(
   if (!response.ok) throw await refusalOf(response)
   return repositorySchema.parse(await response.json())
 }
+
+/**
+ * Approves the setup script of a row by its hash (`PATCH
+ * /v1/repositories/:id`, runner issue 30). The runner refuses a hash that is
+ * not the hash of the file now with 409 `setup_changed`. A non-2xx answer
+ * throws a `RepositoryRefusal`.
+ */
+export async function approveSetup(
+  request: RepositoryRequest,
+  id: string,
+  hash: string,
+): Promise<Repository> {
+  const response = await request(`/v1/repositories/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ setup: hash }),
+  })
+  if (!response.ok) throw await refusalOf(response)
+  return repositorySchema.parse(await response.json())
+}

@@ -11,6 +11,7 @@ import { needsYouSet, ownerInputOf } from "./needs-you"
 import { hubRefusedDevice, type SourceConfig } from "./sources"
 import {
   createThreadList,
+  MARKS_SAVE_MS,
   SEEN_WRITE_MS,
   type ThreadList,
   type ThreadListSnapshot,
@@ -462,7 +463,7 @@ test("the host threads show once each, in their repository group", async () => {
   }
   const fetch: Fetch = async (input) =>
     Response.json(answers[new URL(input).pathname] ?? {})
-  const rows = await readHostThreads(fetch, "http://host.test")
+  const { rows } = await readHostThreads(fetch, "http://host.test")
   const joined = joinLists(
     [{ source: "host", kind: "host", summaries: rows, loaded: true }],
     null,
@@ -585,6 +586,60 @@ test("an open thread sends at most one seen PUT each 2s, with the mark the owner
       snapshot.all.some((row) => row.summary.seenSeq === 14),
     )
     expect(runner.seenBodies).toEqual([12, 14])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+// Bug: an open thread that streams read, parsed and wrote the seen mark of
+// each thread that the device had seen, at each entry. With 10,000 seen
+// threads, that took 20ms of each entry, and a key press waited 96ms.
+test("an open thread that streams writes the local marks at most once each 1s, and the last mark at the stop", async () => {
+  const thread = summary({ state: "running", seq: 12 })
+  const runner = fakeRunner([thread])
+  const memory = memoryStorage()
+  const written: number[] = []
+  const storage = {
+    get: (key: string) => memory.get(key),
+    set: (key: string, value: string) => {
+      memory.set(key, value)
+      written.push(readMarks(memory).seen[thread.id] ?? 0)
+    },
+  }
+  const list = createThreadList({
+    sources: [{ key: "runner", kind: "runner", baseUrl: RUNNER_BASE }],
+    storage,
+    fetch: runner.fetch,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+
+  const seeUpTo = async (seq: number) => {
+    runner.put({ ...thread, seq })
+    await until(list, (snapshot) =>
+      snapshot.all.some((row) => row.summary.seq === seq),
+    )
+    await list.markSeen(thread.id)
+  }
+  jest.useFakeTimers()
+  try {
+    await list.markSeen(thread.id)
+    expect(written).toEqual([12])
+
+    await seeUpTo(13)
+    await seeUpTo(14)
+    expect(written).toEqual([12])
+    expect(list.snapshot().marks.seen[thread.id]).toBe(14)
+
+    jest.advanceTimersByTime(MARKS_SAVE_MS)
+    expect(written).toEqual([12, 14])
+
+    await seeUpTo(15)
+    expect(written).toEqual([12, 14])
+    abort.abort()
+    expect(written).toEqual([12, 14, 15])
   } finally {
     jest.useRealTimers()
   }
@@ -990,6 +1045,57 @@ test("a host Dismiss resolves and clears the row when the read after it fails", 
   await list.dismiss("chain-failed")
   expect(settles).toEqual(["/api/threads/chain-failed/settle"])
   expect(list.snapshot().needsYou.size).toBe(0)
+})
+
+// Bug: a profile that waits for approval is missing from the Needs you
+// count (desktop shell issue 21).
+test("a run profile that waits for approval counts in Needs you, with no thread that needs you", async () => {
+  const fetch: Fetch = async (input) => {
+    const { pathname } = new URL(input)
+    if (pathname === "/api/threads/sidebar") {
+      return Response.json({
+        needsYou: [],
+        profiles: [
+          {
+            repository: "acme/api",
+            state: "valid",
+            changed: false,
+            since: "2026-12-20T09:00:00.000Z",
+          },
+          // A state of a newer host still needs you.
+          {
+            repository: "acme/site",
+            state: "expired",
+            changed: false,
+            since: "2026-12-21T09:00:00.000Z",
+          },
+        ],
+        working: [],
+        snoozed: [],
+        settled: [hostThread("chain-web")],
+        settledCursor: null,
+      })
+    }
+    return Response.json({ threads: [], nextCursor: null })
+  }
+  const list = createThreadList({
+    sources: [{ key: "host", kind: "host", baseUrl: "http://host.test" }],
+    storage: memoryStorage(),
+    fetch,
+    now: () => NOW,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  const snapshot = await until(list, (s) => s.loaded)
+
+  expect(snapshot.needsYou.size).toBe(0)
+  expect(snapshot.counts.needYou).toBe(2)
+  // The filter leads to the profiles, newest wait first.
+  expect(snapshot.profileWaits.map((wait) => wait.repository)).toEqual([
+    "acme/site",
+    "acme/api",
+  ])
 })
 
 test("a sign-in change while the list stream is down reaches the panel", async () => {

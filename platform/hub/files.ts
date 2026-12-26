@@ -17,7 +17,11 @@
 // "held" for a file that the sweep deletes. The sweep skips an id that a put
 // holds. The hub is one process, so the lock lives here.
 
-import { fileLimits, isFileId } from "@jrnxf/tiller/chat/protocol"
+import {
+  fileBodyDeadlineMs,
+  fileLimits,
+  isFileId,
+} from "@jrnxf/tiller/chat/protocol"
 import { imageTypeOf, MAGIC_BYTES, sniff } from "@jrnxf/tiller/chat/server"
 import { randomUUID } from "node:crypto"
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises"
@@ -59,23 +63,6 @@ const MIB = 1024 * 1024
  * host run.
  */
 export const HUB_FILE_REQUEST_BYTES = fileLimits.fileBytes + MIB
-
-/**
- * The time that a put has for its whole body: a grace for the start, then
- * its length at the slowest rate that the hub waits for. A put counts its
- * length against the free disk until it ends, so a body that trickles must
- * end too. The rate is 32 KiB/s (262 Kbps), under the 400 Kbps upload of the
- * slowest network preset of Chrome DevTools ("3G"). A file of 50 MiB takes
- * about 17.5m at 400 Kbps, and gets 60s + 1600s, about 27.7m.
- */
-export const HUB_FILE_BODY = { graceMs: 60_000, minBytesPerSecond: 32 * 1024 }
-
-export function bodyDeadlineMs(length: number): number {
-  return (
-    HUB_FILE_BODY.graceMs +
-    Math.ceil((length / HUB_FILE_BODY.minBytesPerSecond) * 1000)
-  )
-}
 
 /** Why the store refused bytes, with the HTTP status of the answer. */
 export class HubFileRefused extends Error {
@@ -149,7 +136,7 @@ export type HubFileStoreDeps = {
   minFreeDiskGb: number
   /** For tests. The default reads the disk of the folder. */
   readDisk?: typeof readDisk
-  /** For tests. The time of a whole body. The default is `bodyDeadlineMs`. */
+  /** For tests. The time of a whole body. The default is `fileBodyDeadlineMs`. */
   bodyDeadline?: (length: number) => number
 }
 
@@ -174,7 +161,7 @@ export function createHubFileStore(deps: HubFileStoreDeps): HubFileStore {
   const tempDir = join(dir, TEMP_FOLDER)
   const diskOf = deps.readDisk ?? readDisk
   const minFreeBytes = deps.minFreeDiskGb * GIB
-  const deadlineOf = deps.bodyDeadline ?? bodyDeadlineMs
+  const deadlineOf = deps.bodyDeadline ?? fileBodyDeadlineMs
   const locks = new Map<string, Promise<unknown>>()
   // The lengths of the puts in flight, which the disk does not show yet.
   let reserved = 0

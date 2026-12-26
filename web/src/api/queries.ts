@@ -330,17 +330,6 @@ export const settledQuery = infiniteQueryOptions({
 })
 
 /**
- * The number of threads that need the owner, from the same read as the
- * rows, so a snoozed thread is in neither (decision 9). Zero while it
- * loads or fails.
- */
-export function useNeedsYouCount(): number {
-  const { data } = useQuery(sidebarQuery)
-  // A run profile that waits for approval needs the owner too.
-  return (data?.totals["needs-you"] ?? 0) + (data?.profiles.length ?? 0)
-}
-
-/**
  * The need of a thread, from the read of the sidebar. Null while it loads,
  * and for a thread that needs nothing.
  */
@@ -880,6 +869,22 @@ export const repositoryMarksQuery = queryOptions({
   queryFn: ({ signal }) =>
     api.get<RepositoryMarksResponse>("/api/repository-marks", signal),
   select: (data) => data.marks,
+  staleTime: 60_000,
+})
+
+/**
+ * The repositories that the marks read names: each one with a mark, then
+ * each one with an approved run profile. The same read as
+ * repositoryMarksQuery, so it needs no Podman (desktop shell issue 22).
+ */
+export const repositoryNamesQuery = queryOptions({
+  queryKey: keys.repositoryMarks,
+  queryFn: ({ signal }) =>
+    api.get<RepositoryMarksResponse>("/api/repository-marks", signal),
+  select: (data) => ({
+    marks: data.marks.map((mark) => mark.repository),
+    profiled: data.profiled,
+  }),
   staleTime: 60_000,
 })
 
