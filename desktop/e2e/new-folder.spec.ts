@@ -206,3 +206,25 @@ test("a folder that the runner cannot find starts no thread", async () => {
   await expect(field).toHaveText("Fix the build")
   expect(creates()).toHaveLength(before)
 })
+
+// Step 7 of the acceptance check: "Add a repository" sets the mark through
+// the same bridge path, and the runner's list gives the new row.
+test("Add a repository sets the runner's mark and shows the folder", async () => {
+  const added = "/home/user/code/added-repo"
+  await dialogGives(added)
+  await page.goto("app://app/repositories")
+  await page.locator("[data-slot=add-repository]").click()
+  const trust = page.locator("[data-slot=add-repository-trust]")
+  await expect(trust).toContainText(added)
+  const before = adds().length
+  await trust.getByRole("button", { name: "Trust and add" }).click()
+  await expect(trust).toBeHidden()
+  expect(
+    adds()
+      .slice(before)
+      .map((one) => JSON.parse(one.body)),
+  ).toEqual([{ folder: added, trust: true }])
+  await expect(
+    page.locator(`[data-slot=repository-row][data-repository="${added}"]`),
+  ).toContainText("added-repo")
+})

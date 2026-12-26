@@ -16,7 +16,7 @@ import {
 } from "@/api/queries"
 import { formatCost } from "@/api/view"
 import { agentGroups, type AgentLine } from "@/api/workspace-view"
-import { useLive } from "@/app/live-runs"
+import { useLive, useLiveReady } from "@/app/live-runs"
 import { useStartDialog } from "@/app/start-dialog-state"
 import { Mono, PageHeader, SectionLabel } from "@/components/page"
 import { Button } from "@/components/ui/button"
@@ -168,8 +168,12 @@ function Header() {
 }
 
 export function AgentsScreen() {
+  const ready = useLiveReady()
   const { data: agents } = useSuspenseAgents()
   if (agents.length === 0) return <NoAgents />
+  // A waiting run moves its agent to the Running group, so the groups wait
+  // for the live runs, or the row jumps to a new group after the paint.
+  if (!ready) return <AgentsSkeleton />
   return <AgentsList />
 }
 
