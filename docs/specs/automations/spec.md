@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner and the reminder line are built.
+Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner, the reminder line and the sentence draft are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -322,12 +322,17 @@ The text of the server tells the agent:
 
 The Automations page, the form and the palette read a sentence with no thread. The read is one model call on a runner, because the provider sign-in is there:
 
-- The driver contract gets one new call: a prompt, no tools, a JSON shape for the answer, and a limit of 15s. The Claude and the Codex driver build it. An ACP driver does not: with such a provider, the sentence field does not show, and the form opens with its fields.
-- The desktop app calls its runner: `POST /v1/automations/draft` with the text and the zone of the device.
-- The phone asks through the hub, which passes the request down the line of the runner and the answer back. When the runner is away, the field says "This Mac is away. Fill in the fields." and opens the form.
-- The answer is a draft: each field of the record that the sentence set, each guess (what the owner said, and what it was read as), and each part that could not be read. A cron rule that the owner types is read by the cron check, with no model call.
+- Each provider can have one call outside a thread (`Ask` in `runner/drivers/ask.ts`): a prompt, no tools, a JSON shape for the answer, and a limit of 15s that ends the work of the provider too. Claude and Codex have it. An ACP agent does not: with such a provider, the sentence field does not show (`readsSentences`), and the form opens with its fields.
+- Codex runs the call in an isolated thread, the only one with no tools. Codex CLI has it from 0.179.0. An older one gets no text, and the answer names the update.
+- The desktop app calls its runner: `POST /v1/automations/draft` with the text, the zone of the device and the provider.
+- The phone asks through the hub, which passes the request down the line of the runner and the answer back. When the runner is away, the field says "This Mac is away. Fill in the fields.", and Enter opens the form. A runner that is too old to read a sentence gets the same answer.
+- The answer is a draft: each field of the record that the sentence set, each guess (what the owner said, and its field, whose value is what it was read as), and each part that could not be read. A cron rule that the owner types is read by the cron check, with no model call. Plain rules read the text beside it: a time zone ("New York time"), "remind me", and the whole name of a repository. A zone that they cannot read ("PST") is a part that was not read.
+- No answer of a model is trusted. Each field passes the schema of the record, a repository must be on the list of the runner, and a field that fails is a part that was not read. A model, an effort, a permission mode or a daily cap in the sentence is a part that was not read too.
+- One read runs at a time on a runner. A new sentence ends the one before. No log line holds the text.
 
 The draft is never saved by itself. The preview shows it: the summary sentence, the next three times, each guess as a calm line with a Change control. Enter on a shown preview creates the automation. A first Enter while the read still runs waits for the preview.
+
+The preview shows two more things before Enter. A run with no repository in its sentence says so, with a Change control. A rule that the save would refuse (over a limit of section 5.10, or with no time to come) shows the refusal, and the form opens in place of the create. The count of active automations and the twin rule stay with the save.
 
 ### 5.14 The API
 
@@ -339,6 +344,7 @@ A runner is held to its own work, as sign-in spec rule 4 asks. It reads and chan
 |---|---|
 | `GET /v1/automations` | Each automation that is not deleted, with its state, its schedule in words, its next three times and its last run. A due time that was skipped or missed is no run, so a run that waits on the owner stays the last one |
 | `POST /v1/automations` | Make one. It checks the trigger, the limits, the mode and the twin rule. 201 with the row |
+| `POST /v1/automations/draft` | Pass a sentence to a runner and give its draft (section 5.13). It writes nothing. Only a device credential opens it. It answers 200 with `read` and the draft, or `none` with a reason and a sentence for the owner |
 | `GET /v1/automations/:id` | One automation |
 | `PATCH /v1/automations/:id` | Change fields. It arms the job again when the trigger changed |
 | `POST /v1/automations/:id/pause`, `/resume`, `/run` | Pause, resume, run now. `/run` answers before the fire, and the history row comes with it |
