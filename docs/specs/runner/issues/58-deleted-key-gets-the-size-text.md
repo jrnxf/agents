@@ -1,6 +1,6 @@
 # A key file deleted during the read gets the size text
 
-Status: done. Fixed in the PR of branch `fix/receipt-key-texts`: the `nlink` check now runs before the size check. No test, as the issue says.
+Status: done in PR 948: the `nlink` check now runs before the size check. No test, as the issue says.
 
 Spec: [the runner](../spec.md), section 5.2, the store.
 

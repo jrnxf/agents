@@ -157,7 +157,7 @@ test("an agent added twice by a retry shows two times", async () => {
 // Runner issue 57: a lost key file gives a new key at the next start, so a
 // retry with the same body got a new digest, and the text said that the
 // body changed.
-test("a retry after a new receipt key says the body changed", () => {
+test("a retry after a new receipt key names the new key, not a changed body", () => {
   const at = folder()
   const check: CheckAcpAgent = () => Promise.resolve({ ready: true })
   const command = add("Gemini", "gemini")

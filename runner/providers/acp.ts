@@ -256,9 +256,10 @@ function agentOf(row: AcpAgentRow): AcpAgent {
 }
 
 /**
- * An HMAC of the command with the key of the runner, not a plain hash: the
- * body of an add holds the environment of the agent, and a plain hash of a
- * short value can be found by a guess.
+ * The key id, a colon, then an HMAC of the command with the key of the
+ * runner, not a plain hash: the body of an add holds the environment of the
+ * agent, and a plain hash of a short value can be found by a guess. A
+ * receipt kept before the key id holds the bare HMAC.
  */
 function digestOf(key: Uint8Array, command: RunnerCommand): string {
   const hmac = new Bun.CryptoHasher("sha256", key)
@@ -385,6 +386,7 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
       const digest = digestOf(rows.receiptKey, command)
       const kept = rows.receipt(command.id)
       if (kept !== null) {
+        const now = keptKeyId(digest)
         const was = keptKeyId(kept.digest)
         // A digest from before the key id is the bare HMAC.
         const same =
@@ -392,12 +394,18 @@ export function makeAcpAgents(options: AcpAgentsOptions): AcpAgents {
             ? kept.digest === digest.slice(digest.indexOf(":") + 1)
             : kept.digest === digest
         if (same) return kept.receipt
+        const reason =
+          was === null
+            ? "This command id was sent before with another body, or before the runner made a new receipt key."
+            : was === now
+              ? "This command id was sent before with another body."
+              : "This command id was sent before the runner made a new receipt key, so it cannot tell whether the body is the same."
         return refused(
           command,
           REFUSAL.idReused,
-          was !== null && was !== keyId(rows.receiptKey)
-            ? "This command id was sent before the runner made a new receipt key, so it cannot tell whether the body is the same. The command did not run again. Send it with a new id."
-            : "This command id was sent before with another body.",
+          was === now
+            ? reason
+            : `${reason} The command did not run again, but the first one may have run: check the agent list before you send it with a new id.`,
         )
       }
       const accepted: Receipt = { command: command.id, state: "accepted" }
