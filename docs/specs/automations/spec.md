@@ -80,7 +80,7 @@ Made on 2026-12-25 and 2026-12-26, in three review pages. Do not reopen them.
 9. Missed runs fold into one catch-up run. A run does not start while the last run of the same automation still works.
 10. The limits: at least 1h between runs, at most 24 runs a day for each automation, at most 20 active automations. The owner can change these defaults in Settings.
 11. Time triggers first. The trigger field takes an event trigger later with no change to the concept. Event text reaches the agent wrapped as untrusted data.
-12. Ten suggestions ship first. A suggestion is data, not code.
+12. Eleven suggestions ship first. A suggestion is data, not code.
 13. The screens, each from an approved mock:
     - The Automations page: a sentence field, then a grid of suggestions, then one list.
     - The form: "Say it, then check it". A sentence leads, then the summary with the next three runs, then each field.
@@ -339,7 +339,7 @@ Each screen follows its approved mock. The mocks are not in the repository. Each
 
 | Screen | The decided form |
 |---|---|
-| The Automations page | A sentence field on top ("Describe an automation or a reminder"). Under it the suggestions as a two by two grid with "See all 10". Then one list: a row has an icon, the name, the schedule in words, and the state on the right (the next time as `in 2d`, or Paused, or "Waits on you 2h"). A row that waits on the owner sorts first. A reminder row is lighter than an automation row. The count line reads "5 of 20 active" |
+| The Automations page | A sentence field on top ("Describe an automation or a reminder"). Under it the suggestions as a two by two grid with "See all 11". Then one list: a row has an icon, the name, the schedule in words, and the state on the right (the next time as `in 2d`, or Paused, or "Waits on you 2h"). A row that waits on the owner sorts first. A reminder row is lighter than an automation row. The count line reads "5 of 20 active" |
 | The empty state | The field and the suggestions carry the page. One line teaches the sentence in a thread |
 | The preview and the receipt on the page | Section 5.13. After Enter, the preview becomes the receipt of the new automation, and the list gets its row |
 | The form | "Say it, then check it": the sentence, then the summary with the next three times, then each field in the groups of a settings page. A field that the sentence set and a field that took a default carry different quiet marks |
@@ -364,7 +364,7 @@ The motion, from the design pass: a card or a preview appears with opacity and a
 
 A suggestion is one row of data in a JSON file with a schema: a name, a kind, a prompt, a trigger, a result place and the tools it needs. The file ships with the app. A suggestion fills the sentence field or the form. It makes nothing by itself.
 
-The first ten:
+The first eleven:
 
 | Name | Schedule | Kind |
 |---|---|---|
@@ -378,8 +378,21 @@ The first ten:
 | Remind me to review open pull requests | Every weekday at 4:00 PM | Reminder |
 | Find docs that the code left behind | Mondays at 10:00 AM | Automation |
 | Write the weekly changelog | Fridays at 3:00 PM | Automation |
+| Remove the worktrees of merged branches | Fridays at 5:00 PM | Automation, quiet |
 
 Each one uses only tools that a thread has today: the pull request tools, the thread tools, git and the shell of the folder.
+
+**The worktree suggestion removes things, so its prompt holds these rules.** It works on the repository of its folder only.
+
+1. It removes a worktree only when all of these are true: its branch is merged into the default branch, or its pull request is merged. It has no changed file and no untracked file. It has no commit that the remote does not have. Its last `HEAD` reflog entry is more than 24h old.
+2. It removes with `git worktree remove` and no `--force`, so git refuses a worktree with changes. Then it runs `git worktree prune`. The branch stays.
+3. It never removes the worktree of a tiller thread. An archive of the thread does that, with a snapshot first (runner spec, section 5.12). A removal by hand takes no snapshot and leaves the thread with the refusal `worktree_gone`. It lists such a thread by name instead.
+4. It never removes the main checkout or the worktree that it runs in.
+5. Its result lists each worktree that it removed, and each one that it kept with the reason. With nothing to remove and nothing new to report, the run is quiet.
+
+The age comes from the reflog, not from the time of the index file: `git status` writes the index of each worktree, so each one looks new.
+
+Comparable tools remove a worktree by themselves only when it is clean or archived. Claude Code removes a clean worktree on exit. The Codex app deletes a managed worktree at the archive of its chat, after a snapshot. T3 Code has its cleanup off by default and never removes the worktree of an active session (runner spec, section 2).
 
 ### 5.17 Event triggers, later
 
