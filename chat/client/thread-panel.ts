@@ -382,6 +382,8 @@ export type ChangesPanel =
       list: ThreadChanges
       /** The text of an empty list. */
       empty: string
+      /** The last read failed: the list is from an earlier read. */
+      readFailed: boolean
     }
 
 const NO_FILES: ThreadChanges = { files: [], more: 0 }
@@ -425,9 +427,11 @@ export function changesPanel(
       base: null,
       list: NO_FILES,
       empty: NO_CHANGES,
+      readFailed: false,
     }
   }
   const { branch, uncommitted } = changes
+  const readFailed = changes.readFailed === true
   if (branch === undefined) {
     return {
       reading: false,
@@ -436,6 +440,7 @@ export function changesPanel(
       base: null,
       list: { files: uncommitted.files.map(fileOf), more: uncommitted.more },
       empty: NO_CHANGES,
+      readFailed,
     }
   }
   const view = picked ?? "branch"
@@ -451,6 +456,7 @@ export function changesPanel(
       view === "uncommitted" && branch.files.length > 0
         ? "Each change is committed."
         : NO_CHANGES,
+    readFailed,
   }
 }
 

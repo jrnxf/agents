@@ -1011,6 +1011,7 @@ export const placeChangesSchema = z.looseObject({
   filtered: z.array(z.string()).optional(),
   head: commitShaSchema.optional(),
   current: z.string().optional(),
+  readFailed: z.literal(true).optional(),
 })
 
 export const slashCommandSchema = z.looseObject({
