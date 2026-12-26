@@ -9,6 +9,7 @@ import {
   type AppSettings,
   type RunsOn,
 } from "@jrnxf/tiller/chat/client"
+import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import * as React from "react"
 
@@ -17,6 +18,7 @@ import {
   RUNS_ON_LABELS,
   useAppSettings,
 } from "@/api/new-thread-ports"
+import { repositoryImagesQuery } from "@/api/queries"
 import { type RepositoryRow } from "@/api/workspace-view"
 import { useRepositoryRows } from "@/app/repository-rows"
 import { PageHeader } from "@/components/page"
@@ -228,7 +230,13 @@ function Head() {
 }
 
 export function RepositoriesScreen() {
-  const { rows, settled, waits, images, imagesFailed } = useRepositoryRows()
+  const { rows, settled, waits } = useRepositoryRows()
+  // Only this screen needs Podman: each row shows its image placeholder
+  // until this read answers.
+  const { data: images, isError: imagesFailed } = useQuery({
+    ...repositoryImagesQuery,
+    enabled: readsHost,
+  })
   const settings = useAppSettings()
   function imageFor(row: RepositoryRow): ImageStatus {
     const key = row.repository?.toLowerCase()
@@ -237,7 +245,8 @@ export function RepositoriesScreen() {
     if (imagesFailed) return null
     return images === undefined ? undefined : (images[key] ?? { state: "none" })
   }
-  // The rows wait for each read, so none comes in under the owner's pointer.
+  // The rows wait for each read of them, so none comes in under the
+  // owner's pointer. The images do not hold them back.
   if (!settled) return <RepositoriesSkeleton />
   return (
     <div data-screen="repositories" className="flex h-full min-h-0 flex-col">

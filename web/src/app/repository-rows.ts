@@ -1,73 +1,63 @@
-// The rows of the Repositories screen, from the thread list and the three
-// reads of the host (desktop shell spec 5.12 and 5.13). The screen and the
-// count of its Workspace row both call `useRepositoryRows`, so the count is
-// the number of rows that the screen shows (issue 22).
+// The rows of the Repositories screen, from the thread list and two reads of
+// the host with no Podman (desktop shell spec 5.12 and 5.13). The screen and
+// the count of its Workspace row both call `useRepositoryRows`, so the count
+// is the number of rows that the screen shows (issue 22). The images of the
+// rows need Podman, so only the screen reads them, and a row shows its
+// image when that read answers.
 import { useQuery } from "@tanstack/react-query"
 import * as React from "react"
 
-import {
-  repositoryImagesQuery,
-  repositoryMarksQuery,
-  sidebarQuery,
-} from "@/api/queries"
+import { repositoryNamesQuery, sidebarQuery } from "@/api/queries"
 import { repositoryRows, type RepositoryRow } from "@/api/workspace-view"
 import { useThreadListSnapshot } from "@/app/thread-list"
 import { readsHost } from "@/lib/shell"
 
-import type { ApiProfileImage } from "@platform/http/api-types"
-
-const NO_WAITS: ReadonlySet<string> = new Set()
+const NO_WAITS: readonly string[] = []
 
 export type RepositoryRowsView = {
   rows: RepositoryRow[]
   /**
-   * The thread list and each read of the host settled (an answer or a
+   * The thread list and each read of the rows settled (an answer or a
    * failure), so the rows do not grow after this. With no host, the
    * thread list alone.
    */
   settled: boolean
-  /** The marks failed: the rows may miss a repository. */
+  /** The marks read failed and holds no answer: the rows may miss one. */
   marksFailed: boolean
   /** The lowercase repositories whose run profile waits for the owner. */
   waits: ReadonlySet<string>
-  /** The image of each lowercase repository. Undefined until it answers. */
-  images: Record<string, ApiProfileImage> | undefined
-  imagesFailed: boolean
 }
 
 export function useRepositoryRows(): RepositoryRowsView {
   const snapshot = useThreadListSnapshot()
-  const marks = useQuery({ ...repositoryMarksQuery, enabled: readsHost })
-  const images = useQuery({ ...repositoryImagesQuery, enabled: readsHost })
+  const names = useQuery({ ...repositoryNamesQuery, enabled: readsHost })
+  // The spelling of the host: the profile keys are lowercase there.
   const waitList = useQuery({
     ...sidebarQuery,
     enabled: readsHost,
-    select: (sidebar) =>
-      sidebar.profiles.map((need) => need.repository.toLowerCase()),
+    select: (sidebar) => sidebar.profiles.map((need) => need.repository),
   })
+  const waitNames = waitList.data ?? NO_WAITS
   const waits = React.useMemo(
-    () => (waitList.data === undefined ? NO_WAITS : new Set(waitList.data)),
-    [waitList.data],
+    () => new Set(waitNames.map((name) => name.toLowerCase())),
+    [waitNames],
   )
   const rows = React.useMemo(
     () =>
       repositoryRows(snapshot.groups, {
-        marks: (marks.data ?? []).map((mark) => mark.repository),
-        images: Object.keys(images.data ?? {}),
-        waits: [...waits],
+        marks: names.data?.marks ?? [],
+        waits: waitNames,
+        profiled: names.data?.profiled ?? [],
       }),
-    [snapshot.groups, marks.data, images.data, waits],
+    [snapshot.groups, names.data, waitNames],
   )
   // A read that is disabled stays pending, so with no host only the list
   // counts.
-  const hostSettled =
-    !readsHost || (!marks.isPending && !images.isPending && !waitList.isPending)
+  const hostSettled = !readsHost || (!names.isPending && !waitList.isPending)
   return {
     rows,
     settled: snapshot.loaded && hostSettled,
-    marksFailed: readsHost && marks.isError,
+    marksFailed: readsHost && names.isError && names.data === undefined,
     waits,
-    images: images.data,
-    imagesFailed: images.isError,
   }
 }

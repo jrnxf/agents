@@ -54,16 +54,14 @@ const shellReads = [
 ]
 
 // The marks of the repositories: repositoryMarksQuery. The Workspace screens
-// always read them and the repository images (repositoryImagesQuery), for
-// the count of the Repositories row of their sidebar (useRepositoryRows of
-// web/src/app/repository-rows.ts).
+// always read them, for the count of the Repositories row of their sidebar
+// (RepositoriesMeta of web/src/components/workspace/section-sidebar.tsx).
 // Another page reads them only for the mark of a repository that a thread
 // names, so they are no read of its first render while no thread names one.
 // The check counts any run that ever named a repository, also one the
 // sidebar no longer shows. A miss there costs an unused preload, never a
 // late read.
 const marksRead = "/api/repository-marks"
-const imagesRead = "/api/repository-marks?images=1"
 // The first segment of each Workspace screen, with the old links of
 // /agents and /machines.
 const workspaceScreens = new Set([
@@ -103,8 +101,10 @@ export async function pageReads(
   })
   // The phone approval page has no shell and loads its own data.
   if (first === "approve") return []
-  const workspace = first !== undefined && workspaceScreens.has(first)
-  const marks = workspace ? true : namesARepository(deps.db)
+  const marks =
+    first !== undefined && workspaceScreens.has(first)
+      ? true
+      : namesARepository(deps.db)
   const [page, named] = await Promise.all([
     // The run profile page of a repository: profileQuery of
     // web/src/api/queries.ts.
@@ -115,14 +115,7 @@ export async function pageReads(
       : readsOf(deps, first, second, rest.length),
     marks,
   ])
-  return [
-    ...new Set([
-      ...page,
-      ...shellReads,
-      ...(named ? [marksRead] : []),
-      ...(workspace ? [imagesRead] : []),
-    ]),
-  ]
+  return [...new Set([...page, ...shellReads, ...(named ? [marksRead] : [])])]
 }
 
 async function readsOf(
@@ -185,6 +178,7 @@ async function readsOf(
       machines: ["/api/machine", "/v1/runners/access"],
       // The old link of the Machines screen.
       machine: ["/api/machine", "/v1/runners/access"],
+      repositories: ["/api/repository-marks?images=1"],
       "known-issues": ["/api/findings?state=open,known,fixed&limit=500"],
       // The Devices group: devicesQuery of web/src/api/access.ts.
       settings: ["/v1/devices"],

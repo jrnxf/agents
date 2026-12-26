@@ -190,10 +190,10 @@ export type RepositoryRow = {
 export type HostRepositories = {
   /** The repositories with a mark (`/api/repository-marks`). */
   marks: readonly string[]
-  /** The repositories with a profile image (`?images=1`). */
-  images: readonly string[]
   /** The repositories whose run profile waits for the owner. */
   waits: readonly string[]
+  /** The repositories with an approved run profile (the same read). */
+  profiled: readonly string[]
 }
 
 /**
@@ -207,7 +207,7 @@ export function repositoryRows(
   groups: readonly ThreadGroup[],
   host: HostRepositories,
 ): RepositoryRow[] {
-  const hostRepositories = [...host.marks, ...host.images, ...host.waits]
+  const hostRepositories = [...host.marks, ...host.waits, ...host.profiled]
   const rows: RepositoryRow[] = groups.map((group) => {
     const repository = group.place.repository?.trim() ?? ""
     return {
