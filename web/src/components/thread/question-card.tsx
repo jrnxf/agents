@@ -40,6 +40,24 @@ function tabLabel(header: string, index: number): string {
   return text.length > 14 ? `${text.slice(0, 13)}…` : text
 }
 
+/**
+ * The control of a tab that takes focus when the owner's control leaves
+ * with the old tab. On a question, the picked option, or else the first
+ * one, as a radio group takes focus (WAI-ARIA radio group pattern), or
+ * the field of a text-only question. On the review, Send, or the first
+ * question with no answer while Send is off.
+ */
+function tabTarget(card: HTMLElement): HTMLElement | null {
+  const find = (selector: string) => card.querySelector<HTMLElement>(selector)
+  return (
+    find("[data-slot=question-option][data-on]") ??
+    find("[data-slot=question-option]") ??
+    find("[data-slot=question-own] input") ??
+    find("[data-question-send]:enabled") ??
+    find("[data-question-review]:not([data-done])")
+  )
+}
+
 /** A key of the card, as round 12 draws one: a raised hairline cap. */
 function Key({ children }: { children: React.ReactNode }) {
   return (
@@ -275,6 +293,28 @@ export function QuestionCardView({
       target?.focus({ preventScroll: true })
     }
   }, [textTab])
+
+  // Back on the second tab, a picked option and an arrow key from an
+  // option each take the focused control away with the old tab, and Next
+  // on the last question turns into a Send that may be off. Focus would
+  // then fall to the page, and Enter would do nothing. So a control of
+  // the new tab takes it. A control that stays (Next, Back past the
+  // second tab, a tab) keeps focus, and focus outside the card stays.
+  const shownTab = React.useRef(tab)
+  React.useEffect(() => {
+    if (shownTab.current === tab) return
+    shownTab.current = tab
+    const card = cardRef.current
+    const active = document.activeElement
+    if (card === null) return
+    const lost =
+      active === null ||
+      active === document.body ||
+      (card.contains(active) &&
+        (active.matches(":disabled") ||
+          (active instanceof HTMLElement && !active.checkVisibility())))
+    if (lost) tabTarget(card)?.focus({ preventScroll: true })
+  }, [tab])
 
   // The buttons cover the end of the scroll, so a focused option stops
   // above them and their 1rem fade: the scroll padding takes their height,
@@ -535,6 +575,11 @@ export function QuestionCardView({
                   <li key={q.question}>
                     <button
                       type="button"
+                      data-question-review
+                      data-done={
+                        draftText(drafts[index] ?? EMPTY_DRAFT) !== null ||
+                        undefined
+                      }
                       onClick={() => go(index)}
                       disabled={busy}
                       className="flex w-full flex-col rounded-lg border px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
@@ -590,6 +635,7 @@ export function QuestionCardView({
                 </Button>
               ) : (
                 <Button
+                  data-question-send
                   disabled={busy || answer === null}
                   onClick={() => send(drafts)}
                 >
