@@ -1,6 +1,6 @@
 # A removed runner
 
-Status: built in PR 967 (stacked on PR 951).
+Status: built in PR 967.
 
 Known gaps:
 
