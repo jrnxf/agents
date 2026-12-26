@@ -50,6 +50,7 @@ import {
 import { ThreadTurnView } from "./thread-turn"
 import { ownerOfState } from "@/api/hub-owner"
 import {
+  hubArchivedThreadsQuery,
   hubThreadsQuery,
   protocolArchivedThreadsQuery,
   protocolInfoQuery,
@@ -542,11 +543,9 @@ function placeOf(
   info: SourceInfo | null,
   ownerName?: string,
 ): string | null {
-  if (ownerName !== undefined && (info === null || runner !== info.id)) {
-    return ownerName
-  }
   if (info === null) return null
-  return runner === info.id ? "This Mac" : "Mac"
+  if (runner === info.id) return "This Mac"
+  return ownerName ?? "Mac"
 }
 
 /**
@@ -565,23 +564,36 @@ function useSummaryHead(threadId: string | undefined): TopBarHead | null {
     enabled: false,
   })
   const { data: hubLoaded } = useQuery({ ...hubThreadsQuery, enabled: false })
+  const { data: hubArchived } = useQuery({
+    ...hubArchivedThreadsQuery,
+    enabled: false,
+  })
   const { data: loadedInfo } = useQuery({
     ...protocolInfoQuery,
     enabled: false,
   })
   if (threadId === undefined) return null
-  const summary =
-    [...snapshot.all, ...snapshot.archived].find(
-      (one) => one.sourceKind !== "host" && one.summary.id === threadId,
-    )?.summary ??
-    [...(loaded ?? []), ...(archived ?? []), ...(hubLoaded ?? [])].find(
-      (one) => one.id === threadId,
-    )
+  const row = [...snapshot.all, ...snapshot.archived].find(
+    (one) => one.sourceKind !== "host" && one.summary.id === threadId,
+  )
+  const fromRunner = [...(loaded ?? []), ...(archived ?? [])].find(
+    (one) => one.id === threadId,
+  )
+  const fromHub = [...(hubLoaded ?? []), ...(hubArchived ?? [])].find(
+    (one) => one.id === threadId,
+  )
+  const summary = row?.summary ?? fromRunner ?? fromHub
   if (summary === undefined) return null
-  const info =
-    snapshot.sources.find((source) => source.config.kind === "runner")?.info ??
-    loadedInfo ??
-    null
+  // The same info as the view of its source, so the pill keeps its word.
+  const hub =
+    row === undefined ? fromRunner === undefined : row.sourceKind === "hub"
+  const info = hub
+    ? (snapshot.sources.find((source) => source.config.kind === "hub")?.info ??
+      null)
+    : (snapshot.sources.find((source) => source.config.kind === "runner")
+        ?.info ??
+      loadedInfo ??
+      null)
   return {
     title: summary.title ?? "New thread",
     repository: summary.place.repository,

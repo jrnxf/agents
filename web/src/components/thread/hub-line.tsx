@@ -46,7 +46,7 @@ export function HubLine({ threadId }: { threadId: string }) {
   const { log } = useThreadView()
   const snapshot = useThreadListSnapshot()
   const source = useHubSource()
-  const summaryOwner = snapshot.all.find(
+  const summaryOwner = [...snapshot.all, ...snapshot.archived].find(
     (thread) => thread.sourceKind === "hub" && thread.summary.id === threadId,
   )?.summary.owner
   const owner = ownerOfState(log.state) ?? summaryOwner ?? null

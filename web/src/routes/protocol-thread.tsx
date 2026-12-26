@@ -74,11 +74,12 @@ export function ProtocolThreadPage({
     ...(kind === "hub" ? hubThreadsQuery : protocolThreadsQuery),
     enabled: false,
   })
-  // The info of the runner of this Mac names the place ("This Mac"). A
-  // thread of the hub names its Mac by the owner of its copy, and the info
-  // of the hub stands in where no runner is.
+  // The info of the source of the thread: the runner of this Mac names the
+  // place ("This Mac"). A thread of the hub is never one of this Mac (the
+  // route opens those from the runner), so the info of the hub gives its
+  // capabilities, and the owner of its copy names its Mac.
   const info =
-    runner?.info ?? infoAtLoad ?? (kind === "hub" ? (own?.info ?? null) : null)
+    kind === "hub" ? (own?.info ?? null) : (runner?.info ?? infoAtLoad ?? null)
   // The default list leaves archived threads out (protocol 5.21). An
   // archived thread that the list does not hold follows the archived list
   // while it is open, so its panel has its own summary.
