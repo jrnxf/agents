@@ -898,7 +898,7 @@ declare module "@tanstack/history" {
     /** The new thread page puts the focus in its form (routes/new-thread). */
     startFocus?: boolean
     /**
-     * The new thread page opens with "No folder" picked (no-folder threads
+     * The new thread page opens with "No project" picked (no-folder threads
      * spec 4.1).
      */
     noFolder?: boolean

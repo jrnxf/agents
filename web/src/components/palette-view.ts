@@ -66,7 +66,7 @@ export const goToTable: readonly GoTo[] = [
   { ...newThreadPage, key: "new-thread" },
   {
     id: "new-thread-no-folder",
-    label: "New thread with no folder",
+    label: "New thread with no project",
     icon: SquareDashedIcon,
     key: "new-thread-no-folder",
     action: "new-thread-no-folder",

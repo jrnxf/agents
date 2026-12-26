@@ -24,16 +24,16 @@ export type RepositoryItem = {
   /** The repository, else the last part of the folder path. */
   label: string
   /**
-   * "No folder": the thread runs in an empty folder of its own, in the
+   * "No project": the thread runs in an empty folder of its own, in the
    * sandbox (no-folder threads spec 4.1). `folder` is then empty.
    */
   none?: true
 }
 
-/** The "No folder" item of the repository chip. */
+/** The "No project" item of the repository chip. */
 export const NO_FOLDER: RepositoryItem = {
   folder: "",
-  label: "No folder",
+  label: "No project",
   none: true,
 }
 
@@ -87,7 +87,7 @@ export function folderItem(folder: string): RepositoryItem {
 
 /**
  * The place of `thread.create` for an item: its folder, and no branch.
- * "No folder" has no folder and no repository.
+ * "No project" has no folder and no repository.
  */
 export function placeOf(item: RepositoryItem): ThreadPlace {
   if (item.none === true) return {}
@@ -102,7 +102,7 @@ export type SendStep = "trust" | "setup" | "start"
 /**
  * The first step of a Send. A folder that the owner does not trust gets the
  * trust step, then a setup script that the owner has not approved gets the
- * setup step. "No folder" has neither: the thread starts in an empty folder.
+ * setup step. "No project" has neither: the thread starts in an empty folder.
  */
 export function sendStep(
   item: RepositoryItem,

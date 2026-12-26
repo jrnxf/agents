@@ -73,7 +73,7 @@ export const keyTable = [
   {
     id: "new-thread-no-folder",
     chord: { key: "n", mod: true, alt: true },
-    action: "New thread with no folder",
+    action: "New thread with no project",
     places: ["anywhere"],
     menu: "new-thread-no-folder",
   },
