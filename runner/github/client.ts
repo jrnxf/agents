@@ -702,7 +702,7 @@ export function makeGithubClient(
         if (/no commits between/i.test(said)) {
           throw new GithubError(
             "failed",
-            "GitHub sees no commit of this branch ahead of the base. Commit your work, then call open again.",
+            "GitHub sees no commit of this branch ahead of the base. Commit your work, then try again.",
           )
         }
         throw new GithubError(failureOf(done))
