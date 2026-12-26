@@ -36,6 +36,8 @@ import {
 import { makeRepositories, type Repositories } from "../repositories/list"
 import { realFolder } from "../repositories/path"
 import { threadFolders, writerOf } from "../repositories/thread-folders"
+import { sweepSecrets } from "../secrets/files"
+import { makeSecretValues, type SecretValues } from "../secrets/values"
 import { openStore, type Store, type StoredSettings } from "../store/store"
 import { follow, type Follow, type FollowSource } from "../thread/follow"
 import {
@@ -84,6 +86,7 @@ import type {
   AutomationAccess,
   Caller,
   PullRequestAccess,
+  SecretAccess,
   ShowAccess,
   ThreadMode,
 } from "../tools/tool"
@@ -165,6 +168,11 @@ export type RunnerOptions = {
    * timer: the sweep at the start still runs.
    */
   sweepMs?: number
+  /**
+   * The live secret values (secret prompt spec 5.7). The tool server reads
+   * the same ones for its redact. With none, the core keeps its own.
+   */
+  secrets?: SecretValues
   /** The check of an ACP agent. A test passes a fake one. */
   checkAcpAgent?: CheckAcpAgent
   /**
@@ -304,6 +312,8 @@ export type Runner = {
   readonly shows: ShowAccess
   /** The automations for their tools, or null with no hub client. */
   readonly automations: AutomationAccess | null
+  /** The secret cards for `chat.request_secret` (secret prompt spec 5.3). */
+  readonly secrets: SecretAccess
   /** The attachment store: the bytes and their rows (runner spec 5.9). */
   readonly attachments: AttachmentStore
   /** The ACP agents of the owner, and their commands (spec 5.10). */
@@ -442,6 +452,10 @@ function insideOtherThread(
 }
 
 export function startRunner(options: RunnerOptions): Runner {
+  // A crash or a kill left these. No turn of an earlier process runs now,
+  // so each one goes before any thread opens (secret prompt spec 5.6).
+  sweepSecrets(options.folder)
+  const secretValues = options.secrets ?? makeSecretValues()
   // Private to the runner, not in a shared temp folder (runner spec 5.3).
   const records = join(options.folder, "shells")
   const processes = options.processes ?? makeSystemProcesses(records)
@@ -837,6 +851,7 @@ export function startRunner(options: RunnerOptions): Runner {
         ? {}
         : { worktreeRoot: options.worktreeRoot }),
       setupLogs: join(options.folder, "setup-logs"),
+      secrets: { data: options.folder, values: secretValues },
       makeDriver(input) {
         const driver = options.makeDriver({
           ...input,
@@ -1455,6 +1470,15 @@ export function startRunner(options: RunnerOptions): Runner {
         return Promise.reject(new Error("The thread has no turn that runs."))
       }
       return host.ask(turn, request)
+    },
+    secrets: {
+      ask(thread, turn, request, signal) {
+        const host = hosts.get(thread)
+        if (stopped || host === undefined || host.closed || host.deleting) {
+          return Promise.reject(new Error("The calling turn ended."))
+        }
+        return host.askSecret(turn, request, signal)
+      },
     },
     // The log id of a thread never changes after its create, so one read
     // of the rows serves each later call.
