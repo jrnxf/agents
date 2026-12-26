@@ -21,6 +21,7 @@ import {
   type ApprovalEvent,
   type ApprovalUpdateEvent,
   type ChatShowEvent,
+  type GitDraft,
   type Command,
   type Cut,
   type DeltaEvent,
@@ -301,6 +302,7 @@ export type ThreadHost = {
 
 /** What the owner can do when the turn ends, for a `turn_running` refusal. */
 const TURN_ENDS = {
+  "git.draft": "Draft when it ends.",
   "git.commit": "Commit when it ends.",
   "git.push": "Push when it ends.",
   "pr.create": "Create the pull request when it ends.",
@@ -322,6 +324,17 @@ export type HostOptions = {
     >,
     place: ThreadPlace,
   ) => Promise<Refusal | null>
+  /**
+   * Drafts the commit message or the pull request text of a `git.draft`
+   * (owner git spec 5.4). It never throws. Left out, `git.draft` is refused
+   * with `command_unknown`.
+   */
+  draft?: (
+    command: Extract<Command, { type: "git.draft" }>,
+    place: ThreadPlace,
+    /** Aborts the draft: a newer one replaced it, or the host closed. */
+    stop: AbortSignal,
+  ) => Promise<GitDraft>
   store: Store
   /**
    * The trust rule (runner spec 5.11). `thread.create` in a folder that it
@@ -1000,6 +1013,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   const changes = watchChanges()
   /** The owner pushes and pull requests that run, by command id. */
   const remoteGit = new Map<string, Promise<Receipt>>()
+  /** The last draft of the owner, in memory only (owner git spec 6.2.3). */
+  let gitDraft: GitDraft | null = null
+  // Stops the model call of the draft that runs, when a new one replaces it.
+  let draftStop: AbortController | null = null
   let closed = false
   let deleting = false
   let last: Promise<unknown> = Promise.resolve()
@@ -1446,6 +1463,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       queued: queueState.queued,
       ...changesField(),
       ...commandsField(),
+      ...(gitDraft === null ? {} : { gitDraft }),
     }
   }
 
@@ -1488,6 +1506,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt(): Promise<void> {
     closed = true
+    draftStop?.abort()
     tasks = []
     stopping.clear()
     pending = []
@@ -2053,6 +2072,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           : { command: command.id, state: "accepted" }
         return serial(async () => {
           keepReceipt(command, receipt)
+          dropUsedDraft(command.type, receipt)
           return receipt
         }).catch(() => receipt)
       })()
@@ -2066,6 +2086,76 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     const receipt: Receipt = final
       ? refused(command, final)
       : { command: command.id, state: "accepted" }
+    keepReceipt(command, receipt)
+    dropUsedDraft(command.type, receipt)
+    return receipt
+  }
+
+  /**
+   * An accepted commit or pull request used its draft: the state no longer
+   * carries the old text to each device.
+   */
+  function dropUsedDraft(type: Command["type"], receipt: Receipt) {
+    if (receipt.state !== "accepted" || gitDraft === null || closed) return
+    const used =
+      (type === "git.commit" && gitDraft.kind === "commit") ||
+      (type === "pr.create" && gitDraft.kind === "pr")
+    if (!used) return
+    draftStop?.abort()
+    gitDraft = null
+    emit({ type: "state", state: state() })
+  }
+
+  /**
+   * A draft of the owner (owner git spec 5.4). The model call runs outside
+   * the lane, for up to 15s, and holds no turn. `gitDraft` shows
+   * `drafting` at once, then `ready` or `failed`. A new draft replaces the
+   * last one, and the answer of a replaced one is dropped. The draft lives
+   * in memory (decision 6.2.3): a restart drops it.
+   */
+  function ownerDraft(
+    command: Extract<Command, { type: "git.draft" }>,
+  ): Receipt {
+    const draft = options.draft
+    const reason: Refusal | null =
+      draft === undefined
+        ? {
+            code: REFUSAL.commandUnknown,
+            message: `This runner does not know the command ${command.type}.`,
+          }
+        : queueState.turn !== null
+          ? {
+              code: REFUSAL.turnRunning,
+              message: `A turn runs. ${TURN_ENDS[command.type]}`,
+            }
+          : untrusted()
+    if (reason !== null || draft === undefined) {
+      const receipt = refused(
+        command,
+        reason ?? { code: REFUSAL.commandUnknown, message: "" },
+      )
+      keepReceipt(command, receipt)
+      return receipt
+    }
+    gitDraft = {
+      kind: command.kind,
+      command: command.id,
+      state: "drafting",
+      ...(command.kind === "commit" && command.paths !== undefined
+        ? { paths: command.paths }
+        : {}),
+    }
+    emit({ type: "state", state: state() })
+    draftStop?.abort()
+    const stop = new AbortController()
+    draftStop = stop
+    void draft(command, facts.place, stop.signal).then((done) => {
+      if (draftStop === stop) draftStop = null
+      if (closed || gitDraft?.command !== command.id) return
+      gitDraft = done
+      emit({ type: "state", state: state() })
+    })
+    const receipt: Receipt = { command: command.id, state: "accepted" }
     keepReceipt(command, receipt)
     return receipt
   }
@@ -2401,14 +2491,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return ownerGit(command)
       // The owner's git buttons (owner git issue 01): owner git issue 04
       // adds this handler.
-      case "git.draft": {
-        const receipt = refused(command, {
-          code: REFUSAL.commandUnknown,
-          message: `This runner does not know the command ${command.type}.`,
-        })
-        keepReceipt(command, receipt)
-        return receipt
-      }
+      case "git.draft":
+        return ownerDraft(command)
       case "thread.delete": {
         // The turn, the kept process group and each wait for an answer
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
