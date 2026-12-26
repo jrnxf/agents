@@ -1,6 +1,6 @@
 # The line count follows a swapped link, or waits on a FIFO
 
-Status: done in the pull request of the branch `fix/count-file-nofollow`. Measured on main 28ed344b1 before the fix: with a loop that swaps the file for a link by rename, 25 of 151 reads showed the line count of the target outside the work tree. With a FIFO, the first read never ended. After the fix: 0 of 183 and 0 of 193, and no read waits. `countFile` opens with `O_NOFOLLOW | O_NONBLOCK` and counts only a regular file. `unreadable` drops its link branch (step 4, first choice). Found in the review of PR 826.
+Status: done in PR 984. Measured on main 28ed344b1 before the fix: with a loop that swaps the file for a link by rename, 25 of 151 reads showed the line count of the target outside the work tree. With a FIFO, the first read never ended. After the fix: 0 of 183 and 0 of 193, and no read waits. `countFile` opens with `O_NOFOLLOW | O_NONBLOCK` and counts only a regular file. `unreadable` drops its link branch (step 4, first choice). Found in the review of PR 826.
 
 Spec: [the thread protocol](../spec.md), section 5.3, "The changes of the place". The fields are `added`, `removed` and `uncounted`.
 
