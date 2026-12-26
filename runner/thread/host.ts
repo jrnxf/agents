@@ -330,8 +330,9 @@ export type ThreadHost = {
   automation(turn: string, event: AutomationLinkEvent): Promise<boolean>
   /**
    * The words of the owner that the newest turn works on, or null when
-   * something else started it. A turn with no message of its own, such as a resumed turn or
-   * the turn of a task that ended, goes on with the message before it.
+   * something else started it. A turn with no message of its own, such as a
+   * resumed turn or the turn of a task that ended, goes on with the message
+   * before it.
    */
   asked(): OwnerWords | null
   mergeCancelled(number: number): Promise<void>

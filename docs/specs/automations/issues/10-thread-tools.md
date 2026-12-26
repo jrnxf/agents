@@ -1,6 +1,6 @@
 # The thread tools
 
-Status: built in PR PRNUM. Changed from the plan:
+Status: built in PR 1058. Changed from the plan:
 
 - Each tool that takes a time has an optional input `timeZone`, for a zone or a city that the owner named. Without it, an older app that sends no zone could never make a reminder: the sentence of the spec tells the agent to ask, and the answer had no place to go.
 - A `change` with a new time keeps the zone of the automation. When the device is in another zone, the tool asks for `timeZone`, so "make it 10" never moves a Paris time to New York.

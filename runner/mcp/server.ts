@@ -2,7 +2,8 @@
 // `Bun.serve` on 127.0.0.1 at a port that the system picks, with one MCP path
 // for each name of `TOOL_SERVERS`: `/mcp/thread`, `/mcp/pr`, `/mcp/chat`
 // (runner spec 5.10) and `/mcp/automations` (automations spec 5.12), which
-// needs a hub. Each request carries the bearer token of one thread, so the server keeps no MCP session: each request gets a new
+// needs a hub. Each request carries the bearer token of one thread, so the
+// server keeps no MCP session: each request gets a new
 // MCP server and a new stateless transport, as the MCP SDK 1.32.2 asks ("a
 // stateless transport cannot be reused across requests").
 //
