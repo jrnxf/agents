@@ -2,7 +2,7 @@
 
 Status: fixed. Found in the review of PR 860.
 
-The row does not read the wake of the list store. Its state label ("Failed" once a limit reset) reads the shared clock of the list cells (`useClockValue`, `web/src/lib/clock.ts`), which reads the time each second. So the open thread now passes a wake on that same clock: `useRunnerNow` reads the last wake that passed on it, and its own timer ticks the clock at the wake. A live tick of the view stays before a wake until the clock passes it. A wake is now checked on the clock of the browser, as the list checks it, not on the clock of the runner.
+The row does not read the wake of the list store. Its state label ("Failed" once a limit reset) reads the shared clock of the list cells (`useClockValue`, `web/src/lib/clock.ts`), which reads the time each second. So the open thread now passes a wake on that same clock: `useRunnerNow` reads the last wake that passed on it, and its own timer ticks the clock at the wake. A live tick of the view stays before a wake until the clock passes it. The view still checks a wake on the clock of the runner (browser time plus the offset), so with an offset the two still change that far apart, as before. The row has no offset to use.
 
 Measured in the real UI (Vite dev build, fake thread source, the limit thread "Group the results by club", Playwright `page.clock.setSystemTime` 5s past the reset, which fires no timer), counted per animation frame:
 

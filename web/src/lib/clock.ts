@@ -34,9 +34,9 @@ const clock = (() => {
 })()
 
 /**
- * Reads the time now at once, for each cell of the clock. A view whose
- * wake comes between two seconds calls it, so the rows and the view
- * change in the same frame.
+ * Reads the time now at once, for each listener of the clock: each cell
+ * that reads it renders again. A view whose wake comes between two seconds
+ * calls it, so the rows and the view change in the same frame.
  */
 export function tickClock() {
   clock.tick()

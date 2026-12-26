@@ -145,11 +145,13 @@ const MAX_TIMEOUT_MS = 2_147_483_647
 
 /**
  * The time now on the clock of the runner. It ticks while `live`, and at
- * each time of `wakes` after now.
+ * each time of `wakes` (on the clock of the runner) after now.
  *
- * A wake passes on the clock of the thread list (`web/src/lib/clock.ts`),
- * so the open thread and its row change in the same frame. The timer here
- * ticks that clock at the wake.
+ * A wake passes at a tick of the shared clock of the list cells
+ * (`web/src/lib/clock.ts`), and the timer here ticks that clock at the
+ * wake. So the open thread and its row change in the same frame when the
+ * two clocks agree. Near a wake the time is held: before it until that
+ * clock passes it, and at least at it once passed.
  */
 function useRunnerNow(
   live: boolean,
@@ -162,9 +164,9 @@ function useRunnerNow(
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [live])
-  // The last wake that passed on the clock of the list, or null.
+  // The last wake that passed at a tick of the shared clock, or null.
   const passed = useClockValue(
-    (at) => wakes.findLast((wake) => wake <= at) ?? null,
+    (at) => wakes.findLast((wake) => wake <= at + offsetMs) ?? null,
     wakes.length > 0,
   )
   const wake = wakes.find((at) => passed === null || at > passed)
@@ -176,16 +178,17 @@ function useRunnerNow(
     // list, which reads the time each second.
     let timer: ReturnType<typeof setTimeout> | undefined
     const arm = () => {
-      const left = wake - Date.now()
+      const left = wake - offsetMs - Date.now()
       if (left < 0) tickClock()
       else timer = setTimeout(arm, Math.min(left + 1, MAX_TIMEOUT_MS))
     }
     arm()
     return () => clearTimeout(timer)
-  }, [wake])
+  }, [wake, offsetMs])
   const at = Math.max(now + offsetMs, passed ?? 0)
-  // Until the clock of the list passes the next wake, the view stays before
-  // it: a tick of `live` must not show it a frame before the row does.
+  // Until the shared clock passes the next wake, the view stays before it:
+  // a tick of `live` must not show it a frame before the row does. The
+  // timer above ticks that clock at the wake, so the hold is short.
   return wake === undefined ? at : Math.min(at, wake - 1)
 }
 
