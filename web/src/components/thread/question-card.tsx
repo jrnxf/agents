@@ -250,6 +250,7 @@ export function QuestionCardView({
   const busy = pending !== null
   const inputRef = React.useRef<HTMLInputElement>(null)
   const cardRef = React.useRef<HTMLElement>(null)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
   const review = many && tab === questions.length
   const item = review ? undefined : questions[tab]
   const draft = drafts[tab] ?? EMPTY_DRAFT
@@ -275,6 +276,21 @@ export function QuestionCardView({
     }
   }, [textTab])
 
+  // The buttons cover the end of the scroll, so a focused option stops
+  // above them and their 1rem fade: the scroll padding takes their height,
+  // which grows when the row wraps.
+  const observeActions = React.useCallback((row: HTMLDivElement | null) => {
+    const viewport = row?.closest<HTMLElement>(
+      "[data-slot=scroll-area-viewport]",
+    )
+    if (row === null || viewport === null || viewport === undefined) return
+    const observer = new ResizeObserver(() => {
+      viewport.style.setProperty("--actions-height", `${row.offsetHeight}px`)
+    })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [])
+
   const setDraft = (index: number, next: QuestionDraft) =>
     setDrafts((all) => all.map((d, i) => (i === index ? next : d)))
 
@@ -285,7 +301,15 @@ export function QuestionCardView({
 
   const go = (next: number) => {
     const last = many ? questions.length : 0
-    setTab(Math.max(0, Math.min(last, next)))
+    const to = Math.max(0, Math.min(last, next))
+    if (to === tab) return
+    // A new tab starts at its top, so its title and the tabs show: the old
+    // tab's scroll would hold them above the card.
+    const viewport = scrollRef.current?.querySelector<HTMLElement>(
+      "[data-slot=scroll-area-viewport]",
+    )
+    if (viewport) viewport.scrollTop = 0
+    setTab(to)
   }
 
   const pick = (label: string) => {
@@ -397,13 +421,16 @@ export function QuestionCardView({
         aria-label="Question"
         // The card takes at most half of a tall window, and not less than
         // 29rem. The clip holds the scroll thumb, which is a frame late to
-        // size when the text starts to overflow.
-        className="flex max-h-[max(50dvh,29rem)] min-h-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs outline-none"
+        // size when the text starts to overflow. The clip also hides the
+        // ring of the scroller, a Tab stop when the text overflows, so the
+        // card draws that ring.
+        className="flex max-h-[max(50dvh,29rem)] min-h-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs outline-none has-[[data-slot=scroll-area-viewport]:focus-visible]:ring-3 has-[[data-slot=scroll-area-viewport]:focus-visible]:ring-ring/50"
       >
         {/* One scroller for the head, the tabs and the body. The gutter
             keeps the bar off the buttons. */}
         <ScrollArea
-          className="group/question h-auto"
+          ref={scrollRef}
+          className="group/question h-auto [&>[data-slot=scroll-area-viewport]]:scroll-pb-[calc(var(--actions-height)+1rem)]"
           data-slot="question-scroll"
           scrollbarGutter
         >
@@ -416,7 +443,12 @@ export function QuestionCardView({
             >
               <CircleHelpIcon className="size-4" />
             </span>
-            <span className="min-w-0 flex-1 basis-16">
+            <span
+              // The keys wrap under the title before the title drops below
+              // 10rem, but on a card narrower than that the title stays
+              // beside the icon (1.75rem and the 0.625rem gap).
+              className="min-w-0 flex-1 basis-[min(10rem,calc(100%-2.375rem))]"
+            >
               <span className="block text-xs text-muted-foreground">
                 {many ? `${questions.length} questions` : "Question"}
               </span>
@@ -526,16 +558,20 @@ export function QuestionCardView({
           </div>
           {actions && (
             <div
+              ref={observeActions}
               data-slot="question-actions"
               // The buttons stay at the end of the card while its text
               // scrolls, with the card padding under them for their ring. A
-              // fade above them shows that more text is under them.
-              className="sticky bottom-0 flex items-center gap-2 bg-card px-3.5 pt-3 pb-3.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-linear-to-t before:from-card before:opacity-0 group-data-overflow-y-end/question:before:opacity-100"
+              // fade above them shows that more text is under them. On a
+              // narrow card Send goes under Back.
+              className="sticky bottom-0 flex flex-wrap items-center justify-end gap-2 bg-card px-3.5 pt-3 pb-3.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-linear-to-t before:from-card before:opacity-0 group-data-overflow-y-end/question:before:opacity-100"
             >
-              {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale */}
-              <span className="flex-1 text-[12.5px] text-muted-foreground num">
-                {many && !review ? `${tab + 1} of ${questions.length}` : ""}
-              </span>
+              {many && !review && (
+                // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale
+                <span className="mr-auto text-[12.5px] text-muted-foreground num">
+                  {`${tab + 1} of ${questions.length}`}
+                </span>
+              )}
               {many && tab > 0 && (
                 <Button
                   variant="outline"
