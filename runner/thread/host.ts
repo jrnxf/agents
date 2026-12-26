@@ -20,7 +20,9 @@ import {
   type AttachmentRef,
   type ApprovalEvent,
   type ApprovalUpdateEvent,
+  type AutomationFrom,
   type AutomationLinkEvent,
+  type AutomationNoteEvent,
   type ChatShowEvent,
   type GitDraft,
   type Command,
@@ -58,6 +60,7 @@ import {
   WORKTREE_FAILED,
   emptySummaryFold,
   firstLine,
+  isAutomationFrom,
   isDeviceFrom,
   lastTurnFailed,
   movesThread,
@@ -184,6 +187,11 @@ export type MakeDriver = (input: {
    * folder only while the folder has a mark.
    */
   trusted: () => boolean
+  /**
+   * The automation whose message started the turn that runs or starts now,
+   * or null (automations spec 5.7). The tools of the turn depend on it.
+   */
+  automation: () => AutomationFrom | null
 }) => Driver
 
 /** What a reader of the thread gets, in the order of the changes. */
@@ -329,12 +337,24 @@ export type ThreadHost = {
    */
   automation(turn: string, event: AutomationLinkEvent): Promise<boolean>
   /**
+   * Writes the `automation.note` entry of a tool call in its turn
+   * (automations spec 5.8). False when that turn no longer runs, or when it
+   * is no part of the run (`runTurn`): the hub reads the note at the end of
+   * the run, so a later one would be lost.
+   */
+  note(turn: string, event: AutomationNoteEvent): Promise<boolean>
+  /**
    * The words of the owner that the newest turn works on, or null when
    * something else started it. A turn with no message of its own, such as a
    * resumed turn or the turn of a task that ended, goes on with the message
    * before it.
    */
   asked(): OwnerWords | null
+  /**
+   * The automation whose message started the newest turn, or null. A turn
+   * with no message of its own keeps the one before it, as `asked` does.
+   */
+  startedBy(): AutomationFrom | null
   mergeCancelled(number: number): Promise<void>
   /**
    * Stops the host and the turn of its driver, then waits for the jobs of
@@ -638,6 +658,14 @@ type Facts = {
    * No words when each message of that turn came from another sender.
    */
   asked: { turn: string | undefined; words: OwnerWords | null }
+  /** The automation that sent the last message, or null. */
+  startedBy: AutomationFrom | null
+  /**
+   * The turn of the run of an automation that the hub still follows, or null.
+   * A resume goes on with it. A retry of the owner and a turn that a
+   * background task starts are no part of the run.
+   */
+  runTurn: string | null
 }
 
 /** `mode` is the widest mode of the turn, as `ownerMode` is of the thread. */
@@ -676,6 +704,8 @@ function emptyFacts(): Facts {
     freshWaits: false,
     turnOptions: null,
     asked: { turn: undefined, words: null },
+    startedBy: null,
+    runTurn: null,
   }
 }
 
@@ -711,6 +741,11 @@ function keepAsked(
   } else if (facts.asked.turn !== turn) {
     facts.asked = { turn, words: null }
   }
+}
+
+/** The automation of a message, or null for each other sender. */
+function automationOf(from: MessageFrom | undefined): AutomationFrom | null {
+  return from !== undefined && isAutomationFrom(from) ? from : null
 }
 
 function observe(facts: Facts, entry: Entry, thread: string) {
@@ -765,6 +800,9 @@ function observe(facts: Facts, entry: Entry, thread: string) {
       if (event.resumed && facts.turnOptions !== null && turn !== undefined) {
         facts.turnOptions.turn = turn
       }
+      if (event.resumed && facts.runTurn !== null && turn !== undefined) {
+        facts.runTurn = turn
+      }
       return
     case "result":
       if (
@@ -772,6 +810,9 @@ function observe(facts: Facts, entry: Entry, thread: string) {
         event.subtype !== RESTART_SUBTYPE.resume
       ) {
         facts.turnOptions = null
+      }
+      if (facts.runTurn === turn && event.subtype !== RESTART_SUBTYPE.resume) {
+        facts.runTurn = null
       }
       if (OWNER_WAITS.has(event.subtype)) facts.ownerWaitSeq = entry.seq
       return
@@ -788,6 +829,12 @@ function observe(facts: Facts, entry: Entry, thread: string) {
       }
       keepAsked(facts, turn, event)
       facts.lastFrom = event.from
+      facts.startedBy = automationOf(event.from)
+      // The id of the run is the id of its command. A retry has another one.
+      facts.runTurn =
+        facts.startedBy !== null && event.command === facts.startedBy.run
+          ? (turn ?? null)
+          : null
       facts.lastSetup = setupOf(event)
       facts.freshWaits = event.session === "fresh"
       facts.turnOptions = ownOptions(turn, event.options)
@@ -1448,6 +1495,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         data: (saved?.data as DriverData | null | undefined) ?? null,
         settings: settingsNow,
         trusted: folderTrusted,
+        automation: () => facts.startedBy,
       })
       unavailable = undefined
     } catch (error) {
@@ -2059,7 +2107,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // turn once, so nothing would stop it (issue 07, item 1).
       // A queued message starts its turn after the command that sent it,
       // so the trust check runs again here (runner spec 5.11).
-      start: async (turn, message, setup) => {
+      start: async (turn, message, setup, from) => {
         if (closed) throw new HostStopped(thread)
         const draft = await withCopies(message)
         if (closed) throw new HostStopped(thread)
@@ -2078,13 +2126,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // Again, now that the folder of the worktree exists.
         const after = untrusted()
         if (after !== null) throw new StartRefused(after, trustResult(after))
-        // The driver reads its options as it starts the turn.
-        const before = facts.turnOptions
+        // The driver reads its options and its tools as it starts the turn.
+        const { turnOptions: before, startedBy } = facts
         facts.turnOptions = ownOptions(turn, setup.options)
+        facts.startedBy = automationOf(from)
         try {
           return await needDriver().start(turn, draft, setup)
         } catch (error) {
           facts.turnOptions = before
+          facts.startedBy = startedBy
           throw error
         }
       },
@@ -3556,6 +3606,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       // before that gets the approval card, never the plan deny.
       settings: settingsNow,
       trusted: folderTrusted,
+      automation: () => facts.startedBy,
     })
     // A create with no mode takes the default mode of the provider, and
     // `thread.start` holds the mode that the thread took (protocol 5.20).
@@ -3934,7 +3985,15 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         commit({}, [append(turn, event)])
         return true
       }),
+    note: (turn, event) =>
+      serial(async () => {
+        if (queueState.turn !== turn || !turnIsLive(turn)) return false
+        if (facts.runTurn !== turn) return false
+        commit({}, [append(turn, event)])
+        return true
+      }),
     asked: () => facts.asked.words,
+    startedBy: () => facts.startedBy,
     link: (event, read) =>
       serial(async () => {
         // GitHub names a repository in any case: the row keeps one form.
