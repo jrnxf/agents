@@ -183,32 +183,34 @@ export function RowStatus({
     statusKey(thinStatusOf(thread.summary, openCard, now)),
   )
   const status = statusOfKey(key)
-  if (status === null) return null
   // The commands of the thread that wait in the mailbox of the hub, next to
-  // the state (hub copy spec 5.8): "1 waiting".
+  // the state (hub copy spec 5.8): "1 waiting". It shows for an ended thread
+  // too, which has no state text.
   const waiting = thread.summary.mailboxWaiting ?? 0
+  if (status === null && waiting === 0) return null
+  const stateText = status !== null && (status.ring || status.text !== "")
   return (
     <span
       data-slot="row-status"
-      data-state={status.state}
+      data-state={status?.state ?? "ended"}
       className={cn(
         "ml-auto flex shrink-0 items-center gap-1 meta-size num",
-        statusTone[status.state],
+        status === null ? "text-muted-foreground" : statusTone[status.state],
       )}
     >
       {waiting > 0 && (
         <span data-slot="row-mailbox" className="text-muted-foreground">
           {waiting} waiting
-          {(status.ring || status.text !== "") && <span aria-hidden> ·</span>}
+          {stateText && <span aria-hidden> ·</span>}
         </span>
       )}
-      {status.ring && (
+      {status?.ring === true && (
         <span
           aria-hidden
           className="size-2.5 shrink-0 animate-spin-slow status-ring motion-reduce:animate-none"
         />
       )}
-      {status.text}
+      {status?.text}
     </span>
   )
 }

@@ -8,8 +8,10 @@
 import {
   mailboxCommandSchema,
   threadOwnerSchema,
+  isDeviceFrom,
   type MailboxCommand,
   type MessageFrom,
+  type ThreadOwner,
   type QueuedDraft,
   type Refusal,
 } from "../protocol"
@@ -83,7 +85,15 @@ export function runnerNameOf(state: unknown): string | null {
   const parsed = threadOwnerSchema.safeParse(
     (state as { owner?: unknown }).owner,
   )
-  const name = parsed.success ? parsed.data.name?.trim() : undefined
+  return parsed.success ? ownerNameOf(parsed.data) : null
+}
+
+/**
+ * The name of a runner as the hub gives it, trimmed. Null for none or a
+ * blank name, so the line says "the Mac" and never "Taken by ".
+ */
+export function ownerNameOf(owner: ThreadOwner | undefined): string | null {
+  const name = owner?.name?.trim()
   return name === undefined || name === "" ? null : name
 }
 
@@ -93,12 +103,10 @@ export function runnerNameOf(state: unknown): string | null {
  * other sender: the Mac itself, a thread or the watch of a pull request.
  */
 export function fromDeviceText(from: MessageFrom | undefined): string | null {
-  if (from === undefined || from.kind !== "device") return null
-  const { client, name } = from as { client?: unknown; name?: unknown }
-  if (client === "phone-app") return "From your phone"
-  return typeof name === "string" && name.trim() !== ""
-    ? `From ${name.trim()}`
-    : "From another device"
+  if (from === undefined || !isDeviceFrom(from)) return null
+  if (from.client === "phone-app") return "From your phone"
+  const name = from.name.trim()
+  return name === "" ? "From another device" : `From ${name}`
 }
 
 /**
@@ -209,17 +217,20 @@ export type OtherWaiting = {
  * The messages that another device sent and that wait in the mailbox of the
  * hub (hub copy spec 5.8): the screen shows each one as pending, with "From
  * your phone", its age and "Take back". A command of this device has its own
- * line (`deliveryOf`), so it is left out.
+ * line (`deliveryOf`), so it is left out: `own` holds the ids of the commands
+ * that this device kept and of those on their way. A frame can list a
+ * command before the answer of its send comes back, so the kept ids alone
+ * miss it.
  */
 export function otherWaitingOf(
   mailbox: readonly MailboxCommand[],
-  sent: readonly SentCommand[],
+  own: ReadonlySet<string>,
   name: string | null,
 ): OtherWaiting[] {
   return mailbox.flatMap((held): OtherWaiting[] => {
     const { command } = held
     if (held.state !== "waiting" || command.type !== "message.send") return []
-    if (sent.some((s) => s.command === command.id)) return []
+    if (own.has(command.id)) return []
     const from = fromDeviceText(command.from)
     return [
       {

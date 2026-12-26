@@ -9,6 +9,7 @@ import {
   causeOf,
   foldTurn,
   fromSdkName,
+  isDeviceFrom,
   prLinkEventSchema,
   prMergeCancelledEventSchema,
   replayQuestions,
@@ -285,13 +286,14 @@ function isUserMessage(event: SessionEvent): event is UserMessageEvent {
 /**
  * Who sent a message, or null for the owner. A message with any `from` is
  * a notice: a kind that this app does not know never reads as the owner's.
- * The one exception is the `device` kind: the owner sent it from one of
- * their devices through the hub, so it is the owner's message, with "From
- * your phone" (hub copy spec 6.1.4).
+ * The one exception is a whole `device` sender: the owner sent it from one
+ * of their devices through the hub, so it is the owner's message, with
+ * "From your phone" (hub copy spec 6.1.4). A `device` kind with a field
+ * missing stays a notice.
  */
 export function noticeFromOf(message: UserMessageEvent): NoticeFrom | null {
   const from = message.from
-  if (from === undefined || from.kind === "device") return null
+  if (from === undefined || isDeviceFrom(from)) return null
   if (from.kind === "thread" && "thread" in from) {
     return { kind: "thread", thread: String(from.thread) }
   }

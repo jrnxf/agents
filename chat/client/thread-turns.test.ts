@@ -1567,7 +1567,7 @@ describe("the child steps", () => {
     ])
   })
 
-  test("a message from the phone shows as a notice on the Mac", () => {
+  test("a message from the phone shows as the owner's message, with its device", () => {
     const from = {
       kind: "device",
       device: "d7c1a2b3-4e5f-4a6b-8c7d-9e0f1a2b3c4d",

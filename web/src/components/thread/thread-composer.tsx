@@ -235,9 +235,6 @@ export function ThreadComposer({
   const mailbox = React.useMemo(() => mailboxOf(state), [state])
   // "Studio Mac" in the line, from `owner.name` of the hub, else "the Mac".
   const runnerName = runnerNameOf(state)
-  // The messages of the other devices that wait in the mailbox (hub copy
-  // spec 5.8): pending, with the device, the age and "Take back".
-  const othersWaiting = otherWaitingOf(mailbox, sentCommands, runnerName)
   // The ids as one string, so a new frame with the same ids does not write.
   const listed = mailbox
     .map((m) => m.command.id)
@@ -272,6 +269,19 @@ export function ThreadComposer({
     ...restored,
     ...outgoing.filter((o) => !landed.includes(o)),
   ].filter((o) => !outgoingLanded(o, log.entries, state))
+  // The messages of the other devices that wait in the mailbox (hub copy
+  // spec 5.8): pending, with the device, the age and "Take back". A command
+  // of this device is left out, also one on its way that a frame lists
+  // before the answer of its send.
+  const othersWaiting = otherWaitingOf(
+    mailbox,
+    new Set([
+      ...sentCommands.map((s) => s.command),
+      ...outgoing.map((o) => o.command.id),
+      ...shown.map((o) => o.command.id),
+    ]),
+    runnerName,
+  )
   const [takingBack, setTakingBack] = React.useState<string | null>(null)
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})

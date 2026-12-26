@@ -9,6 +9,7 @@ import {
   deliveryOf,
   formatDuration,
   fromDeviceText,
+  ownerNameOf,
   formatLiveDuration,
   formatStepDuration,
   isFileId,
@@ -42,9 +43,8 @@ import {
   HourglassIcon,
   ListChecksIcon,
   MessageSquareTextIcon,
-  MonitorIcon,
+  MonitorSmartphoneIcon,
   SearchIcon,
-  SmartphoneIcon,
   SparklesIcon,
   TerminalIcon,
   Trash2Icon,
@@ -589,7 +589,7 @@ function MessageLine({
   const from = fromDeviceText(message.from)
   if (own !== undefined && entries !== null) {
     const name =
-      threadId === null ? null : (summaries.get(threadId)?.owner?.name ?? null)
+      threadId === null ? null : ownerNameOf(summaries.get(threadId)?.owner)
     const delivery = deliveryOf(own, { mailbox: [], queued: [], entries, name })
     return (
       <DeliveryLine
@@ -600,16 +600,14 @@ function MessageLine({
     )
   }
   if (from === null) return null
-  const Icon =
-    (message.from as { client?: unknown } | undefined)?.client === "phone-app"
-      ? SmartphoneIcon
-      : MonitorIcon
   return (
     <p
       data-slot="thread-from"
       className="-mt-2 flex items-center gap-1.25 self-end meta-size text-muted-foreground"
     >
-      <Icon aria-hidden className="size-2.75 shrink-0" />
+      {/* One mark for each kind of device: the client does not tell a
+          phone browser from a desktop one. */}
+      <MonitorSmartphoneIcon aria-hidden className="size-2.75 shrink-0" />
       <span className="min-w-0">{from}</span>
     </p>
   )

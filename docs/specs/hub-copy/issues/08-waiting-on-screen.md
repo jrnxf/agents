@@ -2,7 +2,11 @@
 
 Status: built in PR 951.
 
-Gap: the list row shows "1 waiting" next to the age of the state, not the age of the oldest waiting command. The summary gives only the count (`mailboxWaiting`). The age in the list needs one more summary field on the hub.
+Known gaps:
+
+- The list row shows "1 waiting" next to the age of the state, not the age of the oldest waiting command. The summary gives only the count (`mailboxWaiting`). The age in the list needs one more summary field on the hub.
+- When another device takes back a command, the line on the device that sent it reads "Sent to <Mac>" for good. `deliveryOf` reads a listed command that left the mailbox with no `DELETE` of this device as accepted. A real fix needs the hub to tell the sender, for example with a taken-back mark.
+- The list count counts each waiting command (also a `turn.cancel` or an `option.set`), while the thread shows only waiting messages. Spec 5.8 says "1 waiting" counts the commands of the thread that wait (`mailboxWaiting`), so the list follows the spec, and the thread shows fewer.
 
 Wave 4. Spec: [the hub copy and the mailbox](../spec.md), sections 5.8 ("How the owner sees a waiting command") and 5.12, rule 5, and the owner's pick 6.1.4.
 
