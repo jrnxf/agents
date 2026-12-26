@@ -52,6 +52,8 @@ export function fakeMirrors(
         const text = options.files?.[path]
         return text === undefined ? null : new TextEncoder().encode(text)
       }),
+    exists: async (_repository, _commit, paths) =>
+      paths.map((path) => options.files?.[path] !== undefined),
     forget: async () => 0,
     head: async () => "f".repeat(40),
     skills: async () =>
