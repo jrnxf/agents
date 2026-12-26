@@ -1,6 +1,6 @@
 # Send is on during the reopen hold, and the runner refuses the message
 
-Status: built in PR PRNUM. Found in the review of PR 843. The owner picked option 1 on 2026-12-26.
+Status: built in PR 1032. Found in the review of PR 843. The owner picked option 1 on 2026-12-26.
 
 Spec: [the runner](../spec.md), section 5.5, the restart rule, and section 6, a cancel and the queue.
 
