@@ -485,6 +485,7 @@ export function startServer(options: ServerOptions): HttpServer {
   // over 250ms costs only the preload.
   const readsOfPage = async (
     pathname: string,
+    search: string,
     session: string | null,
     credentials: CredentialCheck,
   ): Promise<string[]> => {
@@ -493,7 +494,9 @@ export function startServer(options: ServerOptions): HttpServer {
     if (session === null) return []
     const reads = async () => {
       const credential = await credentials(session)
-      return credential?.kind === "device" ? pageReads(deps, pathname) : []
+      return credential?.kind === "device"
+        ? pageReads(deps, pathname, search)
+        : []
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<string[]>((resolve) => {
@@ -575,7 +578,8 @@ export function startServer(options: ServerOptions): HttpServer {
         staticRoot,
         url.pathname,
         request.headers.get("Accept-Encoding"),
-        (pathname) => readsOfPage(pathname, sessionOf(request), credentials),
+        (pathname) =>
+          readsOfPage(pathname, url.search, sessionOf(request), credentials),
       )) ?? errorResponse(notFound())
     )
   }

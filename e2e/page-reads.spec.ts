@@ -53,6 +53,9 @@ test("a cold load of each page reads only what its Link header names", async ({
     "/repositories",
     "/known-issues",
     "/settings",
+    "/?settings=general",
+    "/?settings=devices",
+    "/agents?settings=notifications",
     ...Object.keys(moved),
   ]
   const unnamed: Record<string, string[]> = {}

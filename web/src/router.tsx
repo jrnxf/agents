@@ -12,8 +12,6 @@ import {
 } from "@tanstack/react-router"
 import * as React from "react"
 
-import { devicesQuery } from "@/api/access"
-import { loadAcpAgents } from "@/api/acp-agents"
 import { ApiRequestError, signinGate } from "@/api/client"
 import { feedQueryOf } from "@/api/feed-view"
 import { filterOfSearch, parseFindingSearch } from "@/api/findings-view"
@@ -41,7 +39,6 @@ import {
   queryClient,
   recentQuery,
   repositoriesQuery,
-  repositoryMarksQuery,
   runQuery,
   remindersQuery,
   scheduleQuery,
@@ -63,7 +60,6 @@ import {
   TicketsScreenSkeleton,
 } from "@/app/skeletons"
 import { useOpenHandoffOnce } from "@/components/handoff-dialog"
-import { pushKeyQuery } from "@/components/notifications-setting"
 import { PageHeader, ScreenError } from "@/components/page"
 import { PhoneHome, PhoneHomeSkeleton } from "@/components/phone-home"
 import { Shell } from "@/components/shell"
@@ -96,7 +92,6 @@ import { RepositorySettingsScreen } from "@/routes/repository-settings"
 import { RunLinkPage, ThreadPage, threadRunOf } from "@/routes/run"
 import { RunsScreen } from "@/routes/runs"
 import { ScheduleScreen } from "@/routes/schedule"
-import { SettingsScreen } from "@/routes/settings"
 import { PAIR_PATH, SignInPage } from "@/routes/sign-in"
 import { TicketsScreen } from "@/routes/tickets"
 import { UsageRoute, UsageSkeleton } from "@/routes/usage"
@@ -127,6 +122,10 @@ const signInRoute = createRoute({
 const shellRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: "shell",
+  // The place of the settings dialog over any page of the shell (settings
+  // dialog spec 5.1).
+  validateSearch: (search: Record<string, unknown>): { settings?: string } =>
+    typeof search.settings === "string" ? { settings: search.settings } : {},
   component: Shell,
 })
 
@@ -729,25 +728,15 @@ const machineRoute = createRoute({
   component: MachinesScreen,
 })
 
-// The loader waits up to 100ms for the reads of the lower groups too.
-async function loadSettingsReads(client: typeof queryClient): Promise<void> {
-  if (!readsHost) return
-  const reads = Promise.allSettled([
-    client.ensureQueryData(devicesQuery),
-    client.ensureQueryData(repositoryMarksQuery),
-    client.ensureQueryData(pushKeyQuery),
-  ])
-  await Promise.race([reads, new Promise((ok) => setTimeout(ok, 100))])
-}
-
-// The settings live in this browser. The loader waits a moment for the ACP
-// agents of the runner, and never long enough for a pending screen.
+// Settings open in a dialog over the page (settings dialog spec 5.1). The
+// old path opens it at General over the new thread page, so a bookmark or
+// the deep link `tiller://settings` still opens it.
 const settingsRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/settings",
-  loader: () =>
-    Promise.all([loadAcpAgents(queryClient), loadSettingsReads(queryClient)]),
-  component: SettingsScreen,
+  beforeLoad: () => {
+    throw redirect({ to: "/", search: { settings: "general" }, replace: true })
+  },
 })
 
 // The run profile of a repository (run profile spec 3.2). Each load reads
@@ -945,6 +934,11 @@ declare module "@tanstack/history" {
      * pick, so a second hit of the open thread jumps again.
      */
     openAt?: { seq: number; key: string }
+    /**
+     * The entries that the settings dialog pushed, up to this one
+     * (components/settings/use-settings): its close goes back that many.
+     */
+    settingsDepth?: number
   }
 }
 
