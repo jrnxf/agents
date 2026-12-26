@@ -262,13 +262,16 @@ const ADD_RUNNER_DOWN =
 
 /**
  * Why an add or the list read after it failed, in a toast: it shows at any
- * scroll of the list, it moves no row, and it has a Close button.
+ * scroll of the list, it moves no row, and it has a Close button. It stays
+ * until Close, because a failed add puts no row in the list, and a screen
+ * reader reads it at once.
  */
 function addFailed(title: string, failure: unknown) {
   toast.add({
     title,
     description: failure instanceof Error ? failure.message : String(failure),
-    timeout: 8_000,
+    timeout: 0,
+    priority: "high",
   })
 }
 
