@@ -34,9 +34,11 @@ export type SentCommand = {
    */
   listed: boolean
   /**
-   * The latest frame that listed the command showed it sent or refused, or
-   * the hub refused a take back as sent. A frame that lists it as waiting
-   * again (the line dropped, and the hub put it back) clears it.
+   * A frame listed the command as sent or refused, or the hub refused a
+   * take back as sent. It only goes up: each tab of the device writes it,
+   * and a tab whose stream is behind must not clear it. A tab that sees the
+   * command waiting again after it saw it sent keeps that in the tab
+   * (`DeliveryInput.waitingAgain`).
    */
   handed?: boolean
   /**
@@ -96,12 +98,26 @@ export type DeliveryInput = {
    */
   lineOpen?: boolean | null
   /**
-   * The command that this device takes back now, until its `DELETE`
+   * The commands that this device takes back now, until each `DELETE`
    * answers. The hub wakes the streams before it answers, so the frame
    * without the command can come first: it still waits, as no other device
    * took it.
    */
-  takingBack?: string | null
+  takingBack?: ReadonlySet<string>
+  /**
+   * The commands that this tab saw sent or refused and then waiting again:
+   * the line dropped, and the hub put them back, so another device can take
+   * them back now. The tab keeps them, not local storage, so two tabs with
+   * frames of different ages do not undo each other's writes.
+   */
+  waitingAgain?: ReadonlySet<string>
+  /**
+   * The latest frame names a copy entry that the log does not hold yet
+   * (`copyBehindOf`). On a resume the hub sends the state before the
+   * entries, so a message that the Mac took can be gone from the mailbox
+   * while its `user.message` is still on its way.
+   */
+  behind?: boolean
 }
 
 /**
@@ -114,6 +130,23 @@ export function lineOpenOf(state: unknown): boolean | null {
   if (typeof owner !== "object" || owner === null) return null
   const open = (owner as { open?: unknown }).open
   return typeof open === "boolean" ? open : null
+}
+
+/**
+ * Whether the `copy` mark of a `session` frame of a hub names an entry past
+ * the last one of the log: the entries up to it are still on their way.
+ * False for a runner, which leaves the mark out.
+ */
+export function copyBehindOf(
+  state: unknown,
+  entries: readonly ThreadEntry[],
+): boolean {
+  if (typeof state !== "object" || state === null) return false
+  const copy = (state as { copy?: unknown }).copy
+  if (typeof copy !== "object" || copy === null) return false
+  const seq = (copy as { seq?: unknown }).seq
+  if (typeof seq !== "number") return false
+  return seq > (entries.at(-1)?.seq ?? 0)
 }
 
 /** The `user.message` of a draft, by its draft id. */
@@ -147,13 +180,27 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     if (!sent.listed) {
       return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
     }
+    // This device takes it back now: the frame without it can come before
+    // the `DELETE` answers, on an open line or a closed one.
+    if (input.takingBack?.has(sent.command) === true) {
+      return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+    }
+    const handed =
+      sent.handed === true && input.waitingAgain?.has(sent.command) !== true
     // Last listed as waiting, and gone while the line of the runner is
     // closed: the hub sends a command only on an open line, so it cannot
-    // have reached the Mac. Another device took it back. On an open line
-    // the hub can have sent it, and the frame that showed it sent can have
-    // gone by (frames fold): the line stays "Sent" until the message lands.
-    if (sent.handed !== true && input.lineOpen === false) {
-      return input.takingBack === sent.command
+    // have reached the Mac. Another device took it back.
+    // - The entries of the frame must be in first: on a resume the state
+    //   comes before them, and the `user.message` can still be on its way.
+    //   Until then the line still waits.
+    // - On an open line the hub can have sent it, and the frame that showed
+    //   it sent can have gone by (frames fold): the line stays "Sent" until
+    //   the message lands. So a take back that this device sees only with
+    //   the line open (held for backpressure, or a resume after the Mac
+    //   woke) leaves "Sent to the Mac" for good, until a reload. A
+    //   tombstone of the hub would close it (hub copy issue 22).
+    if (!handed && input.lineOpen === false) {
+      return input.behind === true
         ? { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
         : { kind: "taken_back", text: TAKEN_BACK }
     }

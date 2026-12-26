@@ -116,7 +116,9 @@ export function markListed(thread: string, commands: readonly string[]) {
 
 /**
  * Marks the commands that left the waiting state on the hub: a frame listed
- * them as sent or refused, or the hub refused a take back as sent.
+ * them as sent or refused, or the hub refused a take back as sent. Nothing
+ * clears the mark: a tab with an older frame that cleared it would start a
+ * write loop with a tab that sets it, through the `storage` event.
  */
 export function markHanded(thread: string, commands: readonly string[]) {
   const fresh = (s: SentCommand) =>
@@ -124,21 +126,6 @@ export function markHanded(thread: string, commands: readonly string[]) {
   write(thread, (list) =>
     list.some(fresh)
       ? list.map((s) => (fresh(s) ? { ...s, listed: true, handed: true } : s))
-      : null,
-  )
-}
-
-/**
- * Clears the mark of `markHanded` from the commands that a frame lists as
- * waiting again: the line dropped, and the hub put them back, so another
- * device can take them back now.
- */
-export function markWaitingAgain(thread: string, commands: readonly string[]) {
-  const fresh = (s: SentCommand) =>
-    s.handed === true && commands.includes(s.command)
-  write(thread, (list) =>
-    list.some(fresh)
-      ? list.map((s) => (fresh(s) ? { ...s, handed: false } : s))
       : null,
   )
 }

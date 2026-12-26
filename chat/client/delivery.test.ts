@@ -4,7 +4,12 @@
 import { expect, test } from "bun:test"
 
 import { sendCommand } from "./composer"
-import { deliveryOf, restoredOutgoing, type SentCommand } from "./delivery"
+import {
+  copyBehindOf,
+  deliveryOf,
+  restoredOutgoing,
+  type SentCommand,
+} from "./delivery"
 
 import type { MailboxCommand, SessionInfo } from "../protocol"
 import type { ThreadEntry } from "./thread-log"
@@ -98,7 +103,7 @@ test("a message that another device took back does not show as sent", () => {
 // Bug: a message that the Mac accepted showed "Taken back on another
 // device" when this device missed the frame that listed it as sent, and
 // Retry sent it to the agent twice.
-test("a message that the Mac took shows as taken back", () => {
+test("a message that the Mac took stays sent when the device missed the sent frame", () => {
   const none = { mailbox: [], queued: [], entries: [] }
   // Gone while the line is open: the hub can have sent it.
   expect(deliveryOf(sent, { ...none, lineOpen: true }).kind).toBe("sent")
@@ -108,21 +113,46 @@ test("a message that the Mac took shows as taken back", () => {
   expect(
     deliveryOf({ ...sent, handed: true }, { ...none, lineOpen: false }).kind,
   ).toBe("sent")
+  // On a resume the state comes before the entries: the copy mark names an
+  // entry that the log lacks, so the `user.message` can still be on its way.
+  const closed = { ...none, lineOpen: false }
+  const state = { copy: { seq: message.seq, at: 1 } }
+  const behind = copyBehindOf(state, [])
+  expect(deliveryOf(sent, { ...closed, behind }).kind).toBe("waiting")
+  expect(
+    deliveryOf(sent, {
+      ...closed,
+      entries: [message],
+      behind: copyBehindOf(state, [message]),
+    }).kind,
+  ).toBe("taken")
+})
+
+// Bug: a message that went back to waiting after a line drop showed "Sent
+// to the Mac" for good when another device then took it back.
+test("a message that waits again after a line drop can show as taken back", () => {
+  const gone = { mailbox: [], queued: [], entries: [], lineOpen: false }
+  const handed = { ...sent, handed: true }
+  expect(deliveryOf(handed, gone).kind).toBe("sent")
+  expect(
+    deliveryOf(handed, { ...gone, waitingAgain: new Set([sent.command]) }).kind,
+  ).toBe("taken_back")
 })
 
 // Bug: the device that pressed Take back showed "Taken back on another
 // device" until its `DELETE` answered, as the frame without it came first.
-test("the device that takes a message back shows another device took it", () => {
-  const gone = { mailbox: [], queued: [], entries: [], lineOpen: false }
-  expect(deliveryOf(sent, { ...gone, takingBack: sent.command }).kind).toBe(
-    "waiting",
-  )
+test("the device that takes a message back shows it waiting until the hub answers", () => {
+  const takingBack = new Set([sent.command])
+  for (const lineOpen of [false, true]) {
+    const gone = { mailbox: [], queued: [], entries: [], lineOpen }
+    expect(deliveryOf(sent, { ...gone, takingBack }).kind).toBe("waiting")
+  }
 })
 
 // Bug: a frame that still listed a message of this device as sent, after
 // the message was in the conversation, crashed the composer with "Too many
 // re-renders": the message went back on its way each render, and left again.
-test("a landed message that the mailbox still lists crashes the composer", () => {
+test("a landed message that the mailbox still lists does not go back on its way", () => {
   const send = sendCommand(command.thread, command.draft, "auto")
   const row: MailboxCommand = {
     command: send,

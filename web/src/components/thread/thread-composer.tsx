@@ -9,6 +9,7 @@ import {
   cancelCommand,
   cancelTurnOf,
   composerControls,
+  copyBehindOf,
   deliveryOf,
   draftOf,
   draftProblem,
@@ -37,7 +38,11 @@ import {
   type Outgoing,
   type PickView,
 } from "@jrnxf/tiller/chat/client"
-import { MAILBOX_REFUSAL, type Draft } from "@jrnxf/tiller/chat/protocol"
+import {
+  MAILBOX_REFUSAL,
+  type Draft,
+  type MailboxCommand,
+} from "@jrnxf/tiller/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
 
@@ -53,7 +58,6 @@ import {
   markHanded,
   markListed,
   markQueued,
-  markWaitingAgain,
   useSentCommands,
 } from "./sent-commands"
 import { useThreadActions } from "./thread-actions"
@@ -218,8 +222,17 @@ export function ThreadComposer({
     hadQuestion.current = question
   }, [question, field])
 
-  // The command that this device takes back now, until its `DELETE` answers.
-  const [takingBack, setTakingBack] = React.useState<string | null>(null)
+  // The commands that this device takes back now, until each `DELETE`
+  // answers. A set: two take backs at once each keep their own hold.
+  const [takingBack, setTakingBack] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const holdTakeBack = (command: string) =>
+    setTakingBack((all) => new Set([...all, command]))
+  const dropTakeBack = (command: string) =>
+    setTakingBack((all) =>
+      all.has(command) ? new Set([...all].filter((id) => id !== command)) : all,
+    )
   // The messages on their way, until the stream returns them.
   const [outgoing, setOutgoing] = React.useState<readonly Outgoing[]>(() => {
     const first = started.get(threadId)
@@ -257,17 +270,30 @@ export function ThreadComposer({
   React.useEffect(() => {
     if (handed !== "") markHanded(threadId, handed.split(" "))
   }, [threadId, handed])
-  // The ones that wait again: the line dropped, and the hub put them back.
-  const waitingAgain = mailbox
-    .filter((m) => m.state === "waiting")
-    .map((m) => m.command.id)
-    .filter((id) =>
-      sentCommands.some((s) => s.command === id && s.handed === true),
-    )
-    .join(" ")
+  // The ones that this tab saw sent or refused, and then waiting again:
+  // the line dropped, and the hub put them back. Kept in the tab, not in
+  // the store: a tab whose frame is behind must not undo the mark of
+  // another tab (the two would write in a loop).
+  const [waitingAgain, setWaitingAgain] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const lastListed = React.useRef(new Map<string, MailboxCommand["state"]>())
   React.useEffect(() => {
-    if (waitingAgain !== "") markWaitingAgain(threadId, waitingAgain.split(" "))
-  }, [threadId, waitingAgain])
+    const before = lastListed.current
+    const now = new Map(mailbox.map((m) => [m.command.id, m.state]))
+    lastListed.current = now
+    setWaitingAgain((all) => {
+      const next = new Set(all)
+      for (const [id, state] of now) {
+        const was = before.get(id)
+        if (state !== "waiting") next.delete(id)
+        else if (was !== undefined && was !== "waiting") next.add(id)
+      }
+      const same =
+        next.size === all.size && [...next].every((id) => all.has(id))
+      return same ? all : next
+    })
+  }, [mailbox])
   // When a frame first listed each draft of this device in the queue, for
   // the time of "Taken by the Mac".
   const queuedDrafts = (state?.queued ?? [])
@@ -308,6 +334,8 @@ export function ThreadComposer({
     clockOffsetMs: log.clockOffsetMs,
     lineOpen: lineOpenOf(state),
     takingBack,
+    waitingAgain,
+    behind: copyBehindOf(state, log.entries),
   }
   // A message of this device that another device took back (hub copy spec
   // 5.8): it leaves "Sent to the Mac", and its text stays on this page with
@@ -648,7 +676,7 @@ export function ThreadComposer({
    */
   async function takeBack(message: Outgoing) {
     const command = message.command.id
-    setTakingBack(command)
+    holdTakeBack(command)
     setError(null)
     try {
       await client.takeBack(threadId, command)
@@ -672,7 +700,7 @@ export function ThreadComposer({
         setError(reasonOf(failure))
       }
     } finally {
-      setTakingBack(null)
+      dropTakeBack(command)
     }
   }
 
@@ -682,7 +710,7 @@ export function ThreadComposer({
    * with its text to send again or to edit (`TAKEN_BACK`).
    */
   async function takeBackOther(command: string) {
-    setTakingBack(command)
+    holdTakeBack(command)
     setError(null)
     try {
       await client.takeBack(threadId, command)
@@ -696,7 +724,7 @@ export function ThreadComposer({
         setError(reasonOf(failure))
       }
     } finally {
-      setTakingBack(null)
+      dropTakeBack(command)
     }
   }
 
@@ -847,7 +875,7 @@ export function ThreadComposer({
             waiting={waiting}
             takeBack={{
               label: "Take back",
-              pending: takingBack === waiting.command,
+              pending: takingBack.has(waiting.command),
               run: () => void takeBackOther(waiting.command),
             }}
           />
@@ -868,7 +896,7 @@ export function ThreadComposer({
                   ? {
                       label:
                         delivery.kind === "waiting" ? "Take back" : "Remove",
-                      pending: takingBack === message.command.id,
+                      pending: takingBack.has(message.command.id),
                       run: () => void takeBack(message),
                     }
                   : undefined
