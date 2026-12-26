@@ -120,7 +120,13 @@ export function ProtocolThreadPage({
       // child-thread link drops the pick and the failure of the thread before.
       // A key on the composer would also repeat the key of the turns that
       // sit beside it in the thread view.
-      composer: <ThreadComposer client={client} threadId={threadId} />,
+      composer: (
+        <ThreadComposer
+          client={client}
+          threadId={threadId}
+          pending={summary?.pending}
+        />
+      ),
       panel: (
         <ThreadPanel
           client={client}
@@ -130,7 +136,7 @@ export function ProtocolThreadPage({
       ),
       terminal: <TerminalDrawer client={client} threadId={threadId} />,
     }),
-    [client, threadId, summaries],
+    [client, threadId, summaries, summary?.pending],
   )
   const withDown = down === undefined ? slots : { ...slots, down }
   // A hit of the log search opens the thread at its entry.
