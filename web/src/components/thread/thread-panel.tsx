@@ -662,28 +662,44 @@ function FileMark({
  * floor of the name, the 74px "quoted name" mark, and the dot and the
  * "new" or "deleted" mark of the row, with their gaps, plus 2px. Each sum
  * is rounded up to the 0.25rem grid, so the slack is 2px to 4px: do not
- * take it off. Under it, every mark of the row is a 24px icon pill, so the
- * name keeps its 40px floor there too (the widest case, dot and deleted,
- * needs 112px). The class names are whole, so Tailwind finds them.
+ * take it off. Under it, every mark of the row is a 24px icon pill, and the
+ * name keeps its 40px floor while the box holds the floor and the pills
+ * (`name`: plain 70px, dot 82px, new or deleted 100px, dot and new or
+ * deleted 112px, on the same grid). Under that, wide counts or "folder not
+ * readable" take the room, so the name gives way under 40px and the marks
+ * never paint over the next part. The class names are whole, so Tailwind
+ * finds them.
  */
 const QUOTED_ROOM = {
   plain: {
     text: "@max-[7.75rem]/marks:hidden",
     icon: "@max-[7.75rem]/marks:flex",
+    name: "@max-[4.5rem]/marks:min-w-0 @max-[4.5rem]/marks:shrink",
   },
-  dot: { text: "@max-[8.5rem]/marks:hidden", icon: "@max-[8.5rem]/marks:flex" },
-  new: { text: "@max-[10rem]/marks:hidden", icon: "@max-[10rem]/marks:flex" },
+  dot: {
+    text: "@max-[8.5rem]/marks:hidden",
+    icon: "@max-[8.5rem]/marks:flex",
+    name: "@max-[5.25rem]/marks:min-w-0 @max-[5.25rem]/marks:shrink",
+  },
+  new: {
+    text: "@max-[10rem]/marks:hidden",
+    icon: "@max-[10rem]/marks:flex",
+    name: "@max-[6.25rem]/marks:min-w-0 @max-[6.25rem]/marks:shrink",
+  },
   dotNew: {
     text: "@max-[10.75rem]/marks:hidden",
     icon: "@max-[10.75rem]/marks:flex",
+    name: "@max-[7rem]/marks:min-w-0 @max-[7rem]/marks:shrink",
   },
   deleted: {
     text: "@max-[11rem]/marks:hidden",
     icon: "@max-[11rem]/marks:flex",
+    name: "@max-[6.25rem]/marks:min-w-0 @max-[6.25rem]/marks:shrink",
   },
   dotDeleted: {
     text: "@max-[11.75rem]/marks:hidden",
     icon: "@max-[11.75rem]/marks:flex",
+    name: "@max-[7rem]/marks:min-w-0 @max-[7rem]/marks:shrink",
   },
 } as const
 
@@ -788,9 +804,21 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       {file.unreadable ? (
         /* A quoted name has no folder. Its name box is a container, so the
            marks show whole or as pills (QUOTED_ROOM), and the name gives
-           way down to 40px, never the marks or the counts. */
+           way down to 40px, then under it only when wide counts leave the
+           box no room for the floor and the pills. No clip: it would cut
+           the pills. */
         <span className="@container/marks flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-10 truncate font-mono text-xs">{name}</span>
+          {/* A name of 5 characters or fewer is under 40px, so it keeps its
+              own width and needs no floor. */}
+          <span
+            className={cn(
+              "truncate font-mono text-xs",
+              name.length <= 5 ? "shrink-0" : "min-w-10",
+              room?.name,
+            )}
+          >
+            {name}
+          </span>
           {dot}
           <span data-slot="thread-panel-unreadable" className="contents">
             {room && <QuotedMark room={room} />}
