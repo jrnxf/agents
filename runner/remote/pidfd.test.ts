@@ -5,9 +5,10 @@ import { openPidfd } from "./pidfd"
 // The bug: the stop checks the pid of the run file, then signals the pid. A
 // process that took the pid in that gap got the SIGTERM. A test cannot make
 // the system give a pid to a new process, so it proves the guard on a child
-// that ended and was reaped: the send through its pidfd fails with ESRCH.
+// that ended and was reaped: the send through its pidfd fails. It covers the
+// pidfd calls of the compiled runner, not the order in `stopRunner`.
 test.skipIf(process.platform !== "linux")(
-  "on Linux, the stop signals a process that took the pid of the runner after the check",
+  "on Linux, the stop does not signal a process that took the pid of the runner after the check",
   async () => {
     const live = Bun.spawn(["sleep", "30"])
     const held = openPidfd(live.pid)
@@ -21,13 +22,7 @@ test.skipIf(process.platform !== "linux")(
     const late = openPidfd(ended.pid)
     if (late === null || late === "gone") throw new Error(`no pidfd: ${late}`)
     await ended.exited
-    let code: unknown = null
-    try {
-      late.send(15)
-    } catch (error) {
-      code = (error as NodeJS.ErrnoException).code
-    }
+    expect(() => late.send(15)).toThrow()
     late.close()
-    expect(code).toBe("ESRCH")
   },
 )

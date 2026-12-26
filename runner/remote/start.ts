@@ -578,15 +578,25 @@ export async function startRunner(options: Options): Promise<StartLine> {
   }
 }
 
+/** A pidfd of a process that ended before the open: each send fails. */
+const GONE: Pidfd = {
+  send() {
+    throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" })
+  },
+  close() {},
+}
+
 export async function stopRunner(options: Options): Promise<StopLine> {
   const run = readRunFile(options.folder)
   // On Linux, the pidfd is open before the check, so the check sees the
   // process that the signal reaches, or a new one that fails the check
   // (runner issue 37). On macOS, a gap stays between the check and the
   // signal.
+  // `gone`: no process had the pid at the open, so a process that has it
+  // at the check is a new one, and it gets no signal.
   const held = run === null ? null : openPidfd(run.pid)
   try {
-    return await stopHeld(options, run, held === "gone" ? null : held)
+    return await stopHeld(options, run, held === "gone" ? GONE : held)
   } finally {
     if (held !== null && held !== "gone") held.close()
   }
@@ -640,7 +650,11 @@ async function stopHeld(
     if (held === null) process.kill(run.pid, "SIGTERM")
     else held.send(constants.signals.SIGTERM)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+    // A failed pidfd send goes on to the wait, whatever its errno: the
+    // errno comes from a second FFI call, so it may not be the one of the
+    // send. The wait checks the runner again, and a process that took its
+    // pid got no signal.
+    if (held === null && (error as NodeJS.ErrnoException).code !== "ESRCH") {
       return { ok: false, action: "stop", error: message(error) }
     }
   }

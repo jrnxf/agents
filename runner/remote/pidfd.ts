@@ -63,6 +63,11 @@ function pidfdCalls(): Pick<Calls, "open" | "send"> {
       send: (fd, signal) => symbols.pidfd_send_signal(fd, signal, null, 0),
     }
   } catch {
+    // The variadic `syscall` takes its integer arguments in the registers
+    // of a fixed call only on the measured targets.
+    if (process.arch !== "x64" && process.arch !== "arm64") {
+      throw new Error(`no pidfd call on ${process.arch}`)
+    }
     const { symbols } = dlopen("libc.so.6", {
       // `syscall` takes a variable count. The probe passed five, so the
       // count stays as measured.

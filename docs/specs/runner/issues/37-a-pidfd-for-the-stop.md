@@ -78,7 +78,7 @@ So a fixed list of 5 `i64` arguments works for the variadic `syscall` on both CP
 
 ## Tests
 
-1. "on Linux, the stop signals a process that took the pid of the runner after the check". The test opens the pidfd of a child process, lets the child end, reaps it, and shows that the send fails with `ESRCH`. A plain test cannot make the system give the pid to a new process, so it proves the guard on the reaped child. Linux only.
+1. "on Linux, the stop does not signal a process that took the pid of the runner after the check". The test opens the pidfd of a child process, lets the child end, reaps it, and shows that the send fails. A plain test cannot make the system give the pid to a new process, so it proves the guard on the reaped child. Linux only.
 
 ## Dependencies
 
