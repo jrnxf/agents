@@ -169,6 +169,11 @@ export type AcpDriverOptions = {
   agent: AcpAgent
   /** The place of the thread. */
   cwd: string
+  /**
+   * Runs before each start of the agent process, such as the call that makes
+   * `cwd`. A throw ends the turn with its cause.
+   */
+  beforeStart?: () => void
   /** The picks of the thread, read at the start of each turn. */
   options: () => AcpOptions
   /** The saved data of the thread, for a driver made after a restart. */
@@ -838,6 +843,7 @@ export function makeAcpDriver(
     // A refused command says why, as the check of the agent does.
     let argv: string[]
     try {
+      config.beforeStart?.()
       argv = agentCommand(agent.command, { ...process.env, ...agent.env }.PATH)
     } catch (error) {
       throw new Error(`${agent.name} did not start: ${messageOf(error)}`, {

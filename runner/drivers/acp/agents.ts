@@ -26,6 +26,11 @@ export function makeAcpAgentDriver(
     threadTools?: () => ToolServerAccess
     /** The stdio bridge of the tools for threads. */
     bridge?: { command: string; args: readonly string[] }
+    /**
+     * The own folder of a thread with no folder, and the call that makes it
+     * (`runner/drivers/claude/thread-home.ts`). Absent: the home folder.
+     */
+    home?: { path: string; make: () => void }
   },
 ): Driver | null {
   const { provider, agents } = input
@@ -38,11 +43,17 @@ export function makeAcpAgentDriver(
       "The agent of this thread was removed in Settings.",
     )
   }
-  const { sink, place, data, settings, records, threadTools, bridge } = input
+  const { sink, place, data, settings, records, threadTools, bridge, home } =
+    input
+  // A thread with no folder runs in its own folder, not in the home folder
+  // above the data folder (runner issue 24). What the agent can write still
+  // rests on its own sandbox.
+  const own = place.folder === undefined ? home : undefined
   return makeAcpDriver({
     sink,
     agent,
-    cwd: place.folder ?? homedir(),
+    cwd: place.folder ?? own?.path ?? homedir(),
+    ...(own === undefined ? {} : { beforeStart: own.make }),
     records,
     ...(threadTools === undefined ? {} : { threadTools: threadTools() }),
     ...(bridge === undefined ? {} : { bridge }),

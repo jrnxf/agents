@@ -42,6 +42,7 @@ import { extractCli } from "./drivers/claude/extract"
 import { makeThreadHome, threadHomeOf } from "./drivers/claude/thread-home"
 import {
   codexThreadOptions,
+  holdsDataFolder,
   isCodexData,
   makeCodexDriver,
 } from "./drivers/codex/driver"
@@ -258,7 +259,10 @@ async function makeDriver(
         sink,
         path,
         cwd: place.folder ?? homedir(),
-        folderless: place.folder === undefined,
+        // The workspace-write sandbox of Codex has no deny path, so a thread
+        // whose working folder holds the data folder gets the read-only
+        // sandbox in the auto mode (runner spec 5.9, issue 24).
+        holdsData: holdsDataFolder(place.folder, folder),
         records,
         models: codexModels,
         // A new driver of the thread gets a new token (tools for threads
@@ -284,6 +288,16 @@ async function makeDriver(
       agents,
       threadTools: () => tools.access(thread),
       bridge: bridgeCommand(),
+      // A thread with no folder runs in a folder of its own, as a Claude
+      // thread does, not in the home folder above the data folder (issue 24).
+      ...(place.folder === undefined
+        ? {
+            home: {
+              path: threadHomeOf(folder, thread),
+              make: () => makeThreadHome(folder, thread),
+            },
+          }
+        : {}),
     })
     if (acp !== null) return acp
     if (provider !== "claude") throw new UnknownProvider(provider)
