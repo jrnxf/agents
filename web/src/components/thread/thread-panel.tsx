@@ -16,6 +16,7 @@ import {
   formatDuration,
   formatTokens,
   formatUsd,
+  keptStops,
   pullRequestPanel,
   pullRequestAction,
   pullRequestRowWord,
@@ -24,6 +25,7 @@ import {
   shortAge,
   splitPath,
   stepsText,
+  taskRows,
   threadSpent,
   threadStartOf,
   threadStatus,
@@ -33,22 +35,30 @@ import {
   type PullRequestItem,
   type PullRequestPanel,
   type PullRequestPanelState,
+  type TaskRow,
   type ThreadLog,
   type ThreadRow,
   type ThreadTurn,
   modelLabelOf,
   type TonedPart,
 } from "@jrnxf/tiller/chat/client"
-import { githubSignInOf } from "@jrnxf/tiller/chat/protocol"
+import {
+  githubSignInOf,
+  TASK_STOP_WAIT_MS,
+  taskStoppedEventSchema,
+} from "@jrnxf/tiller/chat/protocol"
 import { Link } from "@tanstack/react-router"
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  CircleDashedIcon,
   CircleCheckIcon,
   CircleXIcon,
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  TerminalIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -72,6 +82,7 @@ import type {
   Command,
   PlaceChanges,
   SourceInfo,
+  TaskStoppedEvent,
 } from "@jrnxf/tiller/chat/protocol"
 
 import type { ProtocolClient } from "@/api/protocol-client"
@@ -884,6 +895,205 @@ function ChildThreads({
   )
 }
 
+// --- Background tasks ---------------------------------------------------------
+
+const TASK_ICONS = {
+  shell: TerminalIcon,
+  agent: BotIcon,
+} as const
+
+const TASK_KIND_WORDS = { shell: "Shell", agent: "Agent" } as const
+
+/** A stop that did not take in its wait: the words, and the lines then. */
+type LateStop = { text: string; lines: number }
+
+/** What the stop lines need of a log entry. */
+type LogLine = { event: { type: string } }
+
+/**
+ * The stop lines of a log. The type comes first, so a long log costs one
+ * compare for each other entry.
+ */
+function stopLinesIn(entries: readonly LogLine[]): TaskStoppedEvent[] {
+  return entries.flatMap((entry) => {
+    if (entry.event.type !== "task.stopped") return []
+    const parsed = taskStoppedEventSchema.safeParse(entry.event)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+function stopLinesOf(entries: readonly LogLine[], task: string): number {
+  return stopLinesIn(entries).filter((line) => line.task === task).length
+}
+
+/**
+ * The waits that still hold: the task is listed and got no stop line
+ * since. The same map when none went, so a render sets no state.
+ */
+function keptLate(
+  late: ReadonlyMap<string, LateStop>,
+  tasks: readonly { id: string }[] | undefined,
+  lines: readonly TaskStoppedEvent[],
+): ReadonlyMap<string, LateStop> {
+  if (late.size === 0) return late
+  const kept = new Map(
+    [...late].filter(
+      ([task, wait]) =>
+        tasks?.some((one) => one.id === task) === true &&
+        lines.filter((line) => line.task === task).length === wait.lines,
+    ),
+  )
+  return kept.size === late.size ? late : kept
+}
+
+function withoutLate(
+  late: ReadonlyMap<string, LateStop>,
+  task: string,
+): ReadonlyMap<string, LateStop> {
+  if (!late.has(task)) return late
+  const kept = new Map(late)
+  kept.delete(task)
+  return kept
+}
+
+/**
+ * The live tasks of the agent in the background (thread screens issue 13),
+ * from `tasks` of the summary: the kind, the description and the age. Stop
+ * sends `task.stop`, and the row stays pending until the summary drops the
+ * task. With no live task, the section does not show.
+ *
+ * The button keeps one width for "Stop" and "Stopping", so a click moves
+ * nothing in the row. It stays focusable while it waits (`focusableWhenDisabled`),
+ * so focus does not fall to the page; the panel moves it on when the row
+ * leaves.
+ */
+function BackgroundTasks({
+  rows,
+  waiting,
+  onStop,
+  buttons,
+  onFocusStop,
+}: {
+  rows: readonly TaskRow[]
+  /** The tasks whose stop did not take in its wait. */
+  waiting: ReadonlyMap<string, LateStop>
+  onStop: (row: TaskRow) => void
+  /** The Stop button of each row, by task id, for the focus move. */
+  buttons: React.RefObject<Map<string, HTMLButtonElement>>
+  /** The task whose Stop button has focus, or null. */
+  onFocusStop: (task: string | null) => void
+}) {
+  if (rows.length === 0) return null
+  return (
+    <section
+      aria-label="Background tasks"
+      data-panel="background-tasks"
+      className="flex flex-col"
+    >
+      <SectionLabel count={rows.length}>Background tasks</SectionLabel>
+      {rows.map((row) => {
+        const Icon = row.kind === null ? CircleDashedIcon : TASK_ICONS[row.kind]
+        return (
+          <div
+            key={row.id}
+            data-slot="task-row"
+            data-kind={row.kind ?? undefined}
+            data-stopping={row.stopping || undefined}
+            aria-busy={row.stopping || undefined}
+            className="-mx-1.5 flex h-[30px] items-center gap-2 rounded-md px-1.5"
+          >
+            <Icon
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span
+              title={row.description}
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                row.kind === "shell" && "font-mono meta-size",
+                row.stopping && "text-muted-foreground",
+              )}
+            >
+              {row.kind !== null && (
+                <span className="sr-only">{TASK_KIND_WORDS[row.kind]}: </span>
+              )}
+              {row.description}
+            </span>
+            {/* The stop may still take: the row says the task runs, not
+                that the stop failed. Both words take the same cell, so its
+                width fits "Running" and the description never moves. */}
+            <span
+              data-slot="task-age"
+              className="grid shrink-0 justify-items-end meta-size text-muted-foreground num"
+            >
+              <span
+                className={cn(
+                  "col-start-1 row-start-1",
+                  waiting.has(row.id) && "invisible",
+                )}
+              >
+                {row.age}
+              </span>
+              <span
+                aria-hidden
+                className={cn(
+                  "col-start-1 row-start-1",
+                  !waiting.has(row.id) && "invisible",
+                )}
+              >
+                Running
+              </span>
+            </span>
+            <Button
+              ref={(button) => {
+                if (button === null) buttons.current.delete(row.id)
+                else buttons.current.set(row.id, button)
+              }}
+              variant="outline"
+              size="xs"
+              data-command="stop-task"
+              aria-label={`${row.stopping ? "Stopping" : "Stop"} ${row.description}`}
+              // Base UI keeps a disabled button in the tab order, and the
+              // pointer reaches it no more while it waits.
+              disabled={row.stopping}
+              focusableWhenDisabled
+              className="shrink-0 data-disabled:pointer-events-none"
+              onFocus={() => onFocusStop(row.id)}
+              onBlur={(event) => {
+                // A blur of a button that leaves the page keeps the mark,
+                // so the panel can move the focus on.
+                if (event.currentTarget.isConnected) onFocusStop(null)
+              }}
+              onClick={() => onStop(row)}
+            >
+              {/* Both words take the same cell, so the width fits "Stopping". */}
+              <span className="grid">
+                <span
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    row.stopping && "invisible",
+                  )}
+                >
+                  Stop
+                </span>
+                <span
+                  aria-hidden
+                  className={cn(
+                    "col-start-1 row-start-1",
+                    !row.stopping && "invisible",
+                  )}
+                >
+                  Stopping
+                </span>
+              </span>
+            </Button>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 // --- Details ------------------------------------------------------------------
 
 function Detail({
@@ -1054,6 +1264,35 @@ export function ThreadPanel({
   const [failure, setFailure] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [stopping, setStopping] = React.useState<string | null>(null)
+  // The tasks whose `task.stop` went. A row stays pending until the
+  // summary drops its task, so a second click sends nothing.
+  const [taskStops, setTaskStops] = React.useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  // The tasks that this panel stopped, for the live region.
+  const [asked, setAsked] = React.useState<ReadonlySet<string>>(() => new Set())
+  // The stops that the summary did not take in their wait, by task id: the
+  // words, and the count of stop lines of the task then. The runner may
+  // still take a stop, so the words say a wait, and they go when the line
+  // of the task comes or its row leaves. Each task keeps its own, so a stop
+  // of one task leaves the wait of another.
+  const [late, setLate] = React.useState<ReadonlyMap<string, LateStop>>(
+    () => new Map(),
+  )
+  // The deadline of each stop that is out, by task id.
+  const stopTimers = React.useRef(
+    new Map<string, ReturnType<typeof setTimeout>>(),
+  )
+  React.useEffect(() => {
+    const timers = stopTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  const stopButtons = React.useRef(new Map<string, HTMLButtonElement>())
+  const focusedStop = React.useRef<string | null>(null)
+  const asideRef = React.useRef<HTMLElement>(null)
   // The state turns the buttons off on the next render. The ref stops a
   // second click that comes before it, so a double click sends one command.
   const inFlight = React.useRef(false)
@@ -1069,6 +1308,58 @@ export function ThreadPanel({
   const turn = running?.id ?? null
   const toEnd = view?.toEnd
   const prs = summaries.find((summary) => summary.id === threadId)?.pullRequests
+  const tasks = summaries.find((summary) => summary.id === threadId)?.tasks
+  // A stop whose task left the summary is done: it leaves the set.
+  const liveStops = keptStops(taskStops, tasks)
+  if (liveStops !== taskStops) setTaskStops(liveStops)
+  // The stop lines of the log, once this panel stopped a task. The type
+  // comes first, so a long log costs one compare for each other entry.
+  const stopLines = React.useMemo(
+    () =>
+      asked.size === 0 || entries === undefined ? [] : stopLinesIn(entries),
+    [asked, entries],
+  )
+  const lateShown = keptLate(late, tasks, stopLines)
+  if (lateShown !== late) setLate(lateShown)
+  // What the stop deadline reads, as of the last render.
+  const latest = React.useRef({ tasks, stops: liveStops, lines: stopLines })
+  React.useLayoutEffect(() => {
+    latest.current = { tasks, stops: liveStops, lines: stopLines }
+  })
+  // The rows of the render before, for the focus of a row that leaves.
+  const shown = React.useRef<readonly { id: string }[]>([])
+  // The live region says a stop only at its stop line: the runner writes
+  // one only for a stop that took effect, so a task that ended by itself
+  // at the same time is not said to be stopped. The count of lines makes
+  // each one new, so a screen reader also says a second equal line.
+  const taskNews = React.useMemo(() => {
+    const said = stopLines.filter((line) => asked.has(line.task))
+    const last = said.at(-1)
+    if (last === undefined) return null
+    return { text: `Stopped ${last.description}.`, odd: said.length % 2 === 1 }
+  }, [asked, stopLines])
+  React.useLayoutEffect(() => {
+    const before = shown.current
+    const now = tasks ?? []
+    shown.current = now
+    const ids = new Set(now.map((task) => task.id))
+    // The focused Stop button left with its row: the focus goes to the
+    // next row, or the row before, or the panel.
+    const focused = focusedStop.current
+    if (focused === null || ids.has(focused)) return
+    focusedStop.current = null
+    const active = document.activeElement
+    if (active !== null && active !== document.body && active.isConnected) {
+      return
+    }
+    const at = before.findIndex((task) => task.id === focused)
+    const next =
+      before.slice(at + 1).find((task) => ids.has(task.id)) ??
+      before.slice(0, Math.max(at, 0)).findLast((task) => ids.has(task.id))
+    const target =
+      next === undefined ? asideRef.current : stopButtons.current.get(next.id)
+    target?.focus()
+  }, [tasks])
   const panel = React.useMemo(
     () => pullRequestPanel(prs ?? [], { picked, running }),
     [prs, picked, running],
@@ -1109,8 +1400,10 @@ export function ThreadPanel({
       setFailure(null)
       setPending(true)
       // "Ask to fix" is a send, so it shows at the end, as one from the
-      // composer does (spec 5.3).
-      if (command.type === "message.send") toEnd?.()
+      // composer does (spec 5.3). A refused or failed send gets no message
+      // there, so the place the owner read comes back (thread-screens 31).
+      // A send that waits at the hub keeps the end: the composer shows it.
+      const back = command.type === "message.send" ? toEnd?.() : undefined
       ;(fixOff === null ? Promise.resolve(null) : client.command(fixOff))
         // A refused turn-off shows as the refusal, and the fix turn runs
         // on: a cancel would only let the next fix turn start.
@@ -1119,7 +1412,10 @@ export function ThreadPanel({
         )
         .then(
           (answer) => {
-            if (answer.state === "refused") setFailure(answer.reason.message)
+            if (answer.state === "refused") {
+              setFailure(answer.reason.message)
+              back?.()
+            }
             // The hub holds the message for a Mac that sleeps. Keep its id,
             // so the composer shows it with its delivery line (spec 5.10).
             // Stop gets no line (spec 5.14).
@@ -1130,8 +1426,10 @@ export function ThreadPanel({
                 listed: false,
               })
           },
-          (error: unknown) =>
-            setFailure(error instanceof Error ? error.message : String(error)),
+          (error: unknown) => {
+            setFailure(error instanceof Error ? error.message : String(error))
+            back?.()
+          },
         )
         .finally(() => {
           inFlight.current = false
@@ -1162,6 +1460,67 @@ export function ThreadPanel({
     },
     [client],
   )
+  const stopTask = (row: TaskRow) => {
+    const task = row.id
+    if (liveStops.has(task)) return
+    setFailure(null)
+    setLate((waits) => withoutLate(waits, task))
+    // From the log itself: the memo of stop lines is empty until this
+    // panel stopped a task, and the log may hold a line of this task.
+    const linesBefore = entries === undefined ? 0 : stopLinesOf(entries, task)
+    setTaskStops((stops) => new Set([...stops, task]))
+    setAsked((tasks) => new Set([...tasks, task]))
+    const timers = stopTimers.current
+    clearTimeout(timers.get(task))
+    // Each stop has its own deadline, so the deadline of a stop before
+    // cannot end this one. At the deadline the owner can stop the task
+    // again, and the runner sends that stop on.
+    const timer = setTimeout(() => {
+      if (timers.get(task) !== timer) return
+      const { tasks: listed, stops, lines } = latest.current
+      const out = stops.has(task)
+      const linesNow = lines.filter((line) => line.task === task).length
+      forget()
+      if (
+        out &&
+        linesNow === linesBefore &&
+        listed?.some((one) => one.id === task) === true
+      ) {
+        setLate((waits) =>
+          new Map(waits).set(task, {
+            text: `${row.description} has not stopped yet.`,
+            lines: linesNow,
+          }),
+        )
+      }
+    }, TASK_STOP_WAIT_MS)
+    timers.set(task, timer)
+    // An answer to a stop before this one leaves this one alone.
+    function forget() {
+      if (timers.get(task) !== timer) return
+      clearTimeout(timer)
+      timers.delete(task)
+      setTaskStops((stops) => new Set([...stops].filter((id) => id !== task)))
+    }
+    client
+      .command({
+        id: crypto.randomUUID(),
+        thread: threadId,
+        type: "task.stop",
+        task,
+      })
+      .then(
+        (answer) => {
+          if (answer.state !== "refused") return
+          setFailure(answer.reason.message)
+          forget()
+        },
+        (error: unknown) => {
+          setFailure(error instanceof Error ? error.message : String(error))
+          forget()
+        },
+      )
+  }
   if (view === null) return null
   const { log, info, now, turns } = view
   // A tail (thread protocol 5.13) holds no `thread.start` until its first
@@ -1187,10 +1546,14 @@ export function ThreadPanel({
 
   return (
     <aside
+      ref={asideRef}
       data-slot="thread-side-panel"
       aria-label="Thread panel"
+      // The focus lands here when the last Stop button leaves.
+      tabIndex={-1}
       className={cn(
         PANEL_FRAME,
+        "outline-none",
         // The more sheet of the phone: the sheet scrolls, at its width.
         inSheet &&
           "-mx-4 -mt-1 w-auto overflow-visible border-l-0 bg-transparent pb-0 text-sm",
@@ -1211,6 +1574,7 @@ export function ThreadPanel({
           {failure}
         </p>
       )}
+
       <Changes
         key={threadId}
         // null until the first session frame, undefined for a non-git folder.
@@ -1224,6 +1588,29 @@ export function ThreadPanel({
         onStop={stopChild}
         stopping={stopping}
       />
+      <BackgroundTasks
+        rows={taskRows(tasks, liveStops, now)}
+        waiting={lateShown}
+        onStop={stopTask}
+        buttons={stopButtons}
+        onFocusStop={(task) => {
+          focusedStop.current = task
+        }}
+      />
+      <p
+        role="status"
+        aria-live="polite"
+        data-slot="task-news"
+        className="sr-only"
+      >
+        {taskNews?.text}
+        {/* A new line with the same words still changes the region. */}
+        {taskNews?.odd === true && "\u00a0"}
+      </p>
+      {/* The row shows the wait in its age cell, so nothing moves. */}
+      <p role="status" data-slot="task-wait" className="sr-only">
+        {[...lateShown.values()].map((wait) => wait.text).join(" ")}
+      </p>
       <Details
         log={log}
         turns={turns}

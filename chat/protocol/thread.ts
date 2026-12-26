@@ -399,7 +399,10 @@ export const threadSummarySchema = z.looseObject({
   turn: z.string().optional(),
   /** The `at` of the first entry of the log, or null for a log with no entry. */
   firstAt: z.number().nullable(),
-  /** The `at` of the last entry of the log, or null for a log with no entry. */
+  /**
+   * The `at` of the last entry of the log that counts as work of the thread
+   * (`movesThread`), or null for a log with no such entry.
+   */
   lastAt: z.number().nullable(),
   /** The last `seq` of the log, or 0 for a log with no entry. */
   seq: z.number().int().nonnegative(),
@@ -427,6 +430,14 @@ export const threadSummarySchema = z.looseObject({
    * gone. A thread that runs in no worktree leaves it out.
    */
   worktree: threadWorktreeSchema.optional(),
+  /**
+   * The options whose change waits for a new agent process (runner spec
+   * 5.13): `model`, `mode` or `effort`. The live query and its tasks run on
+   * until the next message of the owner starts that process, and the list
+   * clears then. A source with none leaves it out. A reader skips a value
+   * that it does not know.
+   */
+  pending: z.array(z.string()).optional(),
   /**
    * When the state took its name now, in ms, on the clock of the runner
    * (spec 5.17). A source that does not say leaves it out.
@@ -479,4 +490,21 @@ export function matchesArchived(
   filter: ArchivedFilter,
 ): boolean {
   return summary.archived === (filter === "only")
+}
+
+/**
+ * Whether an entry counts in `lastAt` of the summary, so it moves the thread
+ * up the list. A link by branch, a failed restart, a stop of a task and the
+ * end of the tasks by a new process are the runner's own facts, not work of
+ * the thread: an idle thread keeps its place and its age. Claude Code sorts
+ * its sessions by the last message, and the end of a background task does
+ * not move one up.
+ */
+export function movesThread(event: { type: string; by?: unknown }): boolean {
+  if (event.type === "pr.link") return event.by !== "branch"
+  return (
+    event.type !== "restart.failed" &&
+    event.type !== "task.stopped" &&
+    event.type !== "tasks.ended"
+  )
 }
