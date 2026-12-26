@@ -9,6 +9,7 @@ import {
   modelLabelOf,
   splitPath,
   type ChangedFile,
+  committable,
 } from "@jrnxf/tiller/chat/client"
 import * as React from "react"
 
@@ -295,16 +296,14 @@ function CommitForm({
   const [head] = React.useState(liveHead)
   // A name that is not valid text cannot go in a command, and git cannot
   // stat a file in a folder that it cannot search (it refuses the whole
-  // commit): both stay out, and the note counts them.
-  const listed = React.useMemo(
-    () => files.filter((file) => !file.unreadable && !file.unsearchable),
-    [files],
-  )
+  // commit): both stay out, and the note counts them. A staged removal in
+  // a closed folder needs no stat, so it stays in.
+  const listed = React.useMemo(() => files.filter(committable), [files])
   // A file in a closed folder gets its own note. In a terminal, only a
   // `git commit` with no paths takes its staged change: a path commit of a
   // staged edit records a deletion.
   const closed = files.filter(
-    (file) => !file.unreadable && file.unsearchable,
+    (file) => !file.unreadable && !committable(file),
   ).length
   const left = more + files.length - listed.length - closed
   const [ticked, setTicked] = React.useState<ReadonlySet<string>>(

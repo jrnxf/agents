@@ -338,6 +338,17 @@ export type ChangedFile = {
   unreadable: boolean
   /** The runner cannot search the folder of the file: it cannot open. */
   unsearchable: boolean
+  /** With `unsearchable`: the index lacks the file, so a commit removes it. */
+  stagedRemoval: boolean
+}
+
+/**
+ * An owner commit can take the file (owner git spec 5.2): its name is valid
+ * text, and git can stat it, or its change is a staged removal that needs
+ * no stat. The commit dialog lists only these files.
+ */
+export function committable(file: ChangedFile): boolean {
+  return !file.unreadable && (!file.unsearchable || file.stagedRemoval)
 }
 
 /**
@@ -389,6 +400,7 @@ function fileOf(file: PlaceFile): ChangedFile {
     uncommitted: file.uncommitted === true,
     unreadable: file.unreadable === true,
     unsearchable: file.unsearchable === true,
+    stagedRemoval: file.stagedRemoval === true,
   }
 }
 
@@ -550,7 +562,12 @@ export function gitStep(
   if (head === undefined || openPullRequest) return NO_STEP
   const { uncommitted, branch } = changes
   let id: GitStepId
-  if (uncommitted.files.length > 0 || uncommitted.more > 0) {
+  // Only a row that the commit dialog lists keeps the commit step: a
+  // staged edit in a closed folder alone would open a dialog of 0 files.
+  if (
+    uncommitted.files.some((file) => committable(fileOf(file))) ||
+    uncommitted.more > 0
+  ) {
     if ((changes.filtered?.length ?? 0) > 0)
       return { kind: "filtered", line: FILTERED_LINE }
     id = "git-commit"
