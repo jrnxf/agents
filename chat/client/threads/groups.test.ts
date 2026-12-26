@@ -32,7 +32,7 @@ test("a new repository enters at the top, and one that left leaves no hole", () 
 test("a move keeps the place of a group that does not show", () => {
   const order = ["example/a", "example/hidden", "example/b", "example/c"]
   const shown = ["example/a", "example/b", "example/c"]
-  const next = moveGroup(order, shown, "example/c", 0)
+  const next = moveGroup(order, order, shown, "example/c", 0)
   expect(next).toEqual([
     "example/c",
     "example/hidden",
@@ -42,4 +42,18 @@ test("a move keeps the place of a group that does not show", () => {
   expect(
     keys(orderGroups(groups("example/a", "example/b", "example/c"), next)),
   ).toEqual(["example/c", "example/a", "example/b"])
+})
+
+// Bug: with no saved order, a move under the "Needs you" filter pushes the
+// groups that it hides to the top, so a group that the owner did not move
+// falls from 2nd to 4th when the filter turns off.
+test("a move under a filter keeps the hidden groups in place", () => {
+  const all = ["example/a", "example/b", "example/c", "example/d"]
+  const next = moveGroup([], all, ["example/b", "example/d"], "example/d", 0)
+  expect(keys(orderGroups(groups(...all), next))).toEqual([
+    "example/a",
+    "example/d",
+    "example/c",
+    "example/b",
+  ])
 })

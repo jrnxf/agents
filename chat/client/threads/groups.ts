@@ -59,11 +59,14 @@ export function orderGroups(
 
 /**
  * The order after the owner moves the group `key` to the index `to` of the
- * groups that show (`shown`, in their order). A group that does not show,
- * such as one that the "Needs you" filter hides, keeps its place.
+ * groups that show (`shown`, in their order). `all` holds every group, shown
+ * or not, in the order of `groupByPlace`. A group that does not show, such
+ * as one that the "Needs you" filter hides, keeps its place among the
+ * others, also when the order does not name it yet.
  */
 export function moveGroup(
   order: readonly string[],
+  all: readonly string[],
   shown: readonly string[],
   key: string,
   to: number,
@@ -73,7 +76,15 @@ export function moveGroup(
   moved.splice(Math.max(0, Math.min(to, moved.length)), 0, key)
   const known = new Set(order)
   const inView = new Set(shown)
-  const full = [...shown.filter((other) => !known.has(other)), ...order]
+  // The order that shows with no filter: a group that the order does not
+  // name goes first (`orderGroups`).
+  const full = [
+    ...[...all, ...shown].filter(
+      (other, index, list) =>
+        !known.has(other) && list.indexOf(other) === index,
+    ),
+    ...order,
+  ]
   let next = 0
   return full.map((other) => {
     if (!inView.has(other)) return other
@@ -81,4 +92,27 @@ export function moveGroup(
     next += 1
     return kept
   })
+}
+
+/**
+ * The order cut to `max` keys. The keys with no group (`live` holds the
+ * keys of the groups) go first, from the end, then the end of the order.
+ */
+export function capOrder(
+  order: readonly string[],
+  live: ReadonlySet<string>,
+  max: number,
+): string[] {
+  let over = order.length - max
+  if (over <= 0) return [...order]
+  const kept: string[] = []
+  for (let index = order.length - 1; index >= 0; index--) {
+    const key = order[index] ?? ""
+    if (over > 0 && !live.has(key)) {
+      over -= 1
+      continue
+    }
+    kept.push(key)
+  }
+  return kept.toReversed().slice(0, max)
 }
