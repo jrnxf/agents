@@ -183,6 +183,50 @@ test("a file that a proxy refuses waits behind the others, for a few tries", asy
   expect(logs.filter((line) => line.includes(big.id))).toHaveLength(1)
 })
 
+// Bug: a put had no time limit, so a hub or a proxy that took the bytes and
+// never answered held back each later file of the queue while the line
+// stayed open, and the phone showed each image after it as not copied.
+test("a put that the hub never answers ends after its time limit", async () => {
+  const files = openFiles()
+  const stuck = await files.put(bytesOf("the file that hangs"), "a.txt")
+  const next = await files.put(bytesOf("the file behind it"), "b.txt")
+  const tries: string[] = []
+  const logs: string[] = []
+  const sender = createFileSender({
+    store: files,
+    hub: () => hub,
+    retry: { firstMs: 1, maxMs: 1 },
+    putDeadline: () => 50,
+    latePuts: 2,
+    log: (line) => logs.push(line),
+    fetch: (url, init) => {
+      const id = url.split("/").at(-1) ?? ""
+      tries.push(id === stuck.id ? "stuck" : "next")
+      // Each put of the first file never gets an answer.
+      if (id === stuck.id) {
+        return new Promise((_, fail) => {
+          init?.signal?.addEventListener("abort", () =>
+            fail(new Error("abort")),
+          )
+        })
+      }
+      return Promise.resolve(new Response("{}", { status: 201 }))
+    },
+  })
+  cleanups.push(() => sender.stop())
+  sender.acked([
+    entryNaming(1, stuck.id, stuck.bytes),
+    entryNaming(2, next.id, next.bytes),
+  ])
+  await sender.idle()
+
+  // The file behind it goes, and the file that hangs goes again after its
+  // time limit, then the sender lets it go after its cap.
+  expect(tries).toEqual(["stuck", "next", "stuck"])
+  expect(files.held(HUB_OWNER)).toEqual([])
+  expect(logs.filter((line) => line.includes(stuck.id))).toHaveLength(1)
+})
+
 // Bug: the sender logged the code of a refused put as it came, so a server
 // at the URL of the hub could fill the log with a long code, or fake a line
 // of it with a line break.
