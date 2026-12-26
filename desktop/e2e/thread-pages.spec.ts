@@ -295,17 +295,24 @@ test.afterAll(async () => {
   await runner?.stop()
 })
 
-/**
- * Leaves the thread for the Agents screen through the Go menu, then opens
- * the thread again from its row in the sidebar, in the window.
- */
-async function awayAndBack(): Promise<void> {
+/** Leaves the thread for the Agents screen through the Go menu. */
+async function away(): Promise<void> {
   await hidden.app.evaluate(({ Menu }) => {
     Menu.getApplicationMenu()?.getMenuItemById("go:/agents")?.click()
   })
   await page.waitForURL("app://app/agents")
+}
+
+/** Opens the thread again from its row in the sidebar, in the window. */
+async function back(): Promise<void> {
   await page.locator(`[data-slot="thin-row"][data-thread="${ID}"]`).click()
   await page.waitForURL(`app://app/threads/${ID}`)
+}
+
+/** Leaves the thread for the Agents screen, then opens it again. */
+async function awayAndBack(): Promise<void> {
+  await away()
+  await back()
 }
 
 /** The top of a message, from the top of the view, in CSS pixels. */
@@ -517,8 +524,7 @@ test("a restore into an older turn shows no tail turn before the jump", async ()
   await expect.poll(topMessage).toBe("t8")
 
   holdPages(1)
-  await page.getByRole("link", { name: "Workspace" }).click()
-  await page.waitForURL("app://app/agents")
+  await away()
   // The turns that show in the view, from the top, after each change of the
   // page and each scroll: a change that could paint. Not each frame: the
   // hidden window paints about one frame a second.
@@ -560,8 +566,7 @@ test("a restore into an older turn shows no tail turn before the jump", async ()
       },
     }
   })
-  await page.getByRole("link", { name: /^Threads/ }).click()
-  await page.waitForURL(`app://app/threads/${ID}`)
+  await back()
   // The tail is in place, and the first page waits: only the skeleton shows.
   await expect.poll(() => hold?.count ?? 0).toBeGreaterThanOrEqual(1)
   await expect(messages).toHaveCount(2)
