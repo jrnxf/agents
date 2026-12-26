@@ -6,6 +6,7 @@ import { commitShaSchema } from "../protocol"
 import { mailboxOf } from "./delivery"
 import { pullRequestStatus, type PullRequestView } from "./owner-label"
 import { runningTurnOf } from "./thread-turns"
+import { shortAge } from "./threads/band"
 import { byStart } from "./threads/tree"
 
 import type {
@@ -14,6 +15,7 @@ import type {
   PlaceFile,
   StepStartEvent,
   StepUsageEvent,
+  ThreadTask,
 } from "../protocol"
 import type { ThreadRow } from "./threads/gaps"
 
@@ -691,6 +693,63 @@ export function childStopTurn(
 ): string | null {
   if (child.state !== "running" && child.state !== "waiting") return null
   return child.turn === undefined || child.turn === "" ? null : child.turn
+}
+
+// --- Background tasks ---------------------------------------------------------
+
+/** One row of "Background tasks" (thread screens issue 13). */
+export type TaskRow = {
+  id: string
+  /** `shell` or `agent`, or null for a kind that the app does not know. */
+  kind: "shell" | "agent" | null
+  description: string
+  /** The age from the start of the task: "12s", "4m". */
+  age: string
+  /** The owner sent `task.stop`, and the summary still lists the task. */
+  stopping: boolean
+}
+
+/**
+ * The rows of the live tasks of a thread, in the order of the summary.
+ * `stopping` holds the ids whose stop went: such a row shows as pending
+ * until the summary drops the task. `now` is on the clock of the runner.
+ */
+export function taskRows(
+  tasks: readonly ThreadTask[] | undefined,
+  stopping: ReadonlySet<string>,
+  now: number,
+): TaskRow[] {
+  return (tasks ?? []).map((task) => ({
+    id: task.id,
+    kind: task.kind === "shell" || task.kind === "agent" ? task.kind : null,
+    description: task.description,
+    age: shortAge(now - task.startedAt),
+    stopping: stopping.has(task.id),
+  }))
+}
+
+/**
+ * The stops that still wait for the summary to drop their task. A task that
+ * the list of the summary no longer holds leaves the set, so the set never
+ * grows. A summary with no list has no live task: the runner leaves `tasks`
+ * out then. The panel drops a stop that waits past its deadline.
+ */
+export function keptStops(
+  stopping: ReadonlySet<string>,
+  tasks: readonly ThreadTask[] | undefined,
+): ReadonlySet<string> {
+  const live = new Set((tasks ?? []).map((task) => task.id))
+  const kept = [...stopping].filter((id) => live.has(id))
+  return kept.length === stopping.size ? stopping : new Set(kept)
+}
+
+/** "1 task", "2 tasks": the mark of a thread with live tasks, or null. */
+export function taskMark(
+  tasks: readonly ThreadTask[] | undefined,
+): string | null {
+  const count = tasks?.length ?? 0
+  if (count === 0) return null
+  return count === 1 ? "1 task" : `${count} tasks`
 }
 
 // --- Spent --------------------------------------------------------------------

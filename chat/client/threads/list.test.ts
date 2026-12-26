@@ -11,6 +11,7 @@ import { needsYouSet, ownerInputOf } from "./needs-you"
 import { hubRefusedDevice, type SourceConfig } from "./sources"
 import {
   createThreadList,
+  MARKS_SAVE_MS,
   SEEN_WRITE_MS,
   type ThreadList,
   type ThreadListSnapshot,
@@ -590,6 +591,60 @@ test("an open thread sends at most one seen PUT each 2s, with the mark the owner
   }
 })
 
+// Bug: an open thread that streams read, parsed and wrote the seen mark of
+// each thread that the device had seen, at each entry. With 10,000 seen
+// threads, that took 20ms of each entry, and a key press waited 96ms.
+test("an open thread that streams writes the local marks at most once each 1s, and the last mark at the stop", async () => {
+  const thread = summary({ state: "running", seq: 12 })
+  const runner = fakeRunner([thread])
+  const memory = memoryStorage()
+  const written: number[] = []
+  const storage = {
+    get: (key: string) => memory.get(key),
+    set: (key: string, value: string) => {
+      memory.set(key, value)
+      written.push(readMarks(memory).seen[thread.id] ?? 0)
+    },
+  }
+  const list = createThreadList({
+    sources: [{ key: "runner", kind: "runner", baseUrl: RUNNER_BASE }],
+    storage,
+    fetch: runner.fetch,
+  })
+  const abort = new AbortController()
+  stops.push(() => abort.abort())
+  void list.start(abort.signal)
+  await until(list, isLive)
+
+  const seeUpTo = async (seq: number) => {
+    runner.put({ ...thread, seq })
+    await until(list, (snapshot) =>
+      snapshot.all.some((row) => row.summary.seq === seq),
+    )
+    await list.markSeen(thread.id)
+  }
+  jest.useFakeTimers()
+  try {
+    await list.markSeen(thread.id)
+    expect(written).toEqual([12])
+
+    await seeUpTo(13)
+    await seeUpTo(14)
+    expect(written).toEqual([12])
+    expect(list.snapshot().marks.seen[thread.id]).toBe(14)
+
+    jest.advanceTimersByTime(MARKS_SAVE_MS)
+    expect(written).toEqual([12, 14])
+
+    await seeUpTo(15)
+    expect(written).toEqual([12, 14])
+    abort.abort()
+    expect(written).toEqual([12, 14, 15])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 // Bug: a seen write that waited for its 2s was lost when the window closed,
 // and a failed write never went again.
 test("a local seen mark larger than the runner's goes out at the next load", async () => {
@@ -803,6 +858,29 @@ test("a thread deleted while the app was away leaves the list when it reads agai
   runner.restart()
   const reset = await until(list, (s) => runner.streams() === 3 && isLive(s))
   expect(idsOf(reset, threads)).toEqual([kept.id])
+})
+
+// Bug: the catch-up after a drop painted the whole list once per change, so
+// a hub list of 5,410 threads drew for minutes before it reached `live`.
+test("the changes of a catch-up paint once, at live", async () => {
+  const threads = Array.from({ length: 40 }, () => summary())
+  const { list, runner } = await liveList(threads)
+
+  runner.drop()
+  for (const row of threads) runner.put({ ...row, title: "Renamed" })
+  const shown: number[] = []
+  stops.push(
+    list.subscribe(() => {
+      const renamed = list
+        .snapshot()
+        .all.filter((thread) => thread.summary.title === "Renamed")
+      shown.push(renamed.length)
+    }),
+  )
+  await until(list, (s) => runner.streams() === 2 && isLive(s))
+  // Each paint shows none of the changes or all of them.
+  expect(shown.filter((count) => count > 0 && count < 40)).toEqual([])
+  expect(shown.at(-1)).toBe(40)
 })
 
 /** The ids of the archived threads of a snapshot, in the order of the fixtures. */
