@@ -106,7 +106,7 @@ const OFF_KEY_BYTES = 82
 
 /** The refusal when the off keys of the hooks do not fit in one exec. */
 export const TOO_MANY_HOOKS =
-  "The git config of this folder names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
+  "The git config names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
 /**
  * The hook names of the output of `HOOK_LIST`, read chunk by chunk, so the
@@ -141,7 +141,7 @@ export function hookNames() {
       try {
         take(decoder.decode(chunk, { stream: true }), false)
       } catch {
-        failure = "A hook name in the git config of this folder is not UTF-8."
+        failure = "A hook name in the git config is not UTF-8."
       }
     },
     end(): ReadonlySet<string> {
@@ -149,7 +149,7 @@ export function hookNames() {
         try {
           take(decoder.decode(), true)
         } catch {
-          failure = "A hook name in the git config of this folder is not UTF-8."
+          failure = "A hook name in the git config is not UTF-8."
         }
       }
       if (failure !== null) throw new GitError(failure)

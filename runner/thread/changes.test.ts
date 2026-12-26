@@ -24,10 +24,13 @@ import { scheduler } from "node:timers/promises"
 
 import {
   ChangesTimeout,
+  GitFailed,
+  gitSaid,
   dropChangesMemo,
   makeChangesWatch,
   newChangesMemo,
   readChanges,
+  readFailure,
   type ChangesWatch,
 } from "./changes"
 
@@ -917,6 +920,27 @@ describe("readChanges", () => {
   })
 })
 
+// The bug: the panel, the hub copy and the phone showed the owner's home
+// folder ("line 3 of the git config file /home/<name>/.gitconfig"), and a
+// long path cut the end off "Permission denied", so the plain words failed.
+test("the cause of a failed read names no path outside the folder", () => {
+  const cause = (err: string) =>
+    readFailure(new GitFailed("diff", 128, gitSaid(err)))
+  expect(cause("fatal: bad config line 3 in file /home/user/.gitconfig")).toBe(
+    "Git cannot read line 3 of the global git config.",
+  )
+  expect(cause("fatal: bad config line 2 in file .git/config")).toBe(
+    "Git cannot read line 2 of the git config of this repo.",
+  )
+  const deep = `/home/user/${"deep/".repeat(40)}a.txt`
+  expect(cause(`error: could not open '${deep}': Permission denied`)).toBe(
+    "Git may not open a.txt, a file it needs.",
+  )
+  expect(
+    cause("fatal: unable to access '/home/user/repo/.git/x.idx': I/O error"),
+  ).toBe("git diff failed: unable to access 'x.idx': I/O error")
+})
+
 describe("the watch", () => {
   /** A watch of `folder` that counts its reads. */
   function watchOf(folder: string) {
@@ -1285,6 +1309,52 @@ describe("the watch", () => {
       jest.advanceTimersByTime(1)
       await watch.idle()
       expect(watch.current()).toEqual(after)
+    } finally {
+      watch.stop()
+      jest.useRealTimers()
+    }
+  })
+
+  // The bug: a repo that git refuses for good sent a frame, and wrote the
+  // hub copy, every 5s: 24 a minute for each open thread.
+  test("a read that fails for good sends a frame at most once a minute after the backoff", async () => {
+    const folder = repository()
+    let reads = 0
+    const waits: number[] = []
+    let watch: ReturnType<typeof makeChangesWatch> | null = null
+    watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => {
+        const failure = watch?.failure()
+        if (failure) waits.push(failure.retryAt - Date.now())
+      },
+      read: async () => {
+        reads++
+        throw new GitFailed(
+          "diff",
+          128,
+          "bad config line 1 in file .git/config",
+        )
+      },
+    })
+    watches.push(watch)
+    jest.useFakeTimers()
+    try {
+      watch.open()
+      const deadline = performance.now() + 3_000
+      while (watch.watching !== WATCHERS) {
+        if (performance.now() > deadline) throw new Error("No watchers")
+        await scheduler.yield()
+      }
+      await watch.idle()
+      // Two minutes, a second at a time.
+      for (let second = 0; second < 120; second++) {
+        jest.advanceTimersByTime(1_000)
+        await watch.idle()
+      }
+      // Reads at 0, 10, 30, 70s and 130s: 4 in the two minutes.
+      expect(waits).toEqual([10_000, 20_000, 40_000, 60_000])
+      expect(reads).toBe(4)
     } finally {
       watch.stop()
       jest.useRealTimers()

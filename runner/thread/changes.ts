@@ -331,7 +331,7 @@ export class GitFailed extends Error {
   constructor(
     readonly what: string,
     readonly code: number,
-    /** The first line of git's message, or "" for none. */
+    /** The first line of git's message, uncut, or "" for none. */
     readonly said: string,
   ) {
     super(`git ${what} ended with code ${code}.`)
@@ -347,7 +347,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/g
 
 /**
  * The first `fatal:` or `error:` line of a git stderr, else its first line,
- * with no prefix and no control character, cut to `SAID_CAP`.
+ * with no prefix and no control character. Uncut, so a match sees all of it.
  */
 export function gitSaid(err: string): string {
   const lines = err
@@ -356,8 +356,57 @@ export function gitSaid(err: string): string {
     .filter((line) => line !== "")
   const line =
     lines.find((each) => /^(fatal|error): /.test(each)) ?? lines[0] ?? ""
-  const flat = line.replace(/^(fatal|error): /, "").replace(CONTROL, " ")
-  return flat.length > SAID_CAP ? `${flat.slice(0, SAID_CAP - 1)}…` : flat
+  return line.replace(/^(fatal|error): /, "").replace(CONTROL, " ")
+}
+
+/** Text cut to `SAID_CAP` characters. */
+function cut(text: string): string {
+  return text.length > SAID_CAP ? `${text.slice(0, SAID_CAP - 1)}…` : text
+}
+
+/** A path in a git message, bare or in quotes. */
+const PATH =
+  /'([^']*\/[^']*)'|"([^"]*\/[^"]*)"|((?:~|\.{0,2})?\/?[^\s'":]*\/[^\s'":]+)/g
+
+/**
+ * A path as the panel may show it: the last two parts of a path in the
+ * folder, and only the file name of a path outside it, which can name the
+ * owner's home folder.
+ */
+function shortPath(path: string): string {
+  const parts = path.split("/").filter((part) => part !== "")
+  const outside = path.startsWith("/") || path.startsWith("~")
+  return parts.slice(outside ? -1 : -2).join("/")
+}
+
+/** A git message with each path cut by `shortPath`. */
+function shortPaths(said: string): string {
+  return said.replace(
+    PATH,
+    (whole: string, single?: string, double?: string, bare?: string) => {
+      const path = single ?? double ?? bare ?? whole
+      const short = shortPath(path)
+      return single !== undefined
+        ? `'${short}'`
+        : double !== undefined
+          ? `"${short}"`
+          : short
+    },
+  )
+}
+
+/** The scope of a git config file, as the panel names it. */
+function configScope(path: string): string {
+  if (/(^|\/)\.git\/(config|config\.worktree)$/.test(path)) {
+    return "the git config of this repo"
+  }
+  if (path.startsWith("/etc/") || path.endsWith("/etc/gitconfig")) {
+    return "the system git config"
+  }
+  if (/(^|\/)\.gitconfig$|(^|\/)git\/config$/.test(path)) {
+    return "the global git config"
+  }
+  return `the git config file ${shortPath(path)}`
 }
 
 /** Throws when a git command ended with a code that is not 0. */
@@ -375,9 +424,11 @@ function ok(
  * Each pattern matches the text of git 2.54.0.
  */
 function knownRefusal(said: string): string | null {
-  const config = /^bad config line (\d+) in (?:file|blob) (.+)$/.exec(said)
+  const config = /^bad config line (\d+) in (file|blob) (.+)$/.exec(said)
   if (config !== null) {
-    return `Git cannot read line ${config[1]} of the git config file ${config[2]}.`
+    const where =
+      config[2] === "blob" ? "a git config blob" : configScope(config[3] ?? "")
+    return `Git cannot read line ${config[1]} of ${where}.`
   }
   if (/index file (smaller than expected|corrupt)|bad index file/.test(said)) {
     return "The git index of this folder is damaged."
@@ -386,7 +437,11 @@ function knownRefusal(said: string): string | null {
     return "Git does not trust this folder, because another user owns it."
   }
   if (said.endsWith("Permission denied")) {
-    return `Git may not open a file it needs: ${said}`
+    const path = [...said.matchAll(PATH)][0]
+    const file = path?.[1] ?? path?.[2] ?? path?.[3]
+    return file === undefined
+      ? "Git may not open a file it needs."
+      : `Git may not open ${shortPath(file)}, a file it needs.`
   }
   return null
 }
@@ -403,7 +458,7 @@ export function readFailure(error: unknown): string {
     if (known !== null) return known
     return error.said === ""
       ? error.message
-      : `git ${error.what} failed: ${error.said}`
+      : cut(`git ${error.what} failed: ${shortPaths(error.said)}`)
   }
   // A file of the runner's own work, such as its copy of the index.
   if (error instanceof Error && "code" in error && "path" in error) {
@@ -414,10 +469,7 @@ export function readFailure(error: unknown): string {
   }
   if (error instanceof Error) {
     const first = error.message.split("\n")[0]?.trim() ?? ""
-    if (first !== "")
-      return first.length > SAID_CAP
-        ? `${first.slice(0, SAID_CAP - 1)}…`
-        : first
+    if (first !== "") return cut(shortPaths(first))
   }
   return "The read of the changes failed."
 }
@@ -1935,9 +1987,9 @@ export function makeChangesWatch(options: {
       next = await read(folder, memo)
     } catch (error) {
       if (!active() || own !== generation) return
-      if (error instanceof ChangesTimeout) {
-        safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
-      }
+      // A failed read (a timeout too) doubles the next wait, so a repo that
+      // git refuses for good sends a frame at most once a minute (spec 5.3).
+      safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       // Keep the last list, or "reading" until the first successful read,
       // and say why (spec 5.3). `request` sends it with the next read time.
       failed = readFailure(error)
@@ -1954,8 +2006,9 @@ export function makeChangesWatch(options: {
     // The watchers see each change but a lost event, so a quiet tree needs
     // the safety read less and less often. A lost event then shows within
     // `safetyMaxMs`, and within `safetyMs` once anything else stirs.
+    // The first good read after a failed one resets the wait.
     safetyMs =
-      same && !asked
+      same && !asked && !cleared
         ? Math.min(safetyMs * 2, timing.safetyMaxMs)
         : timing.safetyMs
     // A repo where the look found none (a `git init` in a folder above, or
