@@ -858,7 +858,7 @@ function said({ login, body, association = "MEMBER", bot = false }: Said) {
 function reviewThread(
   id: string,
   comments: Said[],
-  more: { resolved?: boolean; total?: number } = {},
+  more: { resolved?: boolean; total?: number; hunk?: string } = {},
 ) {
   const [first, ...rest] = comments.map(said)
   return {
@@ -877,7 +877,7 @@ function reviewThread(
         nodes:
           first === undefined
             ? []
-            : [{ ...first, diffHunk: "@@ -1 +1 @@\n-a\n+b" }],
+            : [{ ...first, diffHunk: more.hunk ?? "@@ -1 +1 @@\n-a\n+b" }],
       },
       last: { nodes: more.total === undefined ? comments.map(said) : rest },
     },
@@ -1431,4 +1431,24 @@ test("a comment that gh posts with no link reads as posted with an empty link", 
   expect((await replied).value).toEqual({
     posted: [{ thread: null, resolved: false }],
   })
+})
+
+test("an HTML comment in the code of a hunk cuts the hunk", async () => {
+  const s = setup()
+  const id = await reviewed(s)
+  const state = reviewState()
+  const pull = state.pulls?.["acme/widgets#42"] ?? {}
+  const hunk =
+    "@@ -1,2 +1,2 @@\n-<!-- the old header\n+<!-- the header\n <main>"
+  pull.reviewThreads = {
+    pageInfo: { hasNextPage: false },
+    edges: [
+      reviewThread("PRRT_a", [{ login: "alice", body: "Close it." }], { hunk }),
+    ],
+  }
+  s.gh.set(state)
+
+  const read = await call(s, id, "comments", { number: 42 })
+
+  expect(read.value).toMatchObject({ threads: [{ hunk }] })
 })

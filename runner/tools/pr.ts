@@ -506,6 +506,13 @@ const NOTE =
 /** The length of a value as the agent gets it. */
 const size = (value: unknown) => JSON.stringify(value).length
 
+/** A text with each hidden character removed. A newline and a tab stay. */
+function withoutHidden(text: string): string {
+  return text.replaceAll(HIDDEN_ALL, (char) =>
+    char === "\n" || char === "\t" ? char : "",
+  )
+}
+
 /** What the runner did to a body before the agent gets it (spec 5.2). */
 export type CleanBody = { body: string; cut: boolean; removed: boolean }
 
@@ -520,9 +527,7 @@ const HIDDEN_ALL = new RegExp(HIDDEN_CHAR.source, "gu")
 export function cleanBody(text: string, limit = COMMENT_CHARS): CleanBody {
   const noComments = text.replaceAll(/<!--[\s\S]*?(?:-->|$)/g, "")
   const lines = noComments.replaceAll("\r\n", "\n")
-  const visible = lines.replaceAll(HIDDEN_ALL, (char) =>
-    char === "\n" || char === "\t" ? char : "",
-  )
+  const visible = withoutHidden(lines)
   const removed = noComments !== text || visible !== lines
   const chars = [...visible]
   const cut = chars.length > limit
@@ -544,10 +549,14 @@ function commentView(comment: RawComment) {
   }
 }
 
-/** The last lines of a diff hunk, at most `HUNK_CHARS` characters. */
+/**
+ * The last lines of a diff hunk, at most `HUNK_CHARS` characters. A hunk is
+ * code, not Markdown: an HTML comment in it is code too, so only the hidden
+ * characters leave.
+ */
 function hunkOf(hunk: string): string {
-  const last = cleanBody(hunk, Number.MAX_SAFE_INTEGER)
-    .body.split("\n")
+  const last = withoutHidden(hunk.replaceAll("\r\n", "\n"))
+    .split("\n")
     .slice(-HUNK_LINES)
     .join("\n")
   return last.length > HUNK_CHARS ? `…${last.slice(-HUNK_CHARS)}` : last
