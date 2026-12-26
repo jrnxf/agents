@@ -628,8 +628,11 @@ function FileMark({
 }
 
 /**
- * The "quoted name" mark. It never shrinks: the name gives way to it. The
- * mark is a button: a tap, a hover, or Enter on focus opens its meaning.
+ * The "quoted name" mark. It keeps its width while the name is above its
+ * 40px floor, then gives way, so a quoted name with a second mark still
+ * fits a 195px row. Its shrink is 1 against 100000 for the name: its share
+ * of a deficit is under 1/64px while the name shrinks. A factor under 1
+ * would not work: flex then takes only that part of the deficit. The mark is a button: a tap, a hover, or Enter on focus opens its meaning.
  */
 function QuotedMark() {
   return (
@@ -644,7 +647,7 @@ function QuotedMark() {
             type="button"
             aria-label="quoted name"
             title=""
-            className="block h-4 shrink-0 cursor-default rounded bg-fail/12 px-1 meta-size leading-4 whitespace-nowrap text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="block h-4 min-w-0 cursor-default truncate rounded bg-fail/12 px-1 meta-size leading-4 text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           />
         }
       >
@@ -685,13 +688,13 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
       {/* A name with its marks can be wider than a phone row. The name
-          gives way, never a mark or the counts. A quoted name gives way
-          first (the high shrink), down to 40px. Any name takes at most
-          62%. */}
+          gives way, never the counts. A quoted name gives way first (the
+          high shrink), down to 40px, then its mark. Any name takes at
+          most 62%. */}
       <span
         className={cn(
           "max-w-[62%] min-w-0 truncate font-mono text-xs",
-          file.unreadable && "min-w-10 shrink-[100]",
+          file.unreadable && "min-w-10 shrink-[100000]",
         )}
       >
         {name}
