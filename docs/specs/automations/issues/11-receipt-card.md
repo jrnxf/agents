@@ -1,6 +1,6 @@
 # The receipt card
 
-Status: built. Changed from the plan:
+Status: built in PR 1070. Changed from the plan:
 
 - When shows the words of the service ("At 9:00 AM, Monday through Friday"), as the preview of issue 12 does. The mock had "Every weekday at 9:00 AM". One text for each screen comes from one place, and the first load of a thread needs no `cronstrue`.
 - A folded receipt says the state of now at each width ("Check the deploy now runs at 7:00 PM, Monday through Friday"). The mock had two texts, and one of them told of the change.
