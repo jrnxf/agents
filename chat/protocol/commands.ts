@@ -230,7 +230,10 @@ export const gitCommitSchema = z.looseObject({
   paths: z.array(z.string().min(1)).min(1).max(PLACE_FILES_CAP),
   message: z
     .string()
-    .max(COMMIT_MESSAGE_MAX)
+    .max(
+      COMMIT_MESSAGE_MAX,
+      `The message is longer than ${COMMIT_MESSAGE_MAX} characters.`,
+    )
     .regex(/\S/, "The message is empty.")
     // Git cannot store a NUL in a commit message: `commit-tree` fails.
     .refine(
@@ -301,9 +304,16 @@ export function commandErrorMessage(body: unknown, error: z.ZodError): string {
     return error.message
   }
   if (body.type === "git.commit") {
-    // A message the schema refuses gets its own sentence, not the JSON.
+    // A message that a rule of the schema refuses gets the sentence of that
+    // rule, not the JSON. A missing message or one of another type has no
+    // sentence: the app never sends one.
     const message = error.issues.find(
-      (issue) => issue.path.length === 1 && issue.path[0] === "message",
+      (issue) =>
+        issue.path.length === 1 &&
+        issue.path[0] === "message" &&
+        (issue.code === "custom" ||
+          issue.code === "too_big" ||
+          issue.code === "invalid_format"),
     )
     return message?.message ?? error.message
   }

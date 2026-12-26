@@ -490,7 +490,7 @@ describe("the owner commit", () => {
 
   // The bug: a message with a NUL passed the schema, and the commit then
   // failed with "git commit-tree failed.", which names no cause.
-  test("a commit message with a NUL passes the schema", () => {
+  test("a commit message with a NUL fails at commit-tree with no reason", () => {
     const folder = repository()
     const body = { ...command(folder, ["b.txt"]), message: "sub\0ject" }
     const parsed = commandSchema.safeParse(body)
