@@ -11,6 +11,7 @@ import {
   composerControls,
   copyBehindOf,
   deliveryOf,
+  runnerNameOf,
   waitingAgainOf,
   draftOf,
   draftProblem,
@@ -365,6 +366,7 @@ export function ThreadComposer({
     waitingAgain,
     refusedBefore,
     behind: copyBehindOf(state, log.entries),
+    name: runnerNameOf(state),
   }
   // A message of this device that another device took back (hub copy spec
   // 5.8): it leaves "Sent to the Mac", and its text stays on this page with
@@ -412,7 +414,12 @@ export function ThreadComposer({
     ...sentCommands.map((s) => s.command),
     ...outgoing.map((o) => o.command.id),
   ])
-  const others = othersWaiting(mailbox, ownIds, log.clockOffsetMs)
+  const others = othersWaiting(
+    mailbox,
+    ownIds,
+    log.clockOffsetMs,
+    deliveryInput.name,
+  )
   // The picked values that the stream has not returned yet.
   const [sent, setSent] = React.useState<Readonly<Record<string, string>>>({})
   const mode = modePick(state, sent.permissionMode ?? null)

@@ -8,6 +8,7 @@ import {
   copyBehindOf,
   deliveryOf,
   restoredOutgoing,
+  runnerNameOf,
   waitingAgainOf,
   type SentCommand,
 } from "./delivery"
@@ -51,6 +52,28 @@ const message: ThreadEntry = {
   turn: "t",
   event: { type: "user.message", text: "Also check", draftId: sent.draft },
 }
+
+test("the line names the Mac by the name the hub gives", () => {
+  const none = { mailbox: [], queued: [], entries: [] }
+  const name = runnerNameOf({ owner: { name: " Studio Mac " } })
+  expect(
+    deliveryOf(sent, { ...none, mailbox: held("waiting"), name }).text,
+  ).toBe("Waiting for Studio Mac")
+  expect(
+    deliveryOf(sent, { ...none, mailbox: held("refused"), name }).text,
+  ).toBe("Studio Mac refused it: The thread is archived.")
+  // A real name keeps its case at the start of a line.
+  expect(
+    deliveryOf(sent, {
+      ...none,
+      mailbox: held("refused"),
+      name: "mac-gaps",
+    }).text,
+  ).toBe("mac-gaps refused it: The thread is archived.")
+  // A blank name, or none, reads "the Mac".
+  expect(runnerNameOf({ owner: { name: "  " } })).toBeNull()
+  expect(runnerNameOf({})).toBeNull()
+})
 
 test("a message that waits for the Mac shows as sent", () => {
   const none = { mailbox: [], queued: [], entries: [] }
