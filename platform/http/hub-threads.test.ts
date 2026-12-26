@@ -381,7 +381,8 @@ test("a list cursor older than the oldest tombstone misses a gone thread", async
 
   const before = await openStream("/v1/threads/events", device)
   await before.next("live")
-  const cursor = before.frames.at(-2)?.id
+  // The last change: the host frames before `live` carry no id.
+  const cursor = before.frames.findLast((frame) => frame.id !== null)?.id
   before.close()
   expect(cursor).toEqual(expect.any(String))
 
