@@ -4,6 +4,7 @@
 // `commands_changed` message, and the tags (the skills, the commands of the
 // terminal) come in the `init` message. The list goes to the sink once both
 // parts came, and again at each change.
+import { decodeHTML } from "entities"
 import { lstatSync } from "node:fs"
 import { join } from "node:path"
 
@@ -80,7 +81,9 @@ function sourceOf(
  * whole.
  */
 function shortened(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim()
+  // Claude Code sends a description with HTML escapes (`&lt;`). The menu
+  // shows plain text, never HTML, so they are decoded here (issue 15).
+  const line = decodeHTML(text).replace(/\s+/g, " ").trim()
   const points = [...line]
   if (points.length <= COMMAND_TEXT_MAX) return line
   return `${points

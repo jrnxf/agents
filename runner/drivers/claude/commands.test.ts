@@ -1,7 +1,8 @@
 // The slash commands of Claude Code, as the menu shows them. The risks: a
 // command of the terminal shows and does nothing when picked, a symlink in a
 // repository marks an outside file as a command of the repository, and a
-// second list adds to the first, so a removed command stays in the menu.
+// second list adds to the first, so a removed command stays in the menu,
+// and an HTML escape of a description shows as `&lt;` (issue 15).
 import { afterEach, expect, test } from "bun:test"
 import {
   mkdirSync,
@@ -78,6 +79,19 @@ test("the menu hides the commands of the terminal and tags each source", () => {
       source: "user",
     },
   ])
+})
+
+test("a description shows its HTML escapes as plain text", () => {
+  const rows = slashCommands(
+    [
+      sdk("bold", {
+        description: "Wraps &lt;b&gt; &amp; &quot;keeps&quot; it",
+      }),
+    ],
+    { skills: [], terminal: [] },
+    undefined,
+  )
+  expect(rows[0]?.description).toBe('Wraps <b> & "keeps" it')
 })
 
 test("a list goes out once both parts came, and a new list replaces it", () => {
