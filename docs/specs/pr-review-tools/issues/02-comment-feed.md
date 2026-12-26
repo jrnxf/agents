@@ -1,6 +1,6 @@
 # New review comments in auto-fix
 
-Status: held. It waits on the owner's pick of spec section 7.3.
+Status: held. The owner held it on 2026-12-26 (spec section 7.3).
 
 Wave 2. Spec: [review comments in the pull request tools](../spec.md), section 5.7.
 

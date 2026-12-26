@@ -1,6 +1,6 @@
 # Spec: review comments in the pull request tools
 
-Status: proposed. The owner's picks of section 7 are open. The issue files are in `issues/`.
+Status: decided. The owner made the picks of section 7 on 2026-12-26: one card for each `pr.reply` call, no agent label on a reply, issue 02 held, and a card for a rerun only for a macOS job. Issue 01 is built in PR 1064. The issue files are in `issues/`.
 Date: 2026-12-26.
 
 This spec builds on [tools for threads](../thread-tools/spec.md), which left this work out: "Review comments, a review by the agent, and a reply to a review: later work" (its section 10). The layout is in [the issue tracker note](../../agents/issue-tracker.md).
@@ -258,7 +258,7 @@ export const prReply = defineTool({
 })
 ```
 
-`REPLY_CHARS` is 4,000 and `MAX_REPLIES` is 20. GitHub takes 65,536 characters (section 2.3). A reply to a review is short, and the owner must read each one on the card. No data gives 4,000 and 20.
+`REPLY_CHARS` is 4,000 and `MAX_REPLIES` is 20. GitHub takes 65,536 characters (section 2.3). A reply to a review is short, and the owner must read each one on the card. No data gives 4,000 and 20. The texts of one call hold at most 48 KiB (`REPLY_CARD_BYTES`): above it the card does not fit one entry of the thread (64 KiB), and the runner would cut a text that the owner must read in full. A call over it is refused with "The replies are too long for one card. Make them shorter, or post them in two calls."
 
 **The steps of the handler.**
 

@@ -1,6 +1,6 @@
 # The review tools
 
-Status: planned.
+Status: built in PR 1064.
 
 Wave 1. Spec: [review comments in the pull request tools](../spec.md), sections 5.1 to 5.6, 5.8 and 5.9.
 
