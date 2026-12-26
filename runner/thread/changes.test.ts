@@ -1147,6 +1147,49 @@ describe("the watch", () => {
     })
   })
 
+  // The bug: a read that throws keeps the old list with no sign of the
+  // error, so the owner sees an old list as current before a push.
+  test("a read that throws keeps the old list and says why until a read succeeds", async () => {
+    const folder = repository()
+    writeFileSync(join(folder, "a.txt"), "edited\n")
+    let changed = 0
+    const watch = makeChangesWatch({
+      folder: () => folder,
+      changed: () => changed++,
+    })
+    watches.push(watch)
+    watch.open()
+    await watch.idle()
+    const good = watch.current()
+    expect(good).toMatchObject({ uncommitted: { files: [{ path: "a.txt" }] } })
+    expect(watch.failure()).toBeNull()
+
+    // A filter driver name that is not UTF-8 makes each read throw.
+    const config = join(folder, ".git", "config")
+    const before = readFileSync(config)
+    appendFileSync(
+      config,
+      Buffer.from('[filter "bad\xff"]\n\tclean = cat\n', "latin1"),
+    )
+    writeFileSync(join(folder, "b.txt"), "edited too\n")
+    const seen = changed
+    watch.turnEnded()
+    await watch.idle()
+    expect(watch.current()).toEqual(good)
+    expect(watch.failure()).toMatchObject({
+      reason: "A filter driver name in the git config is not UTF-8.",
+    })
+    expect(changed).toBeGreaterThan(seen)
+
+    writeFileSync(config, before)
+    watch.turnEnded()
+    await watch.idle()
+    expect(watch.failure()).toBeNull()
+    expect(watch.current()).toMatchObject({
+      uncommitted: { files: [{ path: "a.txt" }, { path: "b.txt" }] },
+    })
+  })
+
   test("a safety read that times out doubles the very next wait", async () => {
     const folder = repository()
     const before = { uncommitted: { files: [], more: 0 } }

@@ -93,6 +93,7 @@ import type {
   OtherAnchor,
   OtherFrom,
   PageAnchor,
+  ChangesError,
   PlaceChanges,
   PlaceFile,
   PlaceFileList,
@@ -1011,6 +1012,11 @@ export const placeChangesSchema = z.looseObject({
   current: z.string().optional(),
 })
 
+export const changesErrorSchema = z.looseObject({
+  reason: z.string(),
+  retryAt: z.number(),
+})
+
 export const slashCommandSchema = z.looseObject({
   name: z.string(),
   description: z.string(),
@@ -1042,6 +1048,8 @@ export const sessionInfoSchema = z.looseObject({
   options: z.array(sessionOptionSchema),
   queued: z.array(queuedDraftSchema),
   changes: z.union([placeChangesSchema, z.literal("reading")]).optional(),
+  // A value that an app cannot read counts as no error, so the frame stays.
+  changesError: changesErrorSchema.optional().catch(undefined),
   commands: z.array(slashCommandSchema).optional(),
   gitDraft: gitDraftSchema.optional().catch(undefined),
 })
@@ -1528,6 +1536,7 @@ export type SchemaProofs = [
   Expect<Proof<PlaceFile, typeof placeFileSchema>>,
   Expect<Proof<PlaceFileList, typeof placeFileListSchema>>,
   Expect<Proof<PlaceChanges, typeof placeChangesSchema>>,
+  Expect<Proof<ChangesError, typeof changesErrorSchema>>,
   Expect<Proof<SessionInfo, typeof sessionInfoSchema>>,
   Expect<Proof<GitDraft, typeof gitDraftSchema>>,
   Expect<Proof<SlashCommand, typeof slashCommandSchema>>,

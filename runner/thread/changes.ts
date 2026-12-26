@@ -23,6 +23,7 @@
 // no read: `HEAD`, the index and the refs start one through watchers of the
 // git folders, which are outside the work tree in a linked worktree.
 import {
+  type ChangesError,
   PLACE_FILES_CAP,
   type PlaceChanges,
   type PlaceFile,
@@ -100,10 +101,13 @@ const BASE_REFS = [
   "refs/heads/master",
 ]
 
+/** The text of the timeout of a read. */
+const TOO_LONG = "The read of the changes took too long."
+
 /** A read that took longer than its limit. */
 export class ChangesTimeout extends Error {
   constructor() {
-    super("The read of the changes took too long.")
+    super(TOO_LONG)
   }
 }
 
@@ -252,9 +256,7 @@ function hookList(
     listed = gitOnce(cwd, HOOK_LIST, signal, undefined, env, names).then(
       (run) => {
         // 1: no hook key.
-        if (run.code !== 0 && run.code !== 1) {
-          throw new Error(`git config ended with code ${run.code}.`)
-        }
+        if (run.code !== 0 && run.code !== 1) ok(run, "config")
         return names.end()
       },
     )
@@ -265,7 +267,7 @@ function hookList(
 
 /**
  * One git call, with `SAFE_CONFIG` and the environment `env`. With `names`,
- * the stdout goes there and the stderr nowhere. With `bytes`, the stdout is
+ * the stdout goes there, not to `out`. With `bytes`, the stdout is
  * one char for each byte (latin1).
  */
 async function gitOnce(
@@ -285,7 +287,7 @@ async function gitOnce(
       signal,
       stdin: written ? "pipe" : (input ?? "ignore"),
       stdout: "pipe",
-      stderr: names === undefined ? "pipe" : "ignore",
+      stderr: "pipe",
       env,
     })
   let child: ReturnType<typeof start>
@@ -299,10 +301,12 @@ async function gitOnce(
     throw error
   }
   if (names !== undefined) {
+    // The stderr is read at once, so a long one never stops git.
+    const err = new Response(child.stderr).text()
     for await (const chunk of child.stdout) names.push(chunk)
-    const code = await child.exited
+    const [code, said] = await Promise.all([child.exited, err])
     if (signal.aborted) throw new ChangesTimeout()
-    return { code, out: "", err: "" }
+    return { code, out: "", err: said }
   }
   if (written && child.stdin !== undefined) {
     // Git can exit before it reads all of its input. The EPIPE is no crash.
@@ -322,18 +326,108 @@ async function gitOnce(
   return { code, out, err }
 }
 
+/** A git command that ended with a code that is not 0, and what git said. */
+export class GitFailed extends Error {
+  constructor(
+    readonly what: string,
+    readonly code: number,
+    /** The first line of git's message, or "" for none. */
+    readonly said: string,
+  ) {
+    super(`git ${what} ended with code ${code}.`)
+  }
+}
+
+/** The most characters of git's message that a failure keeps. */
+const SAID_CAP = 160
+
+/** A control character: git prints each byte of a path as it is. */
+// oxlint-disable-next-line no-control-regex -- the point is to drop them
+const CONTROL = /[\u0000-\u001f\u007f]/g
+
+/**
+ * The first `fatal:` or `error:` line of a git stderr, else its first line,
+ * with no prefix and no control character, cut to `SAID_CAP`.
+ */
+export function gitSaid(err: string): string {
+  const lines = err
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+  const line =
+    lines.find((each) => /^(fatal|error): /.test(each)) ?? lines[0] ?? ""
+  const flat = line.replace(/^(fatal|error): /, "").replace(CONTROL, " ")
+  return flat.length > SAID_CAP ? `${flat.slice(0, SAID_CAP - 1)}…` : flat
+}
+
 /** Throws when a git command ended with a code that is not 0. */
-function ok(run: { code: number; out: string }, what: string): string {
+function ok(
+  run: { code: number; out: string; err?: string },
+  what: string,
+): string {
   if (run.code !== 0)
-    throw new Error(`git ${what} ended with code ${run.code}.`)
+    throw new GitFailed(what, run.code, gitSaid(run.err ?? ""))
   return run.out
+}
+
+/**
+ * The known refusals of git, as plain text, or null for another message.
+ * Each pattern matches the text of git 2.54.0.
+ */
+function knownRefusal(said: string): string | null {
+  const config = /^bad config line (\d+) in (?:file|blob) (.+)$/.exec(said)
+  if (config !== null) {
+    return `Git cannot read line ${config[1]} of the git config file ${config[2]}.`
+  }
+  if (/index file (smaller than expected|corrupt)|bad index file/.test(said)) {
+    return "The git index of this folder is damaged."
+  }
+  if (said.includes("detected dubious ownership")) {
+    return "Git does not trust this folder, because another user owns it."
+  }
+  if (said.endsWith("Permission denied")) {
+    return `Git may not open a file it needs: ${said}`
+  }
+  return null
+}
+
+/**
+ * Why a read of the changes failed, as one plain sentence for the panel
+ * (thread protocol spec 5.3): a known git refusal in plain words, else a
+ * short raw cause. Never a stack.
+ */
+export function readFailure(error: unknown): string {
+  if (error instanceof ChangesTimeout) return TOO_LONG
+  if (error instanceof GitFailed) {
+    const known = knownRefusal(error.said)
+    if (known !== null) return known
+    return error.said === ""
+      ? error.message
+      : `git ${error.what} failed: ${error.said}`
+  }
+  // A file of the runner's own work, such as its copy of the index.
+  if (error instanceof Error && "code" in error && "path" in error) {
+    const path = String(error.path).split("/").slice(-2).join("/")
+    if (error.code === "EACCES" || error.code === "EPERM") {
+      return `The runner may not read ${path}.`
+    }
+  }
+  if (error instanceof Error) {
+    const first = error.message.split("\n")[0]?.trim() ?? ""
+    if (first !== "")
+      return first.length > SAID_CAP
+        ? `${first.slice(0, SAID_CAP - 1)}…`
+        : first
+  }
+  return "The read of the changes failed."
 }
 
 /** The keys of a filter driver that turn it off. */
 const FILTER_OFF = { clean: "", smudge: "", process: "", required: "false" }
 
-const DRIVER_NOT_UTF8 =
-  "A filter driver name in the git config of this folder is not UTF-8."
+// Every scope of the config counts (`noFilters` reads it with no scope
+// option), so the text names no folder.
+const DRIVER_NOT_UTF8 = "A filter driver name in the git config is not UTF-8."
 
 /** A config key of a filter driver, with the name of the driver and the key. */
 const DRIVER_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/s
@@ -1593,6 +1687,11 @@ export type ChangesWatch = {
    * read yet, and null for no folder and no git.
    */
   current(): PlaceChanges | "reading" | null
+  /**
+   * Why the last read failed, while no read since has succeeded, with the
+   * time of the next safety read. Null after a successful read.
+   */
+  failure(): ChangesError | null
   /** A reader opened the stream: a read now. The first starts the watchers. */
   open(): void
   /**
@@ -1671,6 +1770,10 @@ export function makeChangesWatch(options: {
       readChanges(folder, { limitMs: timing.limitMs, memo }))
   let memo = newChangesMemo()
   let current: PlaceChanges | null = null
+  /** Why the last read failed, or null when it succeeded. */
+  let failed: string | null = null
+  /** The failure as the frame carries it, set once the next read is timed. */
+  let failure: ChangesError | null = null
   /** A read landed since the first reader opened the stream. */
   let landed = false
   let shown = ""
@@ -1718,10 +1821,17 @@ export function makeChangesWatch(options: {
       if (error instanceof ChangesTimeout) {
         safetyMs = Math.min(safetyMs * 2, timing.safetyMaxMs)
       }
-      // Keep the last list, or "reading" until the first successful read.
+      // Keep the last list, or "reading" until the first successful read,
+      // and say why (spec 5.3). `request` sends it with the next read time.
+      failed = readFailure(error)
       return
     }
     if (!active() || own !== generation) return
+    failed = null
+    // The panel shows the failure until a read succeeds, so a read that
+    // finds the same list still sends the frame that clears it.
+    const cleared = failure !== null
+    failure = null
     const text = JSON.stringify(next)
     const same = landed && text === shown
     // The watchers see each change but a lost event, so a quiet tree needs
@@ -1734,7 +1844,7 @@ export function makeChangesWatch(options: {
     // A repo where the look found none (a `git init` in a folder above, or
     // one that the folder watcher missed): start its watchers.
     if (next !== null && !repoWatched) lookForRepo()
-    if (same) return
+    if (same && !cleared) return
     landed = true
     current = next
     shown = text
@@ -1768,6 +1878,10 @@ export function makeChangesWatch(options: {
       ) {
         safety = setTimeout(() => request(true), safetyMs)
         safety.unref()
+        if (failed !== null) {
+          failure = { reason: failed, retryAt: Date.now() + safetyMs }
+          options.changed()
+        }
       }
     })
   }
@@ -1801,6 +1915,8 @@ export function makeChangesWatch(options: {
       .then(() => dropChangesMemo(old))
     memo = newChangesMemo()
     current = null
+    failed = null
+    failure = null
     landed = false
     shown = ""
     if (closed) watchersClosed(readAgain)
@@ -2092,6 +2208,7 @@ export function makeChangesWatch(options: {
       if (landed || stopped) return current
       return options.folder() === undefined ? null : "reading"
     },
+    failure: () => failure,
     open() {
       if (stopped) return
       readers++
