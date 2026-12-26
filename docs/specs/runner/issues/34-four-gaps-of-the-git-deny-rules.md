@@ -1,6 +1,6 @@
 # Four gaps in the git deny rules of the Claude driver
 
-Status: partly done. Case 4 is closed for the `gitdir:` line through a link and the `.git` link that loops: the walk also pins the real path that the kernel opens, and a `.git` link that git cannot read gets its own rule. Case 3 is closed for the five missing patterns of a submodule git folder. These stay open, and each needs a design of its own:
+Status: partly done in PR 949. Case 4 is closed for the `gitdir:` line and the `commondir` file through a link, and for the `.git` link that git cannot read: the walk also pins the real path that the kernel opens, a `.git` link that loops gets its own rule, and a link to a folder that does not exist yet also pins that folder. Case 3 is closed for the five missing patterns of a submodule git folder, under `.git/modules/` and under `.git/worktrees/*/modules/`. These stay open, and each needs a design of its own:
 
 - Case 1 needs the read to open files outside the home folder and the checkout. A rule there can also deny a system file that the owner edits.
 - Case 2 needs a parse of each command line (`core.fsmonitor`, `core.sshCommand`, filter drivers) into a program path. A shell command has no single program path.

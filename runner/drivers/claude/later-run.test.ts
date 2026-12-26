@@ -288,6 +288,11 @@ describe("the deny rules that the driver reads as it starts", () => {
       const loop = join(repo, "loop")
       mkdirSync(loop)
       symlinkSync(".git", join(loop, ".git"))
+      // A `.git` link to a folder that does not exist yet: a thread could
+      // make it, so its config and hooks get rules too.
+      const dead = join(repo, "dead")
+      mkdirSync(dead)
+      symlinkSync(join("..", "g"), join(dead, ".git"))
 
       for (const [cwd, paths] of [
         [
@@ -299,6 +304,14 @@ describe("the deny rules that the driver reads as it starts", () => {
           ],
         ],
         [loop, [join(loop, ".git")]],
+        [
+          dead,
+          [
+            join(dead, ".git"),
+            join(repo, "g", "config"),
+            join(repo, "g", "hooks", "pre-commit"),
+          ],
+        ],
       ] as const) {
         const rules = await readCheckoutDeny(cwd, join(root, "home"), {})
         expect(uncovered(rules, [...paths])).toEqual([])
