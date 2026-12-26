@@ -21,13 +21,24 @@ export type Done = { code: number; out: string; err: string }
 export async function run(
   folder: string,
   args: readonly string[],
-  { limitMs = WORKTREE_GIT_LIMIT_MS }: { limitMs?: number } = {},
+  {
+    limitMs = WORKTREE_GIT_LIMIT_MS,
+    env = {},
+    input,
+  }: {
+    limitMs?: number
+    /** More environment keys, such as a temp index. */
+    env?: Record<string, string>
+    /** Text or bytes for the stdin of git, such as a list of paths. */
+    input?: string | Uint8Array
+  } = {},
 ): Promise<Done> {
   try {
     const done = await git(folder, args, {
       limitMs,
       // A read never takes the index lock from a git of the agent.
-      env: { GIT_OPTIONAL_LOCKS: "0" },
+      env: { GIT_OPTIONAL_LOCKS: "0", ...env },
+      ...(input === undefined ? {} : { input }),
     })
     return { code: done.code, out: done.out, err: done.err }
   } catch (error) {
@@ -77,6 +88,41 @@ export async function countLines(
     throw error
   }
   return count + (open ? 1 : 0)
+}
+
+/**
+ * The NUL-separated names of the stdout of a call that passed (`-z`), or
+ * null. The output streams past the cap of `git`, so a list of any length
+ * reads whole. A name is one character for each byte (`latin1`), so a path
+ * that is not UTF-8 goes back to git and to the disk as it was:
+ * `pathBytes` gives its bytes.
+ */
+export async function readNul(
+  folder: string,
+  args: readonly string[],
+  { limitMs = WORKTREE_GIT_LIMIT_MS }: { limitMs?: number } = {},
+): Promise<string[] | null> {
+  const chunks: Uint8Array[] = []
+  try {
+    const done = await git(folder, args, {
+      limitMs,
+      env: { GIT_OPTIONAL_LOCKS: "0" },
+      onStdout: (chunk) => {
+        chunks.push(chunk.slice())
+      },
+    })
+    if (done.code !== 0) return null
+  } catch (error) {
+    if (error instanceof GitError) return null
+    throw error
+  }
+  const text = Buffer.concat(chunks).toString("latin1")
+  return text.split("\0").filter((name) => name !== "")
+}
+
+/** The bytes of a name of `readNul`. */
+export function pathBytes(name: string): Buffer {
+  return Buffer.from(name, "latin1")
 }
 
 /** The lines of a text that hold more than space. */

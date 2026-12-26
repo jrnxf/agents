@@ -88,6 +88,19 @@ import {
   planWorktree,
   readWorktree,
 } from "../worktrees/place"
+import {
+  cannotKeep,
+  crashSnapshot,
+  deleteSnapshot,
+  onBranch,
+  pruneWorktrees,
+  putBack,
+  removeWorktree,
+  restoreSnapshot,
+  snapshotParent,
+  snapshotRef,
+  takeSnapshot,
+} from "../worktrees/snapshot"
 import { makeChangesWatch, type ChangesTiming } from "./changes"
 import { CHOICE_VALUE_MAX, cleanChoices, valueFits } from "./choices"
 import {
@@ -129,6 +142,7 @@ import type {
   StateMark,
   StepWrite,
   Store,
+  StoredWorktree,
 } from "../store/store"
 
 type ThreadCreate = Extract<Command, { type: "thread.create" }>
@@ -953,7 +967,7 @@ function worktreeResult(line: string): ResultEvent {
 
 /** The cause of a start whose worktree folder was removed after a run. */
 function worktreeGone(row: Pick<NewWorktree, "folder">): string {
-  return `the folder ${row.folder} is gone. Start a new thread to work on its branch again.`
+  return `the folder ${row.folder} is gone. Unarchive the thread to make it again on its branch.`
 }
 
 /** The files that a thread takes when its driver takes files (spec 5.9). */
@@ -1108,7 +1122,16 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * spec 5.12): from the store, or from the plan of the create before its
    * step commits the row.
    */
-  let ownWorktree: NewWorktree | null = store.worktree(thread)
+  let ownWorktree: StoredWorktree | null = store.worktree(thread)
+  /**
+   * The folder of the worktree existed once: a later missing folder was
+   * removed (issue 14), not yet made.
+   */
+  let worktreeMade = ownWorktree !== null && existsSync(ownWorktree.folder)
+  /** An archive or an unarchive runs its git steps. */
+  let worktreeBusy = false
+  /** Each wait of an archive for the end of the turn that runs. */
+  let turnWaits: (() => void)[] = []
   /** The changes of the worktree of the place, from the last read. */
   let worktreeView: ThreadWorktree | null = null
   /** A read of the changes of the worktree runs. */
@@ -1118,6 +1141,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
 
   const log = store.log(thread)
   for (const entry of log?.entries ?? []) observe(facts, entry, thread)
+  // A turn that got past the make of the worktree: only a failed make ends
+  // a turn with that subtype.
+  // A run that started may have made it before a crash: a missing folder
+  // then counts as removed, and an unarchive makes it.
+  worktreeMade ||=
+    ownWorktree !== null &&
+    (facts.lastRunStart !== undefined ||
+      (log?.entries ?? []).some(
+        (entry) =>
+          entry.event.type === "result" &&
+          (entry.event as ResultEvent).subtype !== WORKTREE_FAILED,
+      ))
   /**
    * What the restart rule needs of the log that the host read as it
    * opened, and the last seq that it covers. The rule runs first in the
@@ -1281,7 +1316,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   }
   if (log !== null) loadDriver()
   // The list shows the changes of a worktree from the start of the runner.
-  if (log !== null) readWorktreeChanges()
+  if (log !== null) {
+    // A folder that the owner removed while the runner was off.
+    findGone()
+    readWorktreeChanges()
+  }
 
   function effortFor(model: string, effort = facts.settings.effort) {
     return effortOption(
@@ -1310,22 +1349,320 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   async function placeWorktree(): Promise<string | null> {
     const folder = facts.place.folder
     if (ownWorktree === null || folder === undefined) return null
+    if (ownWorktree.removedAt !== null) return worktreeGone(ownWorktree)
     // Only the first run makes the worktree. Later, a missing folder was
     // removed, and a new branch from the old base would hide that.
     if (facts.lastRunStart !== undefined) {
       return existsSync(ownWorktree.folder) ? null : worktreeGone(ownWorktree)
     }
     try {
-      return await makeWorktree(ownWorktree, folder)
+      const failure = await makeWorktree(ownWorktree, folder)
+      if (failure === null) worktreeMade = true
+      return failure
     } catch (error) {
       return error instanceof Error ? error.message : String(error)
     }
   }
 
   /**
+   * Finds a worktree folder that the owner removed by hand (runner issue
+   * 14): the row gets the time, git forgets the worktree, and the summary
+   * shows `removed`. A new message then gets `worktree_gone`, and an
+   * unarchive makes the folder again.
+   */
+  function findGone() {
+    const row = ownWorktree
+    if (row === null || row.removedAt !== null || !worktreeMade) return
+    // An archive removes the folder itself, and writes the row after git.
+    if (worktreeBusy) return
+    if (existsSync(row.folder)) return
+    const removedAt = Date.now()
+    store.changeWorktree(thread, { removedAt })
+    ownWorktree = { ...row, removedAt }
+    void pruneWorktrees(row.main).catch(() => undefined)
+    options.onChange?.()
+  }
+
+  /** The changes of the worktree for the summary, with `removed`. */
+  function worktreeSummary(): ThreadWorktree | null {
+    if (ownWorktree === null) return null
+    if (ownWorktree.removedAt === null) return worktreeView
+    return {
+      changed: worktreeView?.changed ?? 0,
+      ahead: worktreeView?.ahead ?? null,
+      removed: true,
+    }
+  }
+
+  /** Resolves when no turn runs, or when the host stops. */
+  function noTurn(): Promise<void> {
+    if (closed || queueState.turn === null) return Promise.resolve()
+    return new Promise((resolve) => turnWaits.push(resolve))
+  }
+
+  function endTurnWaits() {
+    const waits = turnWaits
+    turnWaits = []
+    for (const wait of waits) wait()
+  }
+
+  /**
+   * An archive of a worktree thread (runner issue 14). It waits for the end
+   * of the turn that runs outside the lane, as the end of the turn is a job
+   * of the lane. Then its job runs when no turn runs: a queued message that
+   * started a turn at the end of the last one runs first.
+   */
+  async function archiveCommand(command: Command): Promise<Receipt> {
+    for (;;) {
+      // A turn that waits for an answer of the owner would hold the archive
+      // with no end, so the owner answers or stops it first.
+      if (queueState.turn !== null && asksOwner()) {
+        return refused(command, {
+          code: REFUSAL.turnRunning,
+          message:
+            "A turn waits for your answer. Answer it or stop the turn, then archive the thread.",
+        })
+      }
+      await noTurn()
+      if (queueState.turn !== null && asksOwner()) continue
+      const receipt = await serial(async () =>
+        queueState.turn === null ? run(command) : null,
+      )
+      if (receipt !== null) return receipt
+    }
+  }
+
+  /** An approval or a question of the thread waits for the owner. */
+  function asksOwner(): boolean {
+    for (const approval of facts.approvals.values()) {
+      if (approval.reply !== undefined) return true
+    }
+    for (const question of facts.questions.values()) {
+      if (question.reply !== undefined) return true
+    }
+    return false
+  }
+
+  /** Runs the git steps of an archive or an unarchive. */
+  async function busy<T>(work: () => Promise<T>): Promise<T> {
+    worktreeBusy = true
+    try {
+      return await work()
+    } finally {
+      worktreeBusy = false
+    }
+  }
+
+  /**
+   * The archive of the worktree (spec 5.12, "The lifetime"): the background
+   * tasks end, the changes go into a snapshot, and the folder goes. The
+   * branch stays. A worktree with too much untracked data keeps its folder,
+   * and the thread is archived. A snapshot that fails keeps the folder and
+   * refuses the archive, so the thread stays as it was (spec rule 10).
+   */
+  function archiveWorktree(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    return busy(() => archiveSteps(command, event, row))
+  }
+
+  async function archiveSteps(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    // A dev server never ends by itself.
+    await driver?.endTasks().catch(() => undefined)
+    const tooMuch = await cannotKeep(row.folder).catch((error: unknown) =>
+      error instanceof Error ? error.message : String(error),
+    )
+    if (tooMuch !== null) {
+      console.log(
+        `The worktree ${row.folder} of the thread ${thread} stays: ${tooMuch}`,
+      )
+      return writeUpdate(command, event, { archived: true })
+    }
+    const snapshot = await takeSnapshot(row.folder, thread).catch(
+      (error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    )
+    if ("error" in snapshot) {
+      const receipt = refused(command, {
+        code: REFUSAL.worktreeFailed,
+        message: `The changes of the worktree could not be kept, so the folder stays. Its background tasks ended. ${snapshot.error}`,
+      })
+      keepReceipt(command, receipt)
+      return receipt
+    }
+    const removal = await removeWorktree(row.main, row.folder).catch(
+      (error: unknown) =>
+        error instanceof Error ? error.message : String(error),
+    )
+    if (removal !== null) {
+      console.log(
+        `The worktree ${row.folder} of the thread ${thread} stays: ${removal}`,
+      )
+      return keepFolder(command, event, row, snapshot.commit)
+    }
+    const change = { snapshot: snapshot.commit, removedAt: Date.now() }
+    const receipt = writeUpdate(command, event, {
+      archived: true,
+      worktree: change,
+    })
+    ownWorktree = { ...row, ...change }
+    options.onChange?.()
+    return receipt
+  }
+
+  /**
+   * An archive whose removal failed. A removal that failed half way removed
+   * some files, so the snapshot goes back over the whole folder, and the
+   * thread is archived with its folder, as at the size limit. A folder that
+   * git can no longer read counts as removed: the ref stays, and an
+   * unarchive makes the folder again from it.
+   */
+  async function keepFolder(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+    commit: string | null,
+  ): Promise<Receipt> {
+    const back =
+      commit === null
+        ? null
+        : await putBack(row.folder, commit).catch((error: unknown) =>
+            error instanceof Error ? error.message : String(error),
+          )
+    if (back === null) {
+      if (commit !== null) await deleteSnapshot(row.main, thread)
+      return writeUpdate(command, event, { archived: true })
+    }
+    console.log(
+      `The snapshot ${commit} of the thread ${thread} did not go back over its folder, and its ref stays: ${back}`,
+    )
+    const change = { snapshot: commit, removedAt: Date.now() }
+    const receipt = writeUpdate(command, event, {
+      archived: true,
+      worktree: change,
+    })
+    ownWorktree = { ...row, ...change }
+    options.onChange?.()
+    return receipt
+  }
+
+  /**
+   * The unarchive of a removed worktree (spec 5.12, "The lifetime"): the
+   * folder comes again on its branch, and the paths that the snapshot
+   * changed come back. A path that a commit after the archive changed too
+   * keeps the file of the branch, and the ref stays for it.
+   */
+  function unarchiveWorktree(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    return busy(() => unarchiveSteps(command, event, row))
+  }
+
+  async function unarchiveSteps(
+    command: Command,
+    event: ThreadUpdateEvent,
+    row: StoredWorktree,
+  ): Promise<Receipt> {
+    const place = facts.place.folder ?? row.folder
+    // A folder that the owner removed is still listed until a prune.
+    await pruneWorktrees(row.main).catch(() => undefined)
+    // A crash after the removal and before the row write leaves only the
+    // ref, on the HEAD of the archive. A ref on another commit is one that
+    // an earlier unarchive kept, whose files the owner saw already.
+    const snapshot =
+      row.snapshot ??
+      (await crashSnapshot(row.main, row.branch, thread).catch(() => null))
+    // A branch that the owner deleted starts again from the parent of the
+    // snapshot, so the commits of the thread stay on it.
+    const from =
+      snapshot === null
+        ? row
+        : {
+            ...row,
+            base: (await snapshotParent(row.main, snapshot)) ?? row.base,
+          }
+    const failure = await makeWorktree(from, place).catch((error: unknown) =>
+      error instanceof Error ? error.message : String(error),
+    )
+    if (failure !== null) {
+      const receipt = refused(command, {
+        code: REFUSAL.worktreeFailed,
+        message: `The worktree of this thread could not be made again: ${failure}`,
+      })
+      keepReceipt(command, receipt)
+      return receipt
+    }
+    worktreeMade = true
+    let kept: string | null = null
+    if (snapshot !== null) {
+      const restored = await restoreSnapshot(row.folder, snapshot).catch(
+        (error: unknown) => ({
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      if ("error" in restored) {
+        kept = snapshot
+        console.log(
+          `The snapshot ${snapshot} of the thread ${thread} was not put back, and its ref stays: ${restored.error}`,
+        )
+      } else if (restored.kept.length > 0) {
+        kept = snapshot
+        console.log(
+          `The thread ${thread} keeps the file of its branch for ${restored.kept.join(", ")}: a commit after the archive changed them too. The ref ${snapshotRef(thread)} keeps the archived files.`,
+        )
+      } else if (!(await onBranch(row.folder, snapshot))) {
+        // The branch no longer holds the commit the snapshot started from:
+        // the ref is the last one that reaches the commits of the thread.
+        kept = snapshot
+        console.log(
+          `The branch of the thread ${thread} no longer holds the parent of its snapshot, so the ref ${snapshotRef(thread)} stays.`,
+        )
+      } else {
+        const left = await deleteSnapshot(row.main, thread)
+        if (left !== null) console.log(`The ref of ${thread} stays: ${left}`)
+      }
+    }
+    const change = { snapshot: kept, removedAt: null }
+    const receipt = writeUpdate(command, event, {
+      archived: false,
+      worktree: change,
+    })
+    ownWorktree = { ...row, ...change }
+    options.onChange?.()
+    readWorktreeChanges()
+    return receipt
+  }
+
+  /**
+   * Removes the folder and the ref of the worktree of a deleted thread
+   * (spec 5.12). The branch stays: a pull request may need it. The owner
+   * asked for the delete, so a step that fails is logged, and the delete
+   * goes on.
+   */
+  async function dropWorktree(row: StoredWorktree) {
+    const removal = existsSync(row.folder)
+      ? await removeWorktree(row.main, row.folder)
+      : (await pruneWorktrees(row.main), null)
+    if (removal !== null) {
+      console.log(`The worktree ${row.folder} stays: ${removal}`)
+    }
+    const left = await deleteSnapshot(row.main, thread)
+    if (left !== null) console.log(`The ref of ${thread} stays: ${left}`)
+  }
+
+  /**
    * Reads the changes of the worktree of the place (runner spec 5.12). It
    * runs beside the lane, one read at a time, and a new count shows in the
-   * list. Issue 14 sets `removed`.
+   * list. A folder that is gone sets `removed` (issue 14).
    */
   function readWorktreeChanges() {
     const folder = facts.place.folder
@@ -1339,7 +1676,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     worktreeAgain = false
     void readWorktree(folder)
       .then((read) => {
-        if (closed || read === null) return
+        if (closed) return
+        if (read === null) {
+          findGone()
+          return
+        }
         const next = { ...read, removed: false }
         if (
           worktreeView !== null &&
@@ -1636,6 +1977,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    */
   function halt(): Promise<void> {
     closed = true
+    endTurnWaits()
     draftStop?.abort()
     tasks = []
     stopping.clear()
@@ -1758,6 +2100,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       changes.toolResult()
     }
     if (step.queue) queueState = step.queue
+    if (queueState.turn === null) endTurnWaits()
     if (queueState.turn !== null) failedIds = null
     for (const entry of staged) emit({ type: "entry", entry })
     for (const frame of after) emit(frame)
@@ -2019,6 +2362,8 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const approval = facts.approvals.get(event.id)
     if (approval) approval.reply = reply
+    // An archive that waits for the turn refuses now (issue 14).
+    endTurnWaits()
   }
 
   async function askQuestion(
@@ -2062,6 +2407,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     commit(fitted.holds.length > 0 ? { holds: fitted.holds } : {}, [entry])
     const question = facts.questions.get(event.id)
     if (question) question.reply = reply
+    endTurnWaits()
   }
 
   async function keepProcess(pid: number, turn: string) {
@@ -2377,6 +2723,21 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
     }
+    // A worktree folder that the owner removed shows at the next command
+    // (runner issue 14). A turn in a missing folder would start in no
+    // folder, so a new message waits for an unarchive.
+    findGone()
+    if (
+      ownWorktree?.removedAt != null &&
+      (command.type === "message.send" || command.type === "turn.retry")
+    ) {
+      const receipt = refused(command, {
+        code: REFUSAL.worktreeGone,
+        message: `The worktree folder ${ownWorktree.folder} of this thread is gone. Unarchive the thread to make it again on its branch.`,
+      })
+      keepReceipt(command, receipt)
+      return receipt
+    }
     switch (command.type) {
       case "thread.create":
         return refused(command, {
@@ -2560,6 +2921,18 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             ? {}
             : { archived: command.archived }),
         }
+        // The lifetime of a worktree (runner issue 14). Each git step runs
+        // in the lane, and the row changes with the entry, after git.
+        const row = ownWorktree
+        if (row !== null && command.archived === true) {
+          if (row.removedAt === null && existsSync(row.folder)) {
+            return archiveWorktree(command, event, row)
+          }
+        } else if (row !== null && command.archived === false) {
+          if (row.removedAt !== null) {
+            return unarchiveWorktree(command, event, row)
+          }
+        }
         return writeUpdate(
           command,
           event,
@@ -2629,6 +3002,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         // end first. The receipt stays, so a retry gets it (protocol rule 6).
         deleting = true
         await halt()
+        // Git first, then the rows (runner issue 14).
+        if (ownWorktree !== null) {
+          await dropWorktree(ownWorktree).catch((error: unknown) => {
+            console.error(`The worktree of the thread ${thread} stays.`, error)
+          })
+        }
         const receipt: Receipt = { command: command.id, state: "accepted" }
         try {
           store.deleteThread(thread, { command, receipt })
@@ -2759,7 +3138,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         branch: plan.branch,
         base: plan.base,
       }
-      ownWorktree = worktree
+      ownWorktree = { thread, ...worktree, snapshot: null, removedAt: null }
       place = {
         ...place,
         folder: plan.place,
@@ -3050,6 +3429,14 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
   return {
     thread,
     command: async (command) => {
+      // An archive of a thread with its own worktree snapshots the worktree
+      // first (runner issue 14).
+      if (
+        command.type === "thread.update" &&
+        command.archived === true &&
+        ownWorktree !== null
+      )
+        return archiveCommand(command)
       // A push or a pull request of the owner that still runs: its receipt
       // comes when it ends, outside the lane.
       const pending = remoteGit.get(command.id)
@@ -3111,7 +3498,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     waitsForOwner,
     startsLater,
     tasks: () => tasks,
-    worktree: () => worktreeView,
+    worktree: worktreeSummary,
     pending: () => pending,
     agentMode: (turn) => (agentMode?.turn === turn ? agentMode.mode : null),
     ask: (turn, request) => sink.approval(turn, request),

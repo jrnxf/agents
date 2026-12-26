@@ -411,9 +411,17 @@ export const REFUSAL = {
   /**
    * `thread.create` with `worktree` names a branch or a base that the
    * runner cannot use. A step that fails after the create ends the first
-   * turn with a `result` of this subtype instead (`WORKTREE_FAILED`).
+   * turn with a `result` of this subtype instead (`WORKTREE_FAILED`). An
+   * archive whose snapshot fails, and an unarchive that cannot make the
+   * folder again, get it too (runner issue 14): the thread stays as it was.
    */
   worktreeFailed: "worktree_failed",
+  /**
+   * `message.send` or `turn.retry` in a thread whose worktree folder is
+   * gone: an archive removed it, or the owner did (runner spec 5.12). A
+   * `thread.update` with `archived: false` makes it again.
+   */
+  worktreeGone: "worktree_gone",
   // Protocol issue 08: the size limit of an entry.
   /**
    * The `user.message` of the draft would be over the size limit of an

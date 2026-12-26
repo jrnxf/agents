@@ -1,9 +1,10 @@
-// The tests of the worktree place (runner issue 13, runner spec 5.12). Each
+// The tests of the worktree place and its lifetime (runner issues 13 and
+// 14, runner spec 5.12). Each
 // test runs the core on a real git, in a temp folder, with a bare
 // repository as `origin`, and waits on a state, not on time.
 import { REFUSAL, WORKTREE_FAILED } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, expect, test } from "bun:test"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs"
 import { basename, join } from "node:path"
@@ -361,4 +363,255 @@ test("a child worktree misses the work of its parent", async () => {
     "the parent's work\n",
   )
   for (const thread of [parent.thread, child]) h.drivers.get(thread)?.release()
+})
+
+// The lifetime of a worktree (runner issue 14, runner spec 5.12).
+
+/** A `thread.update` that archives a thread, or unarchives it. */
+function archive(thread: string, archived = true): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "thread.update",
+    archived,
+  } as Command
+}
+
+/** A new message in a thread. */
+function message(thread: string, text: string): Command {
+  return {
+    id: crypto.randomUUID(),
+    thread,
+    type: "message.send",
+    draft: { id: crypto.randomUUID(), text },
+  } as Command
+}
+
+/** The commit of the ref of the snapshot of a thread, or null. */
+function snapshotOf(main: string, thread: string): string | null {
+  try {
+    return sh(main, "rev-parse", "--verify", `refs/agents/snapshots/${thread}`)
+  } catch {
+    return null
+  }
+}
+
+/** A trusted repository, and a worktree thread whose first turn ended. */
+async function worktreeThread(
+  h: Harness,
+  main: string,
+): Promise<{ thread: string; folder: string }> {
+  const command = create(h, main)
+  expect((await h.core.command(command)).state).toBe("accepted")
+  await until(() => results(h, command.thread).length === 1, "the turn ends")
+  return { thread: command.thread, folder: placeOf(h, command.thread) }
+}
+
+test("an archive of a worktree loses an untracked file", async () => {
+  const { main } = repository()
+  commit(main, "gone.md", "to delete\n")
+  sh(main, "push", "--quiet", "origin", "main")
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  writeFileSync(join(folder, "README.md"), "changed\n")
+  rmSync(join(folder, "gone.md"))
+  writeFileSync(join(folder, "new.md"), "untracked\n")
+
+  expect((await h.core.command(archive(thread))).state).toBe("accepted")
+  expect(existsSync(folder)).toBe(false)
+  expect(snapshotOf(main, thread)).not.toBeNull()
+  expect(summary(h, thread)?.worktree?.removed).toBe(true)
+  // The stash list, the index and the files of the main checkout stay.
+  expect(sh(main, "status", "--porcelain")).toBe("")
+
+  expect((await h.core.command(archive(thread, false))).state).toBe("accepted")
+  expect(readFileSync(join(folder, "README.md"), "utf8")).toBe("changed\n")
+  expect(existsSync(join(folder, "gone.md"))).toBe(false)
+  expect(readFileSync(join(folder, "new.md"), "utf8")).toBe("untracked\n")
+  // Each change is in the files, and none is staged.
+  expect(sh(folder, "diff", "--cached", "--name-only")).toBe("")
+  expect(sh(folder, "ls-files", "--others", "--exclude-standard")).toBe(
+    "new.md",
+  )
+  expect(snapshotOf(main, thread)).toBeNull()
+
+  // A clean worktree goes with no ref.
+  const clean = await worktreeThread(h, main)
+  expect((await h.core.command(archive(clean.thread))).state).toBe("accepted")
+  expect(existsSync(clean.folder)).toBe(false)
+  expect(snapshotOf(main, clean.thread)).toBeNull()
+})
+
+test("an archive removes a worktree whose snapshot failed", async () => {
+  const { main } = repository()
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  writeFileSync(join(folder, "README.md"), "changed\n")
+  writeFileSync(join(folder, "new.md"), "untracked\n")
+  // A clean filter that fails: the add of the snapshot fails.
+  sh(main, "config", "filter.broken.clean", "false")
+  sh(main, "config", "filter.broken.required", "true")
+  writeFileSync(join(main, ".git", "info", "attributes"), "* filter=broken\n")
+
+  const refused = await h.core.command(archive(thread))
+  expect(refused).toMatchObject({
+    state: "refused",
+    reason: { code: REFUSAL.worktreeFailed },
+  })
+  expect(readFileSync(join(folder, "README.md"), "utf8")).toBe("changed\n")
+  expect(readFileSync(join(folder, "new.md"), "utf8")).toBe("untracked\n")
+  expect(snapshotOf(main, thread)).toBeNull()
+  expect(summary(h, thread)?.archived).toBe(false)
+
+  // An untracked file over 100 MiB: no snapshot, and the folder stays.
+  rmSync(join(main, ".git", "info", "attributes"))
+  const big = join(folder, "big.bin")
+  writeFileSync(big, "")
+  truncateSync(big, 101 * 1024 * 1024)
+  expect((await h.core.command(archive(thread))).state).toBe("accepted")
+  expect(existsSync(big)).toBe(true)
+  expect(snapshotOf(main, thread)).toBeNull()
+  expect(summary(h, thread)?.archived).toBe(true)
+  expect(summary(h, thread)?.worktree?.removed).toBe(false)
+})
+
+test("an archive takes the stash of another worktree of the repository", async () => {
+  const { main } = repository()
+  writeFileSync(join(main, "README.md"), "the owner's work\n")
+  sh(main, "stash", "push", "--quiet", "-m", "owner")
+  const stash = sh(main, "rev-parse", "refs/stash")
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  writeFileSync(join(folder, "login.ts"), "x\n")
+
+  expect((await h.core.command(archive(thread))).state).toBe("accepted")
+  expect(sh(main, "stash", "list", "--format=%H")).toBe(stash)
+  expect((await h.core.command(archive(thread, false))).state).toBe("accepted")
+  expect(sh(main, "stash", "list", "--format=%H")).toBe(stash)
+  expect(readFileSync(join(folder, "login.ts"), "utf8")).toBe("x\n")
+})
+
+test("a message to a thread whose worktree the owner removed starts in a missing folder", async () => {
+  const { main } = repository()
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  const branch = sh(folder, "branch", "--show-current")
+  rmSync(folder, { recursive: true, force: true })
+
+  expect(await h.core.command(message(thread, "Go on"))).toMatchObject({
+    state: "refused",
+    reason: { code: REFUSAL.worktreeGone },
+  })
+  expect(summary(h, thread)?.worktree?.removed).toBe(true)
+  expect(results(h, thread)).toHaveLength(1)
+
+  expect((await h.core.command(archive(thread, false))).state).toBe("accepted")
+  expect(sh(folder, "branch", "--show-current")).toBe(branch)
+  await until(
+    () => summary(h, thread)?.worktree?.removed === false,
+    "the summary shows the folder",
+  )
+  expect((await h.core.command(message(thread, "Go on"))).state).toBe(
+    "accepted",
+  )
+  await until(() => results(h, thread).length === 2, "the turn ends")
+  expect(results(h, thread)[1]?.subtype).toBe("success")
+})
+
+test("an unarchive undoes a commit that landed on the branch", async () => {
+  const { main } = repository()
+  commit(main, "a.md", "a\n")
+  sh(main, "push", "--quiet", "origin", "main")
+  const h = harness()
+  await h.core.repositories.add(main, true)
+  const { thread, folder } = await worktreeThread(h, main)
+  const branch = sh(folder, "branch", "--show-current")
+  writeFileSync(join(folder, "a.md"), "a of the thread\n")
+  writeFileSync(join(folder, "README.md"), "readme of the thread\n")
+  expect((await h.core.command(archive(thread))).state).toBe("accepted")
+
+  // A commit on the branch while the thread is archived.
+  const other = join(tempFolder("worktree-commit-"), "wt")
+  sh(main, "worktree", "add", "--quiet", other, branch)
+  commit(other, "a.md", "a of the commit\n")
+  const landed = commit(other, "c.md", "c\n")
+  sh(main, "worktree", "remove", other)
+
+  expect((await h.core.command(archive(thread, false))).state).toBe("accepted")
+  expect(sh(folder, "rev-parse", "HEAD")).toBe(landed)
+  expect(readFileSync(join(folder, "c.md"), "utf8")).toBe("c\n")
+  expect(readFileSync(join(folder, "a.md"), "utf8")).toBe("a of the commit\n")
+  expect(readFileSync(join(folder, "README.md"), "utf8")).toBe(
+    "readme of the thread\n",
+  )
+  // The ref keeps the file of the thread that the commit changed too.
+  const kept = snapshotOf(main, thread)
+  expect(kept).not.toBeNull()
+  expect(sh(main, "show", `${kept}:a.md`)).toBe("a of the thread")
+})
+
+test("an archive of a thread with a dev server never ends", async () => {
+  const { main } = repository()
+  let server: ReturnType<typeof spawn> | null = null
+  let foldersAtEnd: boolean[] = []
+  const h = harness({
+    make: (input) => {
+      const fake = makeFakeDriver({
+        sink: input.sink,
+        script: (): FakeTurn => {
+          // A dev server in the background, which never ends by itself.
+          server ??= spawn("sleep", ["600"], {
+            cwd: input.place.folder,
+            stdio: "ignore",
+          })
+          return { steps: [{ kind: "hold" }], result: done }
+        },
+      })
+      const endTasks = fake.endTasks.bind(fake)
+      fake.endTasks = async () => {
+        const folder = input.place.folder
+        foldersAtEnd.push(folder !== undefined && existsSync(folder))
+        server?.kill("SIGKILL")
+        await endTasks()
+      }
+      h.drivers.set(input.thread, fake)
+      return fake
+    },
+  })
+  cleanups.push(() => {
+    server?.kill("SIGKILL")
+  })
+  await h.core.repositories.add(main, true)
+  const command = create(h, main)
+  expect((await h.core.command(command)).state).toBe("accepted")
+  await until(() => h.core.caller(command.thread) !== null, "the turn runs")
+  const folder = placeOf(h, command.thread)
+  writeFileSync(join(folder, "login.ts"), "x\n")
+
+  // The archive waits for the end of the turn.
+  let receipt: Awaited<ReturnType<Runner["command"]>> | null = null
+  const archived = h.core.command(archive(command.thread)).then((one) => {
+    receipt = one
+  })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(receipt).toBeNull()
+  expect(existsSync(folder)).toBe(true)
+  foldersAtEnd = []
+
+  h.drivers.get(command.thread)?.release()
+  await archived
+  expect(receipt).toMatchObject({ state: "accepted" })
+  // The server ended before the folder went.
+  expect(foldersAtEnd[0]).toBe(true)
+  expect(server).not.toBeNull()
+  await until(
+    () => server?.exitCode !== null || server?.signalCode !== null,
+    "the server ends",
+  )
+  expect(existsSync(folder)).toBe(false)
+  expect(snapshotOf(main, command.thread)).not.toBeNull()
 })
