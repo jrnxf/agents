@@ -19,6 +19,7 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
+import { draftGit, type DraftCall } from "../github/draft"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
 import { providerModes } from "../providers"
 import {
@@ -130,6 +131,11 @@ export type RunnerOptions = {
    * `pullRequests`.
    */
   github?: GithubClient
+  /**
+   * The model call of the owner's drafts (owner git spec 5.4). With none,
+   * `git.draft` is refused with `command_unknown`.
+   */
+  draft?: DraftCall
   /** The times of the watch. A test makes them short. */
   watchPace?: Partial<WatchPace>
   /**
@@ -715,6 +721,11 @@ export function startRunner(options: RunnerOptions): Runner {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
       git: ownerGit(thread, () => pulls),
+      ...(draftCall === undefined
+        ? {}
+        : {
+            draft: (command, place) => draftGit(command, place, draftCall),
+          }),
       store,
       repositories,
       files: attachments,
@@ -886,6 +897,7 @@ export function startRunner(options: RunnerOptions): Runner {
     return host.link(event, read).catch(() => false)
   }
 
+  const draftCall = options.draft
   const github = options.github
   const pulls: PullRequestAccess | null =
     github === undefined

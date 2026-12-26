@@ -47,6 +47,7 @@ import {
 } from "./drivers/codex/driver"
 import { makeFakeDriver, type FakeTurn } from "./drivers/fake"
 import { makeGithubClient } from "./github/client"
+import { makeDraftCall } from "./github/draft"
 import { openRunnerHubLine } from "./hub/line"
 import { runnerName } from "./identity"
 import { openRunnerLog, type RunnerLog } from "./launchd/log"
@@ -218,14 +219,15 @@ async function embeddedCli(): Promise<{
   return { path, restore }
 }
 
+type EmbeddedCli = Awaited<ReturnType<typeof embeddedCli>>
+
 async function makeDriver(
   tools: ToolServer,
   given: string,
   folder: string,
+  script: ReturnType<typeof readFakeScript> | null,
+  cli: EmbeddedCli,
 ): Promise<RunnerOptions["makeDriver"]> {
-  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
-  const script = scriptFile ? readFakeScript(scriptFile) : null
-  const cli = script === null ? await embeddedCli() : null
   // The host checks the effort of a new Codex thread against the models of
   // the probe, so the probe starts with the runner.
   if (script === null && codexPath()) void codexProvider()
@@ -434,7 +436,10 @@ async function main() {
     tools: threadTools,
     instructions: toolInstructions,
   })
-  const driver = await makeDriver(tools, dataFolder(), folder)
+  const scriptFile = process.env.TILLER_RUNNER_FAKE_SCRIPT
+  const script = scriptFile ? readFakeScript(scriptFile) : null
+  const cli = script === null ? await embeddedCli() : null
+  const driver = await makeDriver(tools, dataFolder(), folder, script, cli)
   const name = await runnerName()
   const core: Runner = startRunner({
     folder,
@@ -447,6 +452,18 @@ async function main() {
     onDeleted: (thread) => registry.revoke(thread),
     // The watch runs `gh` with the PATH of the login shell, read above.
     github: makeGithubClient(),
+    // The owner's drafts run Claude Code with the owner's sign-in, as a
+    // thread does. A fake runner of a test drafts nothing.
+    ...(script === null
+      ? {
+          draft: makeDraftCall({
+            folder,
+            ...(cli === null
+              ? {}
+              : { executable: cli.path, before: cli.restore }),
+          }),
+        }
+      : {}),
   })
   tools.bind(core)
   // The line to the hub (hub copy issue 04). The socket serves its pairing.
