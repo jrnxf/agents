@@ -569,6 +569,29 @@ async function copyObjects(
   }
 }
 
+/**
+ * The last push of the runner of each branch, by the git common dir and the
+ * branch: the pushed commit, and the commit of `refs/remotes/origin/<branch>`
+ * before the push, or null. A push by URL writes no remote ref (see
+ * `setUpstream`), so the changes read counts the commits ahead from the
+ * pushed commit until a fetch moves the remote ref. A runner that restarts
+ * forgets each push, and counts from the remote ref again.
+ */
+const pushedHeads = new Map<string, { sha: string; remote: string | null }>()
+
+/**
+ * The commit of the last push of `branch` by the runner, while the remote
+ * ref is still at `remote` (its commit, or null with no ref), else null.
+ */
+export function pushedHead(
+  commonDir: string,
+  branch: string,
+  remote: string | null,
+): string | null {
+  const pushed = pushedHeads.get(`${commonDir}\0${branch}`)
+  return pushed !== undefined && pushed.remote === remote ? pushed.sha : null
+}
+
 export async function pushBranch(request: Push) {
   const { folder, branch, signal } = request
   if (!isBranchName(branch)) {
@@ -626,7 +649,25 @@ export async function pushBranch(request: Push) {
         `The branch ${branch} has no commit ahead of ${base}. Commit your work first, then call open again.`,
       )
     }
+    // The remote ref as the last fetch left it: a fetch that moves it
+    // later ends the use of the pushed commit for the count.
+    const tracking = await git(
+      folder,
+      [
+        "for-each-ref",
+        "--format=%(objectname)",
+        `refs/remotes/origin/${branch}`,
+      ],
+      { signal },
+    )
     await push(bare, request, sha)
+    const commonDir = paths.out.split("\n")[1] ?? ""
+    if (tracking.code === 0 && commonDir !== "") {
+      pushedHeads.set(`${commonDir}\0${branch}`, {
+        sha,
+        remote: tracking.out.trim() || null,
+      })
+    }
   } finally {
     // Cleanup must not hide a push error or strand a successful push.
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)

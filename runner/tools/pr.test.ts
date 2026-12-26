@@ -26,6 +26,7 @@ import { makeFakeGh, type FakeGh } from "../github/fake-gh"
 import { makeTokenRegistry } from "../mcp/registry"
 import { startToolServer, type ToolServer } from "../mcp/server"
 import { markableTempdir } from "../repositories/markable-temp"
+import { readChanges } from "../thread/changes"
 import { threadTools } from "./index"
 
 import type { Command } from "@jrnxf/tiller/chat/protocol"
@@ -456,6 +457,26 @@ test("pr.open runs a config hook that the agent wrote", async () => {
   expect(tip(s.remote, "feature")).not.toBeNull()
   expect(existsSync(mark)).toBe(false)
   expect(git(s.work, "for-each-ref", "refs/remotes/origin/feature")).toBe("")
+})
+
+// Owner git issue 11: a push by URL writes no remote ref, so the changes
+// read counted the commits from the merge base until the next fetch.
+test("the ahead count after a runner push counts every commit since the base", async () => {
+  const s = setup()
+  const id = await thread(s)
+  feature(s)
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed again.\n")
+  git(s.work, "commit", "-q", "-am", "Fix again")
+  expect((await readChanges(s.work))?.ahead).toBe(2)
+
+  await call(s, id, "open", { title: "Fix the widgets" })
+
+  expect(tip(s.remote, "feature")).toBe(git(s.work, "rev-parse", "HEAD"))
+  expect((await readChanges(s.work))?.ahead).toBe(0)
+  // A commit after the push waits for the next one.
+  writeFileSync(join(s.work, "README.md"), "Widgets, fixed a third time.\n")
+  git(s.work, "commit", "-q", "-am", "Fix a third time")
+  expect((await readChanges(s.work))?.ahead).toBe(1)
 })
 
 test("pr.open moves a branch of the remote that is not the default one", async () => {
