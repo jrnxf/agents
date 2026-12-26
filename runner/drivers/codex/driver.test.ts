@@ -864,10 +864,6 @@ test("a Codex thread can write the shared temp folder", async () => {
   })
 })
 
-// Bug: a Codex thread with no folder runs in the home folder, and the auto
-// mode lets its agent write each file there, so it can plant a hook in a
-// repository that the owner's git then runs outside the sandbox (runner
-// issue 29, case 2).
 // Bug: a Codex thread whose folder holds the data folder ran in the
 // workspace-write sandbox, so its agent could write the store of the runner
 // with no approval (runner issue 24). A link to such a folder counts by its
@@ -887,6 +883,10 @@ test("a folder that holds the data folder, or links to one, counts by its real p
   expect(holdsDataFolder(join(data, "..", "tiller-other"), data)).toBe(false)
 })
 
+// Bug: a Codex thread with no folder runs in the home folder, and the auto
+// mode lets its agent write each file there, so it can plant a hook in a
+// repository that the owner's git then runs outside the sandbox (runner
+// issue 29, case 2).
 test("a Codex thread with no folder takes the read-only sandbox in the auto mode", async () => {
   let mode = "auto"
   const record = recordingSink()
@@ -899,7 +899,7 @@ test("a Codex thread with no folder takes the read-only sandbox in the auto mode
       startTurn("t4", answer("t4", "And again.")),
     ],
     record.sink,
-    { options: () => ({ model: "", mode }), holdsData: true },
+    { options: () => ({ model: "", mode }), holdsData: () => true },
   )
   const params = (method: string) =>
     receivedBy(dir)

@@ -9,10 +9,27 @@ import { acpThreadOptions, isAcpData, makeAcpDriver } from "./driver"
 import type { AcpAgents } from "../../providers/acp"
 import type { Driver, ToolServerAccess } from "../../queue/types"
 import type { MakeDriver } from "../../thread/host"
+import type { AcpData } from "./driver"
 
 // The id of an agent is the id of its add command, a UUID.
 const agentId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * The own folder that a thread with no folder runs in, or undefined for the
+ * home folder. Such a thread runs in its own folder, not in the home folder
+ * above the data folder (runner issue 24). What the agent can write still
+ * rests on its own sandbox. A session that started in the home folder before
+ * that resumes there: an agent keeps its sessions by folder.
+ */
+export function ownFolder<Home extends { path: string }>(
+  folder: string | undefined,
+  home: Home | undefined,
+  saved: AcpData | undefined,
+): Home | undefined {
+  if (folder !== undefined || home === undefined) return undefined
+  return saved === undefined || saved.cwd === home.path ? home : undefined
+}
 
 /** The driver of a thread of an ACP agent, or null for another provider. */
 export function makeAcpAgentDriver(
@@ -45,10 +62,8 @@ export function makeAcpAgentDriver(
   }
   const { sink, place, data, settings, records, threadTools, bridge, home } =
     input
-  // A thread with no folder runs in its own folder, not in the home folder
-  // above the data folder (runner issue 24). What the agent can write still
-  // rests on its own sandbox.
-  const own = place.folder === undefined ? home : undefined
+  const saved = data !== null && isAcpData(data) ? data : undefined
+  const own = ownFolder(place.folder, home, saved)
   return makeAcpDriver({
     sink,
     agent,
@@ -59,6 +74,6 @@ export function makeAcpAgentDriver(
     ...(bridge === undefined ? {} : { bridge }),
     options: () => acpThreadOptions(settings()),
     onSession: (lists) => agents.saveLists(provider, lists),
-    ...(data !== null && isAcpData(data) ? { data } : {}),
+    ...(saved === undefined ? {} : { data: saved }),
   })
 }

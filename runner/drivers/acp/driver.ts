@@ -126,6 +126,12 @@ export function acpThreadOptions({
 export type AcpData = {
   sessionId: string
   nextStep: number
+  /**
+   * The folder that the session started in. An agent keeps its sessions by
+   * folder, so a resume needs the same one. Absent in data saved before
+   * runner issue 24.
+   */
+  cwd?: string
   modes?: DriverChoice[]
   models?: DriverChoice[]
 }
@@ -148,6 +154,7 @@ export function isAcpData(data: DriverData): data is AcpData {
     typeof data["sessionId"] === "string" &&
     data["sessionId"] !== "" &&
     typeof data["nextStep"] === "number" &&
+    (data["cwd"] === undefined || typeof data["cwd"] === "string") &&
     (data["modes"] === undefined || isChoices(data["modes"])) &&
     (data["models"] === undefined || isChoices(data["models"]))
   )
@@ -443,6 +450,7 @@ export function makeAcpDriver(
     sink.saved({
       sessionId,
       nextStep: map.nextStep(),
+      cwd: config.cwd,
       ...(modes.length > 0 ? { modes } : {}),
       ...(models.length > 0 ? { models } : {}),
     })

@@ -153,9 +153,10 @@ export type CodexDriverOptions = {
    * data folder or one above it (`holdsDataFolder`). The auto mode then takes
    * the read-only sandbox: workspace-write would let its agent write each
    * file there but the `.git`, `.codex` and `.agents` at its top, the store
-   * of the runner too (runner issues 24 and 29). Absent: false.
+   * of the runner too (runner issues 24 and 29). Read at each start and
+   * resume, as a link on the way can change. Absent: false.
    */
-  holdsData?: boolean
+  holdsData?: () => boolean
   now?: () => number
   timers?: Timers
   idleMs?: number
@@ -327,7 +328,12 @@ export function holdsDataFolder(
   dataFolder: string,
 ): boolean {
   if (folder === undefined) return true
-  return covers(realFolder(folder) ?? resolve(folder), dataFolder)
+  // Both sides as the disk spells them: a macOS disk takes a name in another
+  // case or Unicode form, and `realpathSync` keeps the spelling it gets.
+  return covers(
+    realFolder(folder) ?? resolve(folder),
+    realFolder(dataFolder) ?? resolve(dataFolder),
+  )
 }
 
 /** The time limit of a tool call, above the longest `thread.wait` of 60m. */
@@ -1081,7 +1087,7 @@ export function makeCodexDriver(
       const refused = await checkCodex(rpc)
       if (refused !== null) throw new Error(refused.reason)
       const { model, mode } = turn.options
-      const preset = presetOf(mode, config.holdsData === true)
+      const preset = presetOf(mode, config.holdsData?.() === true)
       // Both are read at each process start, as Codex reads its config.
       const untrusted =
         (config.inside?.() ?? true) || ownerUntrusts(config.cwd, env)
@@ -1143,7 +1149,7 @@ export function makeCodexDriver(
       }
       const { model, effort, mode } = turn.options
       const applied = p.applied
-      const preset = presetOf(mode, config.holdsData === true)
+      const preset = presetOf(mode, config.holdsData?.() === true)
       turn.requested = true
       const answer = await p.rpc.read(
         "turn/start",

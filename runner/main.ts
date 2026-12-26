@@ -262,7 +262,7 @@ async function makeDriver(
         // The workspace-write sandbox of Codex has no deny path, so a thread
         // whose working folder holds the data folder gets the read-only
         // sandbox in the auto mode (runner spec 5.9, issue 24).
-        holdsData: holdsDataFolder(place.folder, folder),
+        holdsData: () => holdsDataFolder(place.folder, folder),
         records,
         models: codexModels,
         // A new driver of the thread gets a new token (tools for threads
