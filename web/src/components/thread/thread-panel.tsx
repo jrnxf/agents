@@ -566,18 +566,27 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-/** A small mark after the name of a file: "new" or "deleted". */
+/** A small mark after the name of a file: "new", "deleted" or "quoted name". */
 function FileMark({
   tone,
+  title,
+  shrink = false,
   children,
 }: {
   tone: "pass" | "fail"
+  title?: string
+  /** It may end in an ellipsis when the row is short of room. */
+  shrink?: boolean
   children: string
 }) {
   return (
     <span
+      title={title}
       className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+        "h-4 rounded px-1 meta-size",
+        shrink
+          ? "block min-w-0 truncate leading-4"
+          : "inline-flex shrink-0 items-center",
         tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
       )}
     >
@@ -591,7 +600,11 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   const { name, folder } = file.unreadable
     ? { name: file.path, folder: "" }
     : splitPath(file.path)
-  const open = view === "branch" && file.uncommitted
+  // A row of a closed folder is no known change (an old runner marked it).
+  const open = view === "branch" && file.uncommitted && !file.unsearchable
+  // The editor cannot open a file that is gone, a quoted name, or a file
+  // in a folder that the runner cannot search.
+  const shut = file.isDeleted || file.unreadable || file.unsearchable
   // "Open in" (desktop shell issue 17): in the shell, for a thread of this
   // Mac. The path is relative to the top of the repository. A click on the
   // row stays free for the full-screen review.
@@ -601,7 +614,9 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      <span className="max-w-[62%] shrink-0 truncate font-mono text-xs">
+      {/* At a phone width a quoted name with its marks is wider than the
+          row: the name gives way down to 40px, then the "quoted name" mark. */}
+      <span className="max-w-[62%] min-w-10 truncate font-mono text-xs">
         {name}
       </span>
       {open && (
@@ -614,7 +629,9 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       )}
       {file.unreadable && (
         <span data-slot="thread-panel-unreadable" className="contents">
-          <FileMark tone="fail">name not readable</FileMark>
+          <FileMark tone="fail" title="The name as git quotes it" shrink>
+            quoted name
+          </FileMark>
         </span>
       )}
       {file.isNew && <FileMark tone="pass">new</FileMark>}
@@ -623,14 +640,23 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
         {folder}
       </span>
       {file.binary || file.uncounted ? (
-        <span className="shrink-0 meta-size text-muted-foreground">
-          {file.binary ? "binary" : "not counted"}
+        <span
+          data-slot={
+            file.unsearchable ? "thread-panel-unsearchable" : undefined
+          }
+          className="shrink-0 meta-size text-muted-foreground"
+        >
+          {file.binary
+            ? "binary"
+            : file.unsearchable
+              ? "folder not readable"
+              : "not counted"}
         </span>
       ) : (
         <Counts added={file.added} removed={file.removed} className={COUNTS} />
       )}
       {openPath !== null &&
-        (file.isDeleted || file.unreadable ? (
+        (shut ? (
           <span aria-hidden className="size-6 shrink-0" />
         ) : (
           <span className="flex shrink-0 opacity-0 group-hover/file:opacity-100 focus-within:opacity-100">
