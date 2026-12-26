@@ -1,6 +1,6 @@
 # The terminal retries a broken stream each 1s, and nothing says the runner is gone
 
-Status: open. Found in the review of PR 789. Needs an owner decision. Not built.
+Status: built in this branch (t3/pick-thread-wait-states). The owner picked option 1. The line sits in the header row of the drawer, not under the screen as in the mock, so the terminal text does not move. The jitter takes up to a fifth off each wait, not the full jitter of the line client.
 
 Spec: [the screens of a thread](../spec.md), section 5.16, the terminal drawer.
 

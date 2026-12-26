@@ -5,7 +5,13 @@
 // A shell that exits with code 0 closes its tab.
 
 import { TERMINALS_PER_THREAD } from "@jrnxf/tiller/chat/protocol"
-import { ChevronDownIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import {
+  ChevronDownIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react"
 import * as React from "react"
 
 import { useThreadActions } from "./thread-actions"
@@ -30,6 +36,7 @@ import {
 } from "@/lib/terminal"
 
 import type * as TerminalViewModule from "./terminal-view"
+import type { Unreachable } from "./terminal-view"
 import type { ProtocolClient, TerminalClient } from "@/api/protocol-client"
 
 /** The size of a new shell until the view fits it to the drawer. */
@@ -383,6 +390,20 @@ function DrawerBody({
   }, [empty, onEmpty])
   const [error, setError] = React.useState<string | null>(first.error)
   const [starting, setStarting] = React.useState(false)
+  // The tabs whose stream broke, each with its next try.
+  const [unreachable, setUnreachable] = React.useState<
+    ReadonlyMap<string, Unreachable>
+  >(new Map())
+  const reach = React.useCallback((id: string, row: Unreachable | null) => {
+    setUnreachable((map) => {
+      if (row === null && !map.has(id)) return map
+      const next = new Map(map)
+      if (row === null) next.delete(id)
+      else next.set(id, row)
+      return next
+    })
+  }, [])
+  const shownUnreachable = active === null ? undefined : unreachable.get(active)
 
   /** Starts a shell in a new tab, or in place of an ended one. */
   const start = async (replace?: Tab) => {
@@ -469,6 +490,11 @@ function DrawerBody({
                 : "New terminal"}
             </TooltipContent>
           </Tooltip>
+          {/* In the header row, not under the screen: a line under the
+              screen takes rows from xterm, and a full screen scrolls up. */}
+          {shownUnreachable !== undefined && (
+            <UnreachableLine key={shownUnreachable.at} row={shownUnreachable} />
+          )}
           <Tooltip>
             <TooltipTrigger
               render={
@@ -512,7 +538,11 @@ function DrawerBody({
                     }
                     dispatch({ type: "exit", id: tab.id, code })
                   }}
-                  onGone={() => dispatch({ type: "drop", id: tab.id })}
+                  onGone={() => {
+                    reach(tab.id, null)
+                    dispatch({ type: "drop", id: tab.id })
+                  }}
+                  onReach={(row) => reach(tab.id, row)}
                 />
                 {tab.exit !== null && (
                   <div
@@ -557,4 +587,47 @@ function DrawerBody({
       </div>
     </Tabs>
   )
+}
+
+/**
+ * The line of a terminal whose stream broke: the runner does not answer, and
+ * the view reads again after a wait that grows to 5s. VS Code says
+ * "Attempting to reconnect in N seconds..." with "Reconnect Now".
+ */
+function UnreachableLine({ row }: { row: Unreachable }) {
+  const { at } = row
+  const [seconds, setSeconds] = React.useState(() => secondsTo(at))
+  React.useEffect(() => {
+    const timer = setInterval(() => setSeconds(secondsTo(at)), 250)
+    return () => clearInterval(timer)
+  }, [at])
+  return (
+    <div
+      data-slot="terminal-unreachable"
+      className="flex min-w-0 flex-1 items-center gap-2 ps-1.5 text-ui text-muted-foreground"
+    >
+      <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-attn" />
+      {/* Said once, not at each tick of the count. */}
+      <span role="status" className="sr-only">
+        The runner is not reachable.
+      </span>
+      <span aria-hidden className="min-w-0 truncate">
+        The runner is not reachable.{" "}
+        {seconds > 0 ? `Trying again in ${seconds}s.` : "Trying again."}
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        className="shrink-0"
+        onClick={row.tryNow}
+      >
+        Try now
+      </Button>
+    </div>
+  )
+}
+
+/** The whole seconds until `at` (epoch ms), at least 0. */
+function secondsTo(at: number): number {
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000))
 }

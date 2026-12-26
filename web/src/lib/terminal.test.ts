@@ -1,7 +1,7 @@
 import { TERMINAL_INPUT_MAX } from "@jrnxf/tiller/chat/protocol"
 import { expect, test } from "bun:test"
 
-import { inputPieces } from "@/lib/terminal"
+import { inputPieces, terminalRetryMs } from "@/lib/terminal"
 
 // The bug: a paste over the input limit of the runner is refused with 413
 // and is lost, or an emoji at the cut reaches the shell as two broken halves.
@@ -13,5 +13,16 @@ test("a large paste goes in pieces the runner takes, with each emoji whole", () 
     expect(piece.length).toBeLessThanOrEqual(TERMINAL_INPUT_MAX)
     // No half of a surrogate pair at either end of a piece.
     expect(piece).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/)
+  }
+})
+
+// The bug: while the runner is gone, the terminal retries each 1s with no
+// end, so each open drawer sends a request each second.
+test("the terminal retries a gone runner each 1s with no end", () => {
+  const caps = [1000, 2000, 4000, 5000, 5000, 5000]
+  for (const [attempt, cap] of caps.entries()) {
+    expect(terminalRetryMs(attempt, 0)).toBe(cap)
+    expect(terminalRetryMs(attempt, 0.999)).toBeGreaterThanOrEqual(cap * 0.8)
+    expect(terminalRetryMs(attempt, 0.999)).toBeLessThan(cap)
   }
 })

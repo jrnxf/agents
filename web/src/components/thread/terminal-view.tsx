@@ -8,15 +8,15 @@ import { type ITheme, Terminal } from "@xterm/xterm"
 import * as React from "react"
 
 import { keyTable, matchesChord, type KeyRow } from "@/lib/keys"
-import { inputQueue } from "@/lib/terminal"
+import { inputQueue, terminalRetryMs } from "@/lib/terminal"
 
 import type { TerminalClient } from "@/api/protocol-client"
 
 /** How long a resize waits before it tells the runner. */
 const RESIZE_WAIT_MS = 100
-/** How long a stream that broke waits before it reads again. */
-const RETRY_MS = 1000
 const FONT_SIZE = 12
+/** DECSTR, the main screen, home, erase the screen, erase the scrollback. */
+const RESTART = "\x1b[!p\x1b[?1049l\x1b[H\x1b[2J\x1b[3J"
 
 /**
  * The ANSI colors on a light page: those of the light theme of VS Code. The
@@ -70,6 +70,9 @@ function appKey(event: KeyboardEvent): boolean {
   )
 }
 
+/** A terminal whose stream broke: see `onReach`. */
+export type Unreachable = { at: number; tryNow: () => void }
+
 export function TerminalView({
   client,
   thread,
@@ -77,6 +80,7 @@ export function TerminalView({
   active,
   onExit,
   onGone,
+  onReach,
 }: {
   client: TerminalClient
   thread: string
@@ -86,17 +90,24 @@ export function TerminalView({
   onExit: (code: number) => void
   /** The runner holds no such terminal any more. */
   onGone: () => void
+  /**
+   * The stream broke, and the view reads again at `at` (epoch ms), or at
+   * once on `tryNow`. Null once a read gets its first frame again.
+   */
+  onReach: (unreachable: Unreachable | null) => void
 }) {
   const ref = React.useRef<HTMLDivElement>(null)
   const termRef = React.useRef<Terminal | null>(null)
   const exitRef = React.useRef(onExit)
   const goneRef = React.useRef(onGone)
+  const reachRef = React.useRef(onReach)
   const activeRef = React.useRef(active)
   React.useEffect(() => {
     exitRef.current = onExit
     goneRef.current = onGone
+    reachRef.current = onReach
     activeRef.current = active
-  }, [onExit, onGone, active])
+  }, [onExit, onGone, onReach, active])
 
   React.useEffect(() => {
     const element = ref.current
@@ -167,8 +178,11 @@ export function TerminalView({
     })()
 
     // The output. Each read starts with the kept output, so the screen
-    // starts again from it.
+    // starts again from it. A read that breaks waits longer each time, up
+    // to 5s, and the drawer says that the runner is not reachable.
     void (async () => {
+      let attempt = 0
+      let broken = false
       while (!stop.signal.aborted) {
         let ended = false
         try {
@@ -176,14 +190,23 @@ export function TerminalView({
           for await (const frame of client.attach(thread, id, stop.signal)) {
             // A frame that comes after the cleanup has no terminal to go to.
             if (stop.signal.aborted) break
+            if (first && broken) {
+              broken = false
+              reachRef.current(null)
+            }
+            attempt = 0
             if (frame.type === "exit") {
               ended = true
               exitRef.current(frame.code)
               break
             }
-            if (first) term.reset()
+            // The screen starts again in the same write as the kept output.
+            // A reset (reset() or RIS) clears the screen at once, and the
+            // write paints a frame later, so the text blinked out for a
+            // frame. A soft reset (DECSTR), the main screen, home, and an
+            // erase of the screen and the scrollback paint with the text.
+            term.write(first ? `${RESTART}${frame.data}` : frame.data)
             first = false
-            term.write(frame.data)
           }
         } catch (error) {
           if (stop.signal.aborted) return
@@ -193,7 +216,18 @@ export function TerminalView({
           }
         }
         if (ended || stop.signal.aborted) return
-        await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+        const wait = terminalRetryMs(attempt, Math.random())
+        attempt += 1
+        broken = true
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, wait)
+          const wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          stop.signal.addEventListener("abort", wake, { once: true })
+          reachRef.current({ at: Date.now() + wait, tryNow: wake })
+        })
       }
     })()
 
