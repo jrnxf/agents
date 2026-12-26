@@ -41,6 +41,8 @@ let server: HttpServer
 let base: string
 /** The run profiles that wait for the owner, as the host reads them. */
 let waits: WaitingProfile[] = []
+/** The read of the waiting profiles fails, as a host read that fails. */
+let profilesFail = false
 
 async function unused(): Promise<never> {
   throw new Error("The test reads only the waiting profiles.")
@@ -71,7 +73,10 @@ beforeAll(async () => {
       executor,
       line: createLineServer({ db, log: () => {} }),
       profiles: {
-        waiting: async () => waits,
+        waiting: async () => {
+          if (profilesFail) throw new Error("The profile read failed.")
+          return waits
+        },
         view: unused,
         approve: unused,
         remove: unused,
@@ -118,10 +123,13 @@ async function framesUntil(
 ): Promise<Frame[]> {
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 5000)
-  const response = await fetch(new URL("/v1/threads/events", base), {
-    headers: headersOf(as),
-    signal: abort.signal,
-  })
+  const response = await fetch(
+    new URL("/v1/threads/events?host=include", base),
+    {
+      headers: headersOf(as),
+      signal: abort.signal,
+    },
+  )
   expect(response.status).toBe(200)
   const reader = response.body?.getReader()
   if (reader === undefined) throw new Error("The stream has no body.")
@@ -234,7 +242,14 @@ test("host summaries keep their pullRequests and snoozedUntil on the hub list", 
     pullRequests: [{ number: 7, state: "merged", repository: "acme/web" }],
   }
 
-  const response = await fetch(new URL("/v1/threads", base), {
+  // A reader that does not ask, as a paired shell, gets no host thread.
+  const plain = await fetch(new URL("/v1/threads", base), {
+    headers: headersOf(device),
+  })
+  const { threads: copies } = (await plain.json()) as { threads: Summary[] }
+  expect(copies.some((summary) => summary.id === chain)).toBe(false)
+
+  const response = await fetch(new URL("/v1/threads?host=include", base), {
     headers: headersOf(device),
   })
   expect(response.status).toBe(200)
@@ -274,7 +289,7 @@ test("the waiting run profiles of the host ride in the hub list and its stream",
   const since = new Date("2026-12-20T09:00:00.000Z")
   waits = [{ repository: "acme/api", state: "valid", changed: false, since }]
   const device = await signIn(db)
-  const response = await fetch(new URL("/v1/threads", base), {
+  const response = await fetch(new URL("/v1/threads?host=include", base), {
     headers: headersOf(device),
   })
   const { profiles } = (await response.json()) as { profiles: unknown }
@@ -310,4 +325,29 @@ test("the waiting run profiles of the host ride in the hub list and its stream",
   expect(frames.findIndex((frame) => frame.event === "profiles")).toBeLessThan(
     live,
   )
+})
+
+// Bug: a failed read of the host ended the list stream before `live`, so
+// no reader saw the copies, and the stream failed again at each connect.
+test("a failed host read still lets the list and its stream reach live", async () => {
+  profilesFail = true
+  try {
+    const device = await signIn(db)
+    const response = await fetch(new URL("/v1/threads?host=include", base), {
+      headers: headersOf(device),
+    })
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as Record<string, unknown>
+    expect(Array.isArray(body.threads)).toBe(true)
+    expect("profiles" in body).toBe(false)
+
+    const frames = await framesUntil(device, (all) =>
+      all.some((frame) => frame.event === "live"),
+    )
+    expect(frames.some((frame) => frame.event === "live")).toBe(true)
+    // No host frame: the reader keeps the host rows it has.
+    expect(frames.some((frame) => frame.event === "profiles")).toBe(false)
+  } finally {
+    profilesFail = false
+  }
 })

@@ -8,6 +8,7 @@ import {
   ACCESS_REFUSAL,
   PROTOCOL_VERSION,
   commandAnswerSchema,
+  HOST_THREADS_QUERY,
   PROTOCOL_VERSION_HEADER,
   runnerReasonOf,
   searchHitSchema,
@@ -153,10 +154,21 @@ function summariesOf(list: unknown): ThreadSummary[] {
 /**
  * A list path with its archived filter (protocol 5.21). `exclude` is the
  * default, so the default list sends no query and keeps the path of before.
+ * `host` asks a hub for the host threads and profile waits (hub copy spec
+ * 5.14).
  */
-function listUrl(base: string, path: string, archived: ArchivedFilter) {
+function listUrl(
+  base: string,
+  path: string,
+  archived: ArchivedFilter,
+  host: boolean,
+) {
   const url = sourceUrl(base, path)
-  return archived === "exclude" ? url : `${url}?archived=${archived}`
+  const query = new URLSearchParams()
+  if (archived !== "exclude") query.set("archived", archived)
+  if (host) query.set(HOST_THREADS_QUERY.name, HOST_THREADS_QUERY.value)
+  const text = query.toString()
+  return text === "" ? url : `${url}?${text}`
 }
 
 /**
@@ -172,10 +184,11 @@ export async function readThreads(
   base: string,
   archived: ArchivedFilter,
   signal?: AbortSignal,
+  host = false,
 ): Promise<ThreadPage> {
   const body = await getJson(
     fetch,
-    listUrl(base, "/v1/threads", archived),
+    listUrl(base, "/v1/threads", archived, host),
     signal,
   )
   if (typeof body !== "object" || body === null) {
@@ -255,8 +268,10 @@ export async function* listFrames(
   cursor: string | null,
   archived: ArchivedFilter,
   signal: AbortSignal,
+  host = false,
 ): AsyncGenerator<ListFrame> {
-  const response = await fetch(listUrl(base, "/v1/threads/events", archived), {
+  const url = listUrl(base, "/v1/threads/events", archived, host)
+  const response = await fetch(url, {
     headers: headers({
       accept: "text/event-stream",
       ...(cursor === null ? {} : { "last-event-id": cursor }),

@@ -22,21 +22,26 @@ test("a cursor reconnect drops a host row that left while the stream was down", 
   const stays = summary({ runner: HOST_RUNNER, title: "Stays" })
   const leaves = summary({ runner: HOST_RUNNER, title: "Leaves" })
   const copy = summary({ title: "Copy" })
+  const titles = () => [...rows.values()].map((row) => row.title).toSorted()
 
   stream.connect()
   stream.apply({ type: "thread", summary: copy, cursor: "1" })
   stream.apply({ type: "thread", summary: stays, cursor: null })
   stream.apply({ type: "thread", summary: leaves, cursor: null })
+  stream.apply({ type: "profiles", profiles: [] })
   stream.apply({ type: "live" })
   expect(stream.cursor).toBe("1")
+
+  // A connect whose host read failed sends no host frame: the rows stay.
+  stream.connect()
+  stream.apply({ type: "live" })
+  expect(titles()).toEqual(["Copy", "Leaves", "Stays"])
 
   // The connect after the cursor: no copy changed, and one host thread left.
   stream.connect()
   stream.apply({ type: "thread", summary: stays, cursor: null })
+  stream.apply({ type: "profiles", profiles: [] })
   expect(rows.has(leaves.id)).toBe(true)
   stream.apply({ type: "live" })
-  expect([...rows.values()].map((row) => row.title).toSorted()).toEqual([
-    "Copy",
-    "Stays",
-  ])
+  expect(titles()).toEqual(["Copy", "Stays"])
 })

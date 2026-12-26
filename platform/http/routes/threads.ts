@@ -13,6 +13,7 @@ import {
   NO_SUMMARY_FACTS,
   parseCursor as parseLogCursor,
   readArchived,
+  wantsHostThreads,
   readRequestVersion,
   RENAME_MAX,
   seenBodySchema,
@@ -262,8 +263,6 @@ function withMissed(
   )
 }
 
-// The button of an offer and the agent that takes it, from the handoff of
-// the agent of the offering run.
 /** A waiting run profile as the API gives it (`ApiProfileNeed`). */
 function profileNeedOf(profile: WaitingProfile): HostProfileWait {
   return {
@@ -274,6 +273,8 @@ function profileNeedOf(profile: WaitingProfile): HostProfileWait {
   }
 }
 
+// The button of an offer and the agent that takes it, from the handoff of
+// the agent of the offering run.
 function offerOf(
   runId: string,
   handoff: HandoffDefinition | undefined,
@@ -392,7 +393,9 @@ export function threadRoutes(deps: {
   }
 
   // The host threads ride in the list of the hub (hub copy spec 5.14). A
-  // run that changes state, and a write of a thread, change the list.
+  // run that changes state, a workspace row that changes (a pull request
+  // number), and a write of a thread (a snooze, a seen mark, a settle, a
+  // title, a title call) change the list.
   // The run profiles that wait for the owner ride beside them, so the
   // browser build counts them in Needs you (desktop shell spec 5.10).
   const host = createHostFeed({
@@ -405,7 +408,7 @@ export function threadRoutes(deps: {
     },
     follow: (changed) => {
       const offRuns = deps.executor.subscribeAll((notice) => {
-        if (notice.type === "state") changed()
+        if (notice.type === "state" || notice.type === "workspace") changed()
       })
       const offThreads = subscribeThreadChanges(() => changed())
       // A run profile that starts or stops waiting moves a thread in or
@@ -1052,7 +1055,7 @@ function copyRoutes(
    */
   async function* listFrames(
     signal: AbortSignal,
-    start: { cursor: number | null; archived: ArchivedFilter },
+    start: { cursor: number | null; archived: ArchivedFilter; host: boolean },
   ): AsyncGenerator<string, void> {
     const endsAt = Date.now() + maxAgeMs()
     const wake = createWake()
@@ -1063,8 +1066,9 @@ function copyRoutes(
     // each connect sends each one again before `live`, also after a cursor,
     // and a change sends what differs from what this stream sent. At `live`
     // the reader drops each host row that the connect did not send: it left
-    // while the reader was away (list-stream.ts of the client).
-    const hosts = start.archived === "exclude"
+    // while the reader was away (list-stream.ts of the client). Only a
+    // reader that asks gets them, so a shell's stream wakes on no host tick.
+    const hosts = start.host && start.archived !== "only"
     const offHost = hosts ? host.onChange(() => wake.wake()) : null
     /** The host summaries that this stream sent, as their JSON, by id. */
     let hostSent = new Map<string, string>()
@@ -1080,11 +1084,11 @@ function copyRoutes(
       try {
         read = await host.read()
       } catch (error) {
-        // Before `live` the stream ends, and the reader keeps its list and
-        // connects again: a replay with no host row would drop each one.
-        // After it, the stream keeps the host rows it sent and reads again
+        // The copies still come, and so does `live`. The stream sends no
+        // host frame, so a reader keeps the host rows it has: it drops a
+        // host row at `live` only after a `profiles` frame, which ends each
+        // host read (list-stream.ts of the client). The stream reads again
         // at the next change or tick.
-        if (!live) throw error
         console.error(`The host threads of the list stream: ${String(error)}`)
         hostVersion = null
         return
@@ -1104,6 +1108,8 @@ function copyRoutes(
       }
       hostSent = next
       // The waits come whole, each connect before `live` and at a change.
+      // Each connect sends them, so the frame also marks the end of a host
+      // read that worked.
       const profiles = JSON.stringify(read.profiles)
       if (profiles !== profilesSent) {
         yield sseText("profiles", { type: "profiles", profiles: read.profiles })
@@ -1481,7 +1487,9 @@ function copyRoutes(
         // list: they are never archived, and the cursor pages the copies.
         const [copies, hostRead] = await Promise.all([
           summariesOf(page),
-          archived === "exclude" && after === null
+          wantsHostThreads(url.searchParams) &&
+          archived !== "only" &&
+          after === null
             ? host.read().catch((error: unknown) => {
                 // The copies still come: a failed read of the host leaves
                 // out the host threads and profile waits, and the list
@@ -1527,7 +1535,11 @@ function copyRoutes(
           )
         }
         return open(context, held, "copy list stream", (signal) =>
-          listFrames(signal, { cursor, archived }),
+          listFrames(signal, {
+            cursor,
+            archived,
+            host: wantsHostThreads(context.url.searchParams),
+          }),
         )
       },
     },

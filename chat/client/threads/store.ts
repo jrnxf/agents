@@ -849,7 +849,13 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
             return
           }
           setState(key, { ...answer, info, update: null })
-          const page = await readThreads(fetch, base, "exclude", signal)
+          const page = await readThreads(
+            fetch,
+            base,
+            "exclude",
+            signal,
+            config.hostThreads === true,
+          )
           if (signal.aborted) return
           lists.set(key, pageRows(page.threads, "exclude"))
           // A failed read of the host gives no profiles: the waits of before
@@ -863,7 +869,14 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
         stream.connect()
         // Each frame before `live` catches up on what the app missed.
         let catchUp = true
-        const frames = listFrames(fetch, base, stream.cursor, "exclude", signal)
+        const frames = listFrames(
+          fetch,
+          base,
+          stream.cursor,
+          "exclude",
+          signal,
+          config.hostThreads === true,
+        )
         for await (const frame of frames) {
           if (signal.aborted) return
           if (frame.type === "thread") endSnooze(frame.summary, catchUp)
