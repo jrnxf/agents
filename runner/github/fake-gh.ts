@@ -122,14 +122,26 @@ function answer(data: unknown) {
 }
 
 /** The answer of a GraphQL call whose query came through stdin. */
-function graphqlOfInput(
+async function graphqlOfInput(
   state: FakeGhState,
   request: { query?: string; variables?: Record<string, unknown> },
-): number {
+): Promise<number> {
   const query = request.query ?? ""
   const variables = request.variables ?? {}
   const thread = String(variables.thread ?? "")
   const failing = new Set(state.failing ?? [])
+  if (typeof variables.number === "number") {
+    const key = `${String(variables.owner)}/${String(variables.name)}#${variables.number}`
+    const pullRequest = state.pulls?.[key] ?? null
+    // A large answer must reach the pipe before the exit.
+    await Bun.write(
+      Bun.stdout,
+      JSON.stringify({
+        data: { rateLimit: { cost: 1 }, repository: { pullRequest } },
+      }),
+    )
+    return 0
+  }
   if (query.includes("nodes(ids:")) {
     const ids = Array.isArray(variables.ids) ? variables.ids.map(String) : []
     const nodes = ids.map((id) => {
@@ -263,7 +275,10 @@ async function main(args: string[]): Promise<number> {
     return 4
   }
   if (input !== undefined) {
-    return graphqlOfInput(state, JSON.parse(input) as Record<string, never>)
+    return await graphqlOfInput(
+      state,
+      JSON.parse(input) as Record<string, never>,
+    )
   }
   const fields = fieldsOf(args)
   const repository = `${fields.get("owner")}/${fields.get("name")}`

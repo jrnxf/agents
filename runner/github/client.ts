@@ -1277,15 +1277,17 @@ export function makeGithubClient(
 
     async comments(repository, number, options, signal) {
       checkNumber(number)
-      const answer = await graphql(
+      // The cursor is text of the agent: it goes through stdin, as a
+      // variable, never on the command line of `gh`.
+      const answer = await graphqlInput(
         COMMENTS_QUERY,
         {
           owner: repository.owner,
           name: repository.name,
-          ...(options.after === undefined ? {} : { after: options.after }),
+          number,
+          after: options.after ?? null,
         },
-        { number },
-        signal,
+        signal === undefined ? {} : { signal },
       )
       const comments = commentsOf(answer)
       if (comments === null) throw new GithubError("not_found")

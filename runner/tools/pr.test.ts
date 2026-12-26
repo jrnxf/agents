@@ -1121,11 +1121,17 @@ test("a review with 300 comments fills the context of the agent", async () => {
   const last = value.threads.at(-1)?.id ?? ""
   expect(value.cursor).toBe(`cursor-${last}`)
 
-  // The cursor of the agent goes to GitHub as a variable, not in the query.
+  // The cursor of the agent goes to GitHub as a variable through stdin,
+  // never on the command line of gh.
   await call(s, id, "comments", { number: 42, cursor: value.cursor })
-  const next = s.gh.calls().at(-1)?.args ?? []
-  expect(next).toContain(`after=cursor-${last}`)
-  expect(next.find((arg) => arg.startsWith("query="))).not.toContain("cursor-")
+  const next = s.gh.calls().at(-1)
+  expect(next?.args.some((arg) => arg.includes("cursor-"))).toBe(false)
+  const request = JSON.parse(next?.input ?? "{}") as {
+    query?: string
+    variables?: { after?: string }
+  }
+  expect(request.variables?.after).toBe(`cursor-${last}`)
+  expect(request.query).not.toContain("cursor-")
 })
 
 test("an agent in bypassPermissions mode posts a reply under the owner's name with no card", async () => {
