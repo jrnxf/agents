@@ -341,10 +341,10 @@ export function ApprovalCardView({
       aria-label={`Wants to run ${card.toolName}`}
       // It shrinks to the room above the composer, with no floor: a floor
       // ran over the composer in a dock that shrinks. A long text scrolls
-      // in the card, and the card keeps the turns half of a tall window. The
-      // 29rem fit the usual card at the narrowest width (449px). The clip
-      // holds the scroll thumb, which is a frame late to size when the text
-      // starts to overflow.
+      // in the card. The card takes at most half of a tall window, and not
+      // less than 29rem: 29rem fit the usual card at the narrowest width
+      // (449px). The clip holds the scroll thumb, which is a frame late to
+      // size when the text starts to overflow.
       className="max-h-[max(50dvh,29rem)] min-h-0 overflow-hidden"
     >
       {/* On a short screen the card takes the room above the composer and
@@ -467,8 +467,14 @@ function CardsColumn({ children }: { children: React.ReactNode }) {
  */
 function QuestionColumn({ children }: { children: React.ReactNode }) {
   return (
-    <div data-slot="thread-cards" className="w-full shrink-0 px-5 pt-1 pb-4.5">
-      <div className="mx-auto max-w-(--chat-width)">{children}</div>
+    // It shrinks to the room above the plan line, and the card scrolls.
+    <div
+      data-slot="thread-cards"
+      className="flex min-h-0 w-full flex-col px-5 pt-1 pb-4.5"
+    >
+      <div className="mx-auto flex min-h-0 w-full max-w-(--chat-width) flex-col">
+        {children}
+      </div>
     </div>
   )
 }

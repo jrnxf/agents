@@ -23,6 +23,7 @@ import {
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Spinner } from "@/components/ui/spinner"
 import { isTextTarget, openLayer } from "@/lib/shortcut"
 import { cn } from "@/lib/utils"
@@ -255,6 +256,8 @@ export function QuestionCardView({
   const answer = answerOf(drafts)
 
   const textOnly = item?.options.length === 0
+  // The row of Back, Next and Send.
+  const actions = many || item?.multiSelect === true || textOnly
   const textTab = textOnly ? tab : null
 
   // Keep focus outside the card if the owner is using another control.
@@ -382,7 +385,9 @@ export function QuestionCardView({
       : null
 
   return (
-    <div data-slot="question" className="flex flex-col">
+    // It shrinks to the room above the plan line, as the approval card does:
+    // the card text scrolls, and the skip row stays under it.
+    <div data-slot="question" className="flex min-h-0 flex-col">
       <section
         ref={cardRef}
         tabIndex={-1}
@@ -390,119 +395,141 @@ export function QuestionCardView({
         data-question-id={card.id}
         aria-busy={busy}
         aria-label="Question"
-        className="overflow-hidden rounded-xl border bg-card shadow-xs outline-none"
+        // The card takes at most half of a tall window, and not less than
+        // 29rem. The clip holds the scroll thumb, which is a frame late to
+        // size when the text starts to overflow.
+        className="flex max-h-[max(50dvh,29rem)] min-h-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs outline-none"
       >
-        <header className="flex items-center gap-2.5 px-3.5 pt-3 pb-1">
-          <span
-            aria-hidden
-            className="grid size-7 shrink-0 place-items-center rounded-lg bg-attn-soft text-attn"
-          >
-            <CircleHelpIcon className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-xs text-muted-foreground">
-              {many ? `${questions.length} questions` : "Question"}
+        {/* One scroller for the head, the tabs and the body. The gutter
+            keeps the bar off the buttons. */}
+        <ScrollArea
+          className="group/question h-auto"
+          data-slot="question-scroll"
+          scrollbarGutter
+        >
+          <header className="flex items-center gap-2.5 px-3.5 pt-3 pb-1">
+            <span
+              aria-hidden
+              className="grid size-7 shrink-0 place-items-center rounded-lg bg-attn-soft text-attn"
+            >
+              <CircleHelpIcon className="size-4" />
             </span>
-            <h2 className="text-sm font-semibold wrap-break-word text-foreground">
-              {title}
-              {item?.multiSelect === true && (
-                <span className="font-normal text-muted-foreground">
-                  {" "}
-                  Pick any.
-                </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs text-muted-foreground">
+                {many ? `${questions.length} questions` : "Question"}
+              </span>
+              <h2 className="text-sm font-semibold wrap-break-word text-foreground">
+                {title}
+                {item?.multiSelect === true && (
+                  <span className="font-normal text-muted-foreground">
+                    {" "}
+                    Pick any.
+                  </span>
+                )}
+              </h2>
+            </span>
+            <span
+              // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale
+              className="flex shrink-0 items-center gap-1 self-start pt-1 text-[11.5px] whitespace-nowrap text-muted-foreground"
+            >
+              {many && (
+                <>
+                  <Key>←</Key>
+                  <Key>→</Key>
+                  <span className="mr-1.5">tabs</span>
+                </>
               )}
-            </h2>
-          </span>
-          <span
-            // oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale
-            className="flex shrink-0 items-center gap-1 self-start pt-1 text-[11.5px] whitespace-nowrap text-muted-foreground"
-          >
-            {many && (
-              <>
-                <Key>←</Key>
-                <Key>→</Key>
-                <span className="mr-1.5">tabs</span>
-              </>
-            )}
-            <Key>Esc</Key> to skip
-          </span>
-        </header>
-        {many && (
-          <div
-            role="tablist"
-            aria-label="Questions"
-            className="flex flex-wrap gap-1 px-3.5 pt-2"
-          >
-            {[...questions, null].map((q, index) => {
-              const done =
-                q !== null && draftText(drafts[index] ?? EMPTY_DRAFT) !== null
-              return (
-                <button
-                  key={q?.question ?? "review"}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === index}
-                  disabled={busy}
-                  onClick={() => go(index)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
-                    tab === index && "bg-fg7 font-medium text-foreground",
-                  )}
-                >
-                  {done && tab !== index && (
-                    <CheckIcon aria-hidden className="size-3.5 text-pass" />
-                  )}
-                  {q === null ? "Review" : tabLabel(q.header, index)}
-                </button>
-              )
-            })}
-          </div>
-        )}
-        <div className="flex max-h-[360px] flex-col gap-1.5 overflow-auto px-3.5 pt-2 pb-3.5">
-          {item !== undefined && (
-            <QuestionBody
-              key={tab}
-              item={item}
-              draft={draft}
-              busy={busy}
-              pendingLabel={pendingLabel}
-              inputRef={inputRef}
-              onPick={pick}
-              onType={(text) => setDraft(tab, typeAnswer(draft, text))}
-              onEnter={enter}
-            />
-          )}
-          {review && (
-            <ul className="flex flex-col gap-1.5">
-              {questions.map((q, index) => (
-                <li key={q.question}>
+              <Key>Esc</Key> to skip
+            </span>
+          </header>
+          {many && (
+            <div
+              role="tablist"
+              aria-label="Questions"
+              className="flex flex-wrap gap-1 px-3.5 pt-2"
+            >
+              {[...questions, null].map((q, index) => {
+                const done =
+                  q !== null && draftText(drafts[index] ?? EMPTY_DRAFT) !== null
+                return (
                   <button
+                    key={q?.question ?? "review"}
                     type="button"
-                    onClick={() => go(index)}
+                    role="tab"
+                    aria-selected={tab === index}
                     disabled={busy}
-                    className="flex w-full flex-col rounded-lg border px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                    onClick={() => go(index)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50",
+                      tab === index && "bg-fg7 font-medium text-foreground",
+                    )}
                   >
-                    <span className="text-xs text-muted-foreground">
-                      {q.question}
-                    </span>
-                    <span
-                      className={cn(
-                        "text-sm",
-                        draftText(drafts[index] ?? EMPTY_DRAFT) === null
-                          ? "text-muted-foreground"
-                          : "font-medium text-foreground",
-                      )}
-                    >
-                      {draftText(drafts[index] ?? EMPTY_DRAFT) ??
-                        "No answer yet"}
-                    </span>
+                    {done && tab !== index && (
+                      <CheckIcon aria-hidden className="size-3.5 text-pass" />
+                    )}
+                    {q === null ? "Review" : tabLabel(q.header, index)}
                   </button>
-                </li>
-              ))}
-            </ul>
+                )
+              })}
+            </div>
           )}
-          {(many || item?.multiSelect === true || textOnly) && (
-            <div className="flex items-center gap-2 pt-1.5">
+          <div
+            className={cn(
+              "flex flex-col gap-1.5 px-3.5 pt-2",
+              !actions && "pb-3.5",
+            )}
+          >
+            {item !== undefined && (
+              <QuestionBody
+                key={tab}
+                item={item}
+                draft={draft}
+                busy={busy}
+                pendingLabel={pendingLabel}
+                inputRef={inputRef}
+                onPick={pick}
+                onType={(text) => setDraft(tab, typeAnswer(draft, text))}
+                onEnter={enter}
+              />
+            )}
+            {review && (
+              <ul className="flex flex-col gap-1.5">
+                {questions.map((q, index) => (
+                  <li key={q.question}>
+                    <button
+                      type="button"
+                      onClick={() => go(index)}
+                      disabled={busy}
+                      className="flex w-full flex-col rounded-lg border px-3 py-2 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      <span className="text-xs text-muted-foreground">
+                        {q.question}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-sm",
+                          draftText(drafts[index] ?? EMPTY_DRAFT) === null
+                            ? "text-muted-foreground"
+                            : "font-medium text-foreground",
+                        )}
+                      >
+                        {draftText(drafts[index] ?? EMPTY_DRAFT) ??
+                          "No answer yet"}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {actions && (
+            <div
+              data-slot="question-actions"
+              // The buttons stay at the end of the card while its text
+              // scrolls, with the card padding under them for their ring. A
+              // fade above them shows that more text is under them.
+              className="sticky bottom-0 flex items-center gap-2 bg-card px-3.5 pt-3 pb-3.5 before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-linear-to-t before:from-card before:opacity-0 group-data-overflow-y-end/question:before:opacity-100"
+            >
               {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the mock of the question card sets this size, between two steps of the scale */}
               <span className="flex-1 text-[12.5px] text-muted-foreground num">
                 {many && !review ? `${tab + 1} of ${questions.length}` : ""}
@@ -533,9 +560,9 @@ export function QuestionCardView({
               )}
             </div>
           )}
-        </div>
+        </ScrollArea>
       </section>
-      <div className="flex items-center justify-between gap-3 px-1 pt-1.5 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between gap-3 px-1 pt-1.5 text-xs text-muted-foreground">
         <span>
           {many
             ? "Answer each question, or type your own answer."
@@ -559,7 +586,7 @@ export function QuestionCardView({
       {error !== null && (
         <p
           role="alert"
-          className="px-1 pt-1 text-xs leading-5 text-destructive"
+          className="shrink-0 px-1 pt-1 text-xs leading-5 text-destructive"
         >
           {error}
         </p>
