@@ -1311,6 +1311,24 @@ export const tasksEndedEventSchema = z.looseObject({
 })
 export type TasksEndedEvent = z.infer<typeof tasksEndedEventSchema>
 
+/**
+ * The line of a reminder (automations spec 5.6). The runner writes it for a
+ * `reminder.post` of the hub, with no turn, and no model runs. The `at` of
+ * the entry is the time that the line came to the thread. It is later than
+ * `dueAt` when the runner was away.
+ */
+export const reminderEventSchema = z.looseObject({
+  type: z.literal("reminder"),
+  text: z.string(),
+  /** The due time, in ms on the clock of the hub. */
+  dueAt: z.number(),
+  /** The id of the automation. */
+  automation: z.string(),
+  /** The name of the automation when it fired. */
+  name: z.string(),
+})
+export type ReminderEvent = z.infer<typeof reminderEventSchema>
+
 export type ThreadEvent =
   | ThreadStartEvent
   | ThreadUpdateEvent
@@ -1319,6 +1337,7 @@ export type ThreadEvent =
   | RestartFailedEvent
   | TaskStoppedEvent
   | TasksEndedEvent
+  | ReminderEvent
 
 // --- The run stream (stream.ts) ---------------------------------------------
 
@@ -1433,6 +1452,7 @@ const knownEventSchemas = new Map<string, z.ZodType>([
   ["restart.failed", restartFailedEventSchema],
   ["task.stopped", taskStoppedEventSchema],
   ["tasks.ended", tasksEndedEventSchema],
+  ["reminder", reminderEventSchema],
 ])
 
 const typedSchema = z.looseObject({ type: z.string() })

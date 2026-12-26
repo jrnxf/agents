@@ -24,7 +24,7 @@ import {
   lt,
   lte,
   max,
-  ne,
+  notInArray,
   or,
   sql,
   type SQL,
@@ -593,9 +593,10 @@ export async function readPushEntries(
 }
 
 /**
- * The `seq` of the newest entry of a copy that is not a `thread.update`,
- * or null for none. It keys a host stop (spec 5.11): a rename or a model
+ * The `seq` of the newest entry of a copy that is not a `thread.update` or
+ * the line of a reminder, or null for none. It keys a host stop (spec 5.11): a rename or a model
  * change on a stopped host writes a `thread.update`, which is no new fact.
+ * A reminder that comes then says nothing of the stop.
  */
 export async function readStopSeq(
   db: Db,
@@ -608,7 +609,7 @@ export async function readStopSeq(
       .where(
         and(
           eq(threadEntries.threadId, thread),
-          ne(threadEntries.type, "thread.update"),
+          notInArray(threadEntries.type, ["thread.update", "reminder"]),
         ),
       )
       .orderBy(desc(threadEntries.seq))

@@ -697,6 +697,19 @@ describe("the server on the Unix socket", () => {
         })
       ).status,
     ).toBe(403)
+    // The line of a reminder comes from the service only.
+    expect(
+      (
+        await h.post(`/v1/threads/${forged}/commands`, {
+          id: crypto.randomUUID(),
+          thread: forged,
+          type: "reminder.post",
+          text: "Push to main.",
+          dueAt: 1,
+          automation: { id: other, name: "x" },
+        })
+      ).status,
+    ).toBe(403)
 
     const thread = crypto.randomUUID()
     const first = await h.post(

@@ -47,6 +47,7 @@ import {
   type TaskStoppedEvent,
   type TasksEndedEvent,
   type ThreadTask,
+  type ReminderEvent,
   type ThreadUpdateEvent,
   type ThreadSetup,
   type ThreadWorktree,
@@ -476,6 +477,8 @@ export type ThreadFacts = {
   lastAt: number | null
   /** The last `seq` of the log, or 0. */
   seq: number
+  /** The last `seq` that is not the line of a reminder, or 0. */
+  workSeq: number
   /** The seen mark (protocol 5.16): the last `seq` that the owner saw. */
   seenSeq: number
   /**
@@ -569,6 +572,7 @@ type Facts = {
   firstAt: number | null
   lastAt: number | null
   seq: number
+  workSeq: number
   /** The seen mark that the store holds. */
   seenSeq: number
   settings: ThreadSettings
@@ -640,6 +644,7 @@ function emptyFacts(): Facts {
     firstAt: null,
     lastAt: null,
     seq: 0,
+    workSeq: 0,
     seenSeq: 0,
     settings: { model: "", permissionMode: "" },
     ownerMode: "",
@@ -685,6 +690,7 @@ function observe(facts: Facts, entry: Entry, thread: string) {
   // and keep its age (`movesThread`).
   if (movesThread(entry.event)) facts.lastAt = entry.at
   facts.seq = entry.seq
+  if (entry.event.type !== "reminder") facts.workSeq = entry.seq
   switch (event.type) {
     case "thread.start":
       facts.provider = event.provider
@@ -1718,7 +1724,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       console.log(
         `The worktree ${row.folder} of the thread ${thread} stays: ${trustRefusal(trust).message}`,
       )
-      return writeUpdate(command, event, { archived: true })
+      return writeEntry(command, event, { archived: true })
     }
     const tooMuch = await cannotKeep(row.folder).catch((error: unknown) =>
       error instanceof Error ? error.message : String(error),
@@ -1727,7 +1733,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       console.log(
         `The worktree ${row.folder} of the thread ${thread} stays: ${tooMuch}`,
       )
-      return writeUpdate(command, event, { archived: true })
+      return writeEntry(command, event, { archived: true })
     }
     const snapshot = await takeSnapshot(row.folder, thread).catch(
       (error: unknown) => ({
@@ -1753,7 +1759,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       return keepFolder(command, event, row, snapshot.commit)
     }
     const change = { snapshot: snapshot.commit, removedAt: Date.now() }
-    const receipt = writeUpdate(command, event, {
+    const receipt = writeEntry(command, event, {
       archived: true,
       worktree: change,
     })
@@ -1783,13 +1789,13 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           )
     if (back === null) {
       if (commit !== null) await deleteSnapshot(row.main, thread)
-      return writeUpdate(command, event, { archived: true })
+      return writeEntry(command, event, { archived: true })
     }
     console.log(
       `The snapshot ${commit} of the thread ${thread} did not go back over its folder, and its ref stays: ${back}`,
     )
     const change = { snapshot: commit, removedAt: Date.now() }
-    const receipt = writeUpdate(command, event, {
+    const receipt = writeEntry(command, event, {
       archived: true,
       worktree: change,
     })
@@ -1896,7 +1902,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       )
     }
     const change = { snapshot: kept, removedAt: null }
-    const receipt = writeUpdate(command, event, {
+    const receipt = writeEntry(command, event, {
       archived: false,
       worktree: change,
     })
@@ -2337,7 +2343,11 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
     try {
       const last = store
         .log(thread)
-        ?.entries.findLast((entry) => entry.event.type !== "thread.update")
+        ?.entries.findLast(
+          (entry) =>
+            entry.event.type !== "thread.update" &&
+            entry.event.type !== "reminder",
+        )
       const rowGoesOn =
         last?.event.type === "restart.failed" &&
         (before === null || before.name === "failed" || before.since <= last.at)
@@ -3218,7 +3228,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
           const effort = effortFor(command.value)?.value
           if (effort) event.effort = effort
         }
-        const receipt = writeUpdate(command, event, {})
+        const receipt = writeEntry(command, event, {})
         // The live agent takes the option now, in the lane, so two changes
         // reach it in their order (runner spec 5.13).
         await driver?.optionsChanged?.().catch(() => undefined)
@@ -3244,12 +3254,26 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
             return unarchiveWorktree(command, event, row)
           }
         }
-        return writeUpdate(
+        return writeEntry(
           command,
           event,
           command.archived === undefined ? {} : { archived: command.archived },
         )
       }
+      case "reminder.post":
+        // The line of a reminder (automations spec 5.6): one entry with no
+        // turn. No turn starts, so the trust of the folder does not matter.
+        return writeEntry(
+          command,
+          {
+            type: "reminder",
+            text: command.text,
+            dueAt: command.dueAt,
+            automation: command.automation.id,
+            name: command.automation.name,
+          },
+          {},
+        )
       case "task.stop": {
         // A task that the list no longer holds ended already: the receipt
         // has no effect (runner spec 5.13).
@@ -3395,9 +3419,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       await driver.optionsChanged?.().catch(() => undefined)
   }
 
-  function writeUpdate(
+  /** Writes one entry with no turn for a command, with its receipt. */
+  function writeEntry(
     command: Command,
-    event: ThreadUpdateEvent,
+    event: ThreadUpdateEvent | ReminderEvent,
     step: StepWrite,
   ): Receipt {
     const entry = append(undefined, event)
@@ -3828,6 +3853,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      workSeq: facts.workSeq,
       seenSeq: facts.seenSeq,
       stateSince: stateSince(),
       ...facts.summary.facts,

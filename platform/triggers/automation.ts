@@ -82,9 +82,10 @@ export type AutomationActed =
   | { kind: "sent"; command: string; thread: string }
   /**
    * The act has ended, as a reminder. `thread` is the thread of a command
-   * that it put in the mailbox, which is never taken back (spec 5.6).
+   * that it put in the mailbox, which is never taken back (spec 5.6). The
+   * push goes out after the commit.
    */
-  | { kind: "done"; thread?: string }
+  | { kind: "done"; thread?: string; push?: Notification }
   /** The act cannot start. The history says why, and no retry follows. */
   | { kind: "refused"; code: string; message: string }
 
@@ -96,6 +97,7 @@ export type AutomationActed =
 export type AutomationAct = (
   tx: Orm,
   fire: AutomationFire,
+  log: (message: string) => void,
 ) => Promise<AutomationActed>
 
 export type AutomationDeps = {
@@ -139,8 +141,16 @@ type FirePayload = z.infer<typeof firePayload>
 
 const expirePayload = z.object({ id: z.uuid(), run: z.uuid() })
 
-const actOfKind: AutomationAct = (tx, fire) =>
-  fire.automation.kind === "run" ? actRun(tx, fire) : actReminder(tx, fire)
+const actOfKind: AutomationAct = (tx, fire, log) =>
+  fire.automation.kind === "run"
+    ? actRun(tx, fire, log)
+    : actReminder(tx, fire, log)
+
+const noPush = {
+  code: "push_not_set_up",
+  message:
+    "Push is not set up on the service, so the reminder could not be sent.",
+}
 
 /** What to do after the commit. */
 type Effects = {
@@ -158,6 +168,8 @@ type Work = {
   effects: Effects
   /** When the service started. */
   upSince: Date | undefined
+  /** True while the push channel is set up. */
+  canPush: boolean
 }
 
 /** The task of the job of an automation, and of its "Run now". */
@@ -214,7 +226,14 @@ async function inWork(
     const tx = ormOf(client)
     const automation = await lockAutomationIn(tx, id)
     if (automation === null) return false
-    return work({ tx, now, automation, effects, upSince: deps.upSince })
+    return work({
+      tx,
+      now,
+      automation,
+      effects,
+      upSince: deps.upSince,
+      canPush: deps.channel !== undefined,
+    })
   })
   if (changed || effects.changed) publishAutomationChange()
   for (const { runner, thread } of effects.mailbox) {
@@ -286,13 +305,17 @@ function fire(
       slotKey: newest.key,
     })
     if (!claimed) return true
-    const acted = await act(tx, {
-      automation,
-      run: due.run,
-      dueAt: newest.at,
-      by: due.by,
-      now: work.now,
-    })
+    const acted = await act(
+      tx,
+      {
+        automation,
+        run: due.run,
+        dueAt: newest.at,
+        by: due.by,
+        now: work.now,
+      },
+      deps.log,
+    )
     await store(work, due.run, newest.at, acted)
     return true
   })
@@ -310,6 +333,11 @@ async function store(
       await failRunIn(tx, runId, acted, now)
       return
     case "done": {
+      // It reached nobody, so the history must not say that it was sent.
+      if (acted.thread === undefined && !work.canPush) {
+        await failRunIn(tx, runId, noPush, now)
+        return
+      }
       const late = now.getTime() - dueAt.getTime()
       await endReminderIn(tx, runId, now, late > LATE_AFTER_MS ? late : null)
       if (automation.runner !== null && acted.thread !== undefined) {
@@ -318,6 +346,7 @@ async function store(
           thread: acted.thread,
         })
       }
+      if (acted.push !== undefined) effects.push = acted.push
       return
     }
     case "sent": {

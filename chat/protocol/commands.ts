@@ -192,6 +192,24 @@ export const threadDeleteSchema = z.looseObject({
   type: z.literal("thread.delete"),
 })
 
+/** The longest text of a reminder, in characters. */
+export const REMINDER_TEXT_MAX = 200
+
+/**
+ * The line of a reminder (automations spec 5.6). Only the hub sends it. The
+ * runner writes one `reminder` entry with no turn, and starts nothing.
+ */
+export const reminderPostSchema = z.looseObject({
+  ...base,
+  type: z.literal("reminder.post"),
+  text: z.string().min(1).max(REMINDER_TEXT_MAX),
+  /** The due time, in ms on the clock of the hub. */
+  dueAt: z.number().int().nonnegative(),
+  /** The automation that fired, and its name then. */
+  automation: z.looseObject({ id: z.uuid(), name: z.string() }),
+})
+export type ReminderPost = z.infer<typeof reminderPostSchema>
+
 const pullRequestBase = {
   ...base,
   /** The repository of the pull request, as `owner/name`. */
@@ -322,6 +340,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   gitCommitSchema,
   gitPushSchema,
   prCreateSchema,
+  reminderPostSchema,
 ])
 
 /**
@@ -667,6 +686,22 @@ export function decide(
 const commandTypes: ReadonlySet<string> = new Set(
   commandSchema.options.map((option) => option.shape.type.value),
 )
+
+/**
+ * The refusal of a command that only the service makes, when a device or an
+ * app sends it: the line of a reminder names an automation, and the owner
+ * cannot take it back. Null for each other command.
+ */
+export function refuseServiceCommand(
+  command: Command,
+): { code: string; message: string } | null {
+  return command.type === "reminder.post"
+    ? {
+        code: "service_command",
+        message: "Only the service sends the line of a reminder.",
+      }
+    : null
+}
 
 const headSchema = z.looseObject({ ...base, type: z.string() })
 

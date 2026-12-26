@@ -30,6 +30,7 @@ import {
   runningChild,
 } from "./fixtures/pull-requests"
 import { questions } from "./fixtures/questions"
+import { reminderThreads } from "./fixtures/reminders"
 import { splitTimer } from "./fixtures/split-timer"
 import { stops } from "./fixtures/stops"
 import { taskThreads } from "./fixtures/tasks"
@@ -110,6 +111,7 @@ export const fixtures: FakeFixture[] = [
   ownerGitAsleep,
   // The background tasks of the agent (thread screens issue 13).
   ...taskThreads,
+  ...reminderThreads,
 ]
 
 /** The id of the fake runner. */

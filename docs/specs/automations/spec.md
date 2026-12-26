@@ -1,6 +1,6 @@
 # Spec: automations
 
-Status: in progress. The automation store, the fire task, the API, the service as a sender and the run on a runner are built.
+Status: in progress. The automation store, the fire task, the API, the service as a sender, the run on a runner and the reminder line are built.
 Date: 2026-12-26.
 
 This is a delta spec on [the thread protocol spec](../thread-protocol/spec.md), [the hub copy spec](../hub-copy/spec.md), [the runner spec](../runner/spec.md), [the tools for threads spec](../thread-tools/spec.md) and [the desktop shell spec](../desktop-shell/spec.md). It changes only what it names. Where it is silent, those specs hold.
@@ -210,10 +210,10 @@ The time is always the service's. Only the work waits for the machine.
 
 At the due time the service does two things. No model runs.
 
-1. It sends a push: the title is the name, the body is the text. A tap opens the thread, or the detail view when the reminder has no thread.
+1. It sends a push: the title is the name, the body is the text. A tap opens the thread, or the detail view when the reminder has no thread or its thread was deleted. A push that is more than 1m late says so, as in "(late by 37m)". A reminder has no limit of 12h: after a stop of the service, the newest due time still sends its push. Nothing about the line stops the push. With no push channel and no line, the reminder is `failed` in the history.
 2. When the reminder has a thread, it sends the new command `reminder.post` through the mailbox: the thread, the text, the due time and the automation. The runner writes one new entry, `reminder`, to the log. No turn starts, and the state of the thread does not change. The entry makes the thread unread. The thread view drops an entry with no turn today, unless the code names its type, so the view must name `reminder`. The entry sets the last activity time of the thread, and it does not change the end time of the turn before it.
 
-The line shows the text and the time. When the runner was away, it says both times: "due 9:00 AM, shown 9:37 AM". A `reminder.post` command is never taken back: the line is still true when it is late.
+The line shows the text and the time. When the runner was away, it says both times: "due 9:00 AM, shown 9:37 AM". A `reminder.post` command is never taken back: the line is still true when it is late. The hub holds it for a runner that is too old to know it, and takes at most 500 commands with one for a runner (hub copy spec 5.8).
 
 ### 5.7 Quiet runs
 

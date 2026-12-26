@@ -606,6 +606,7 @@ export function startRunner(options: RunnerOptions): Runner {
       firstAt: facts.firstAt,
       lastAt: facts.lastAt,
       seq: facts.seq,
+      ...(facts.workSeq < facts.seq ? { workSeq: facts.workSeq } : {}),
       seenSeq: facts.seenSeq,
       stateSince: facts.stateSince,
       ...(reason === undefined ? {} : { reason }),
