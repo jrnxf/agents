@@ -427,7 +427,11 @@ describe("the server on the Unix socket", () => {
       }
       await Bun.sleep(20)
     }
-    expect(child.exitCode).toBeNull()
+    if (child.exitCode !== null) {
+      throw new Error(
+        `The runner exited with code ${child.exitCode} after its stdout closed:\n${text()}`,
+      )
+    }
     expect(text()).toContain(failed)
     const info = await fetch("http://runner/v1/info", {
       unix: socket,
