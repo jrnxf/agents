@@ -266,6 +266,13 @@ type AddStep = "folder" | "add" | "list"
 /** The id of the toast that each step shows now, if any. */
 const shownToast: Partial<Record<AddStep, string>> = {}
 
+/**
+ * The number of the last "Trust and add" that reached its toasts. It sits
+ * beside `shownToast`, so an add on a screen the owner left and came back to
+ * still sees the newer add.
+ */
+let latestAdd = 0
+
 /** Closes the toast of a step, if one shows. */
 function closeAddToast(step: AddStep) {
   const id = shownToast[step]
@@ -303,18 +310,16 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
   const [folder, setFolder] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  // The number of the last "Trust and add": an older add whose list read
-  // ends later must not close the toasts of a newer one.
-  const latest = React.useRef(0)
 
   async function choose() {
     try {
       const picked = await chooseFolder()
+      // The dialog opened, also when the owner cancels it, so an old failure
+      // to open it no longer holds.
+      closeAddToast("folder")
       if (picked === null) return
       setError(null)
       setFolder(picked)
-      // The dialog opened, so an old failure to open it no longer holds.
-      closeAddToast("folder")
     } catch (failure) {
       addFailed("folder", "The folder dialog did not open.", failure)
     }
@@ -322,7 +327,6 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
 
   async function trust(path: string) {
     if (pending) return
-    const run = ++latest.current
     setPending(true)
     setError(null)
     const client = await protocolClient()
@@ -335,6 +339,9 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
       setError(outcome.message)
       return
     }
+    // An older add whose list read ends later must not close the toasts of
+    // this one. A "stay" touches no toast, so it takes no number.
+    const run = ++latestAdd
     setFolder(null)
     if (outcome.kind === "close") {
       addFailed(
@@ -354,7 +361,7 @@ function AddRepository({ chooseFolder }: { chooseFolder: ChooseFolder }) {
     if (outcome.kind === "close") return
     // A newer add started while this read ran: its outcome rules the
     // toasts.
-    if (run !== latest.current) return
+    if (run !== latestAdd) return
     // The add worked, so an old "not added" leaves, also when the read
     // failed. With a read that worked it leaves in the frame of the new row.
     closeAddToast("add")
