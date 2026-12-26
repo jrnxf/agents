@@ -1523,9 +1523,10 @@ function closedMarks(
  * again, until a git command of the agent refreshed the index: 2s for
  * 100,000 such files, past the time limit. So the read keeps a copy of the
  * index, and refreshes the copy when the last read found such a file or ran
- * out of time. A refresh writes only the copy, under a lock in the temp
- * folder, so it never stops a git command of the agent. The index of the
- * place gets a new copy each time git writes it.
+ * out of time, and once for the first copy of each place. A refresh writes
+ * only the copy, under a lock in the temp folder, so it never stops a git
+ * command of the agent. The index of the place gets a new copy each time
+ * git writes it.
  */
 async function indexCopy(
   place: GitPlace,
@@ -1546,6 +1547,13 @@ async function indexCopy(
   const copy = memo.index
   const path = join(copy.dir, "index")
   if (copy.key !== key || !(await exists(path))) {
+    // An index holds the files that git wrote in its last second as racy,
+    // and the copy's earlier time adds one more second: after a
+    // `git worktree add`, nearly every file. Each diff hashes them all
+    // again until git writes the index once more, so the first copy of each
+    // place is refreshed. The refresh keeps the racy rule: git hashes such
+    // a file, and leaves one that changed with a size of 0.
+    if (copy.key?.startsWith(`${real}\0`) !== true) copy.stale = true
     copy.key = null
     const next = join(copy.dir, "next")
     await copyFile(real, next)

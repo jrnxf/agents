@@ -456,6 +456,32 @@ describe("readChanges", () => {
     }
   })
 
+  // The first read of a memo refreshes its copy of the index. A file edited
+  // in the second that git wrote the index, to the same size, keeps the stat
+  // of its entry: only the racy rule makes git hash it.
+  test("a read with a memo lists a file edited in the second that git wrote the index", async () => {
+    const folder = repository()
+    // Git cannot set the change time of a file back.
+    git(folder, "config", "core.trustctime", "false")
+    const at = 1_000_000_000
+    utimesSync(join(folder, "a.txt"), at, at)
+    git(folder, "update-index", "-q", "--refresh")
+    utimesSync(join(folder, ".git", "index"), at + 0.5, at + 0.5)
+    writeFileSync(join(folder, "a.txt"), "one\nTWO\n")
+    utimesSync(join(folder, "a.txt"), at, at)
+    const memo = newChangesMemo()
+    try {
+      for (let read = 0; read < 2; read++) {
+        const changes = await readChanges(folder, { memo })
+        expect(changes?.uncommitted.files).toEqual([
+          { path: "a.txt", added: 1, removed: 1 },
+        ])
+      }
+    } finally {
+      await dropChangesMemo(memo)
+    }
+  })
+
   test("keeps a touched binary file whose eol conversion changes it, and runs no clean filter", async () => {
     // `git diff` applies the conversion of the `text` attribute, so a hash of
     // the raw bytes matches the old blob and would drop a real change.
