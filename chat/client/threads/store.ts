@@ -213,6 +213,14 @@ export function bandIn(
 /** The least time between two seen writes of a thread to its source (protocol 5.16). */
 export const SEEN_WRITE_MS = 2000
 
+/**
+ * The least time between two writes of the local seen marks to the storage
+ * port. An open thread that streams moves its mark at each entry, and each
+ * write reads, parses and writes the mark of every thread that the device
+ * has seen.
+ */
+export const MARKS_SAVE_MS = 1000
+
 const FIRST_RETRY_MS = 1000
 const MAX_RETRY_MS = 15_000
 /**
@@ -641,12 +649,61 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
    * have written them since this one read them.
    */
   function saveMarks(change: (base: LocalMarks) => LocalMarks) {
+    const unsaved = marksUnsaved
+    marksUnsaved = false
     const base = freshMarks(storage, marks)
     const next = change(base)
-    if (next !== base) writeMarks(storage, next)
+    if (next !== base || unsaved) writeMarks(storage, next)
     if (sameMarks(next, marks)) return
     marks = next
     changed()
+  }
+
+  /**
+   * The seen marks that moved in memory since the last write to the port,
+   * and the timer of the next write.
+   */
+  let marksUnsaved = false
+  let marksTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * The seen object that only the marks of now hold, as a move in memory
+   * copied it. The next moves set their key in it: a copy for each entry
+   * cost as much as the marks of every thread that the device has seen.
+   * A snapshot reads it at once, so no one keeps an old value of it.
+   */
+  let ownSeen: Record<string, number> | null = null
+
+  /**
+   * Moves the local seen mark of a thread. The first move writes the port at
+   * once. The moves of the next `MARKS_SAVE_MS` change the marks in memory
+   * only, and one write at the end of it takes them all.
+   */
+  function saveSeen(thread: string, seq: number) {
+    if (marksTimer === null) {
+      saveMarks((base) => withSeen(base, thread, seq))
+      marksTimer = setTimeout(saveUnsaved, MARKS_SAVE_MS)
+      return
+    }
+    if ((marks.seen[thread] ?? 0) >= seq) return
+    if (ownSeen !== marks.seen) ownSeen = { ...marks.seen }
+    ownSeen[thread] = seq
+    marks = { ...marks, seen: ownSeen }
+    marksUnsaved = true
+    changed()
+  }
+
+  function saveUnsaved() {
+    marksTimer = null
+    if (!marksUnsaved) return
+    saveMarks((base) => base)
+    marksTimer = setTimeout(saveUnsaved, MARKS_SAVE_MS)
+  }
+
+  /** Writes the moves that wait, as the page hides or the list stops. */
+  function flushMarks() {
+    if (marksTimer !== null) clearTimeout(marksTimer)
+    marksTimer = null
+    if (marksUnsaved) saveMarks((base) => base)
   }
 
   /** A thread of a protocol source. A host thread throws: no host path. */
@@ -949,9 +1006,13 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
     async start(signal) {
       running = true
       listSignal = signal
+      // A window that closes keeps the seen marks that wait for their write.
+      globalThis.addEventListener?.("pagehide", flushMarks)
       signal.addEventListener(
         "abort",
         () => {
+          globalThis.removeEventListener?.("pagehide", flushMarks)
+          flushMarks()
           if (wakeTimer !== null) clearTimeout(wakeTimer)
           wakeTimer = null
           for (const write of seenWrites.values()) {
@@ -1067,7 +1128,7 @@ export function createThreadList(options: ThreadListOptions): ThreadList {
       // The list frame can come a moment before the entry, so the mark can
       // pass an entry by that moment. The view draws it at once after.
       const { seq } = found.list.summary
-      saveMarks((base) => withSeen(base, thread, seq))
+      saveSeen(thread, seq)
       if (found.list.place === "host") {
         await writeHostSeen(fetch, found.config.baseUrl, thread)
       } else {
