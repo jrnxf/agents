@@ -358,7 +358,21 @@ type Push = {
   url: string
   branch: string
   checkedBase: () => Promise<string>
+  /**
+   * The full id of `HEAD` that the owner saw (owner git spec rule 3). The
+   * push throws `HeadMoved` when `HEAD` is another commit, and pushes the
+   * commit that it read, never a later one.
+   */
+  head?: string
   signal?: AbortSignal
+}
+
+/** `HEAD` is not the commit that the owner saw (owner git spec rule 3). */
+export class HeadMoved extends GitError {
+  constructor() {
+    super("The branch moved since you looked. Look at the changes again.")
+    this.name = "HeadMoved"
+  }
 }
 
 type Bare = {
@@ -589,6 +603,7 @@ export async function pushBranch(request: Push) {
       "git could not read the commit and object directory of the folder.",
     )
   }
+  if (request.head !== undefined && sha !== request.head) throw new HeadMoved()
   const objects = await objectStore(folder, paths.out).catch(() => null)
   if (objects === null) {
     throw new GitError(

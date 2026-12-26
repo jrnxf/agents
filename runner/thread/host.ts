@@ -290,6 +290,13 @@ export type ThreadHost = {
   readonly deleting: boolean
 }
 
+/** What the owner can do when the turn ends, for a `turn_running` refusal. */
+const TURN_ENDS = {
+  "git.commit": "Commit when it ends.",
+  "git.push": "Push when it ends.",
+  "pr.create": "Create the pull request when it ends.",
+} as const
+
 export type HostOptions = {
   pullRequest?: (
     command: Extract<Command, { type: "pr.ready" | "pr.merge" | "pr.fix" }>,
@@ -300,7 +307,10 @@ export type HostOptions = {
    * `command_unknown`.
    */
   git?: (
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
     place: ThreadPlace,
   ) => Promise<Refusal | null>
   store: Store
@@ -1963,7 +1973,10 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
    * The lane holds it, so no turn starts during it.
    */
   async function ownerGit(
-    command: Extract<Command, { type: "git.commit" }>,
+    command: Extract<
+      Command,
+      { type: "git.commit" | "git.push" | "pr.create" }
+    >,
   ): Promise<Receipt> {
     const reason: Refusal | null =
       options.git === undefined
@@ -1974,7 +1987,7 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         : queueState.turn !== null
           ? {
               code: REFUSAL.turnRunning,
-              message: "A turn runs. Commit when it ends.",
+              message: `A turn runs. ${TURN_ENDS[command.type]}`,
             }
           : (untrusted() ?? (await options.git(command, facts.place)))
     const receipt: Receipt = reason
@@ -2287,12 +2300,12 @@ export function makeThreadHost(options: HostOptions): ThreadHost {
         return receipt
       }
       case "git.commit":
-        return ownerGit(command)
-      // The owner's git buttons (owner git issue 01): owner git issues 03
-      // and 04 add these handlers.
-      case "git.draft":
       case "git.push":
-      case "pr.create": {
+      case "pr.create":
+        return ownerGit(command)
+      // The owner's git buttons (owner git issue 01): owner git issue 04
+      // adds this handler.
+      case "git.draft": {
         const receipt = refused(command, {
           code: REFUSAL.commandUnknown,
           message: `This runner does not know the command ${command.type}.`,

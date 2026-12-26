@@ -49,16 +49,26 @@ const MAX_BODY = 65_536
 const SIGN_IN = "Sign in to GitHub with `gh auth login` on this Mac."
 const INSTALL = refusedReason("The GitHub CLI (`gh`)")
 
-/** A sentence for the agent, as a tool result. */
-class Refusal extends Error {}
+/** A sentence for the agent or the owner, as a tool result or a refusal. */
+export class PrRefusal extends Error {}
 
 /** The GitHub access of the runner, or a refusal with the sentence. */
 function pullsOf(context: ToolContext): PullRequestAccess {
-  const pulls = context.runner.pulls
-  if (pulls === null) throw new Refusal(INSTALL)
+  return checkedPulls(context.runner.pulls)
+}
+
+/**
+ * The GitHub access of the runner when `gh` is there and signed in, else a
+ * refusal with the sentence. The owner's `git.push` and `pr.create` check
+ * it too.
+ */
+export function checkedPulls(
+  pulls: PullRequestAccess | null,
+): PullRequestAccess {
+  if (pulls === null) throw new PrRefusal(INSTALL)
   const signIn = pulls.signIn()
-  if (signIn === "missing") throw new Refusal(INSTALL)
-  if (signIn === "signed_out") throw new Refusal(SIGN_IN)
+  if (signIn === "missing") throw new PrRefusal(INSTALL)
+  if (signIn === "signed_out") throw new PrRefusal(SIGN_IN)
   return pulls
 }
 
@@ -66,7 +76,8 @@ function placeOf(context: ToolContext): ThreadPlace {
   const own = context.runner
     .threads()
     .find((summary) => summary.id === context.caller.thread)
-  if (own === undefined) throw new Refusal("This runner holds no such thread.")
+  if (own === undefined)
+    throw new PrRefusal("This runner holds no such thread.")
   return own.place
 }
 
@@ -83,7 +94,7 @@ async function repositoryOf(place: ThreadPlace): Promise<Repository> {
   const origin =
     folder === undefined || folder === "" ? null : await originOf(folder)
   if (origin === null) {
-    throw new Refusal(
+    throw new PrRefusal(
       "The place of this thread has no GitHub repository: its folder has no `origin` remote on github.com.",
     )
   }
@@ -106,7 +117,7 @@ function numberOf(
     })
     .toSorted((a, b) => b.linkedAt - a.linkedAt)[0]
   if (last === undefined) {
-    throw new Refusal(
+    throw new PrRefusal(
       "This thread has no pull request. Give its number, or open one with open.",
     )
   }
@@ -137,7 +148,7 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
     return await work()
   } catch (error) {
     if (
-      error instanceof Refusal ||
+      error instanceof PrRefusal ||
       error instanceof GithubError ||
       error instanceof GitError
     ) {
@@ -149,7 +160,7 @@ async function guarded(work: () => Promise<ToolResult>): Promise<ToolResult> {
 
 /** Links a pull request to the calling thread, and asks the watch to read. */
 async function link(
-  context: ToolContext,
+  thread: string,
   pulls: PullRequestAccess,
   repository: Repository,
   number: number,
@@ -165,8 +176,129 @@ async function link(
     by,
   }
   // False when the thread has it already: the link stays as it was.
-  await pulls.link(context.caller.thread, event, read)
-  pulls.poke(context.caller.thread)
+  await pulls.link(thread, event, read)
+  pulls.poke(thread)
+}
+
+/** What the push of a place needs (owner git spec 5.3). */
+type PlacePush = {
+  pulls: PullRequestAccess
+  place: ThreadPlace
+  /** The branch to merge into. The default branch when left out. */
+  base?: string
+  /** The `HEAD` that the owner saw. The push refuses another one. */
+  head?: string
+  signal?: AbortSignal
+}
+
+/**
+ * Pushes the branch of the folder of a place to its `origin`, with
+ * `pushBranch`. The agent's `open` tool and the owner's `git.push` and
+ * `pr.create` share it, so the safe flags, the default branch refusal and
+ * the base stay one path. It throws a `PrRefusal`, a `GithubError` or a
+ * `GitError`.
+ */
+export async function pushPlace(request: PlacePush) {
+  const { pulls, place, signal } = request
+  const folder = place.folder
+  if (folder === undefined || folder === "") {
+    throw new PrRefusal("The place of this thread has no folder to push.")
+  }
+  const origin = await originOf(folder)
+  if (origin === null) {
+    throw new PrRefusal("The folder needs an origin remote on github.com.")
+  }
+  const repository =
+    place.repository === undefined
+      ? origin.repository
+      : parseRepository(place.repository)
+  if (repository === null || !sameRepository(origin.repository, repository)) {
+    throw new PrRefusal(
+      "The folder needs an origin remote on github.com that matches the repository of this thread.",
+    )
+  }
+  const branch = await currentBranch(folder)
+  if (branch === null) {
+    throw new PrRefusal(
+      "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then call open again.",
+    )
+  }
+  const { base, tracked } = await pushBranch({
+    folder,
+    url: origin.url,
+    branch,
+    ...(signal === undefined ? {} : { signal }),
+    ...(request.head === undefined ? {} : { head: request.head }),
+    async checkedBase() {
+      const main = await pulls.github.defaultBranch(repository)
+      if (branch === main) {
+        throw new PrRefusal(
+          `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
+        )
+      }
+      const base = request.base ?? main
+      if (base === branch) {
+        throw new PrRefusal(
+          `The branch ${branch} is the base too. Make a branch for your work first.`,
+        )
+      }
+      return base
+    },
+  })
+  return { repository, branch, base, tracked }
+}
+
+/** What a pull request of a place needs. */
+type PlacePullRequest = PlacePush & {
+  /** The thread that the pull request links to. */
+  thread: string
+  title: string
+  body: string
+  draft: boolean
+  /**
+   * Links the pull request after the call gives back, with no wait. The
+   * owner's `pr.create` runs in the lane of the thread host, and the link
+   * waits for that lane, so a wait there would never end.
+   */
+  linkLater?: boolean
+}
+
+/**
+ * Pushes the branch of a place, opens a pull request of it and links it to
+ * the thread (owner git spec 5.3). The agent's `open` tool and the owner's
+ * `pr.create` share it. It throws as `pushPlace` does.
+ */
+export async function openPullRequest(request: PlacePullRequest) {
+  const { pulls, thread, title, body, draft, signal } = request
+  const { repository, branch, base, tracked } = await pushPlace(request)
+  const made = await pulls.github.create(
+    repository,
+    { head: branch, base, title, body, draft },
+    signal,
+  )
+  // The first read of the row. With no answer, what the runner knows.
+  const read = await pulls.github
+    .read(repository, made.number)
+    .catch((): PullRequestRead => ({
+      title,
+      url: made.url,
+      state: "open",
+      draft,
+      merge: "unknown",
+      review: null,
+      checks: [],
+      autoMerge: false,
+    }))
+  const linked = link(thread, pulls, repository, made.number, read, "open")
+  if (request.linkLater === true) void linked.catch(() => undefined)
+  else await linked
+  return {
+    number: made.number,
+    url: made.url,
+    state: read.state,
+    draft: read.draft,
+    tracked,
+  }
 }
 
 const numberInput = z
@@ -194,87 +326,22 @@ export const prOpen = defineTool({
   changes: true,
   handler(input, context) {
     return guarded(async () => {
-      const pulls = pullsOf(context)
-      const place = placeOf(context)
-      const folder = place.folder
-      if (folder === undefined || folder === "") {
-        throw new Refusal("The place of this thread has no folder to push.")
-      }
-      const origin = await originOf(folder)
-      if (origin === null) {
-        throw new Refusal("The folder needs an origin remote on github.com.")
-      }
-      const repository =
-        place.repository === undefined
-          ? origin.repository
-          : parseRepository(place.repository)
-      if (
-        repository === null ||
-        !sameRepository(origin.repository, repository)
-      ) {
-        throw new Refusal(
-          "The folder needs an origin remote on github.com that matches the repository of this thread.",
-        )
-      }
-      const branch = await currentBranch(folder)
-      if (branch === null) {
-        throw new Refusal(
-          "The folder has no branch checked out. Make a branch with `git switch -c <name>`, commit your work there, then call open again.",
-        )
-      }
-      const signal = context.signal
-      const { base, tracked } = await pushBranch({
-        folder,
-        url: origin.url,
-        branch,
-        signal,
-        async checkedBase() {
-          const main = await pulls.github.defaultBranch(repository)
-          if (branch === main) {
-            throw new Refusal(
-              `The folder is on ${main}, the default branch. Make a branch with \`git switch -c <name>\`, commit your work there, then call open again.`,
-            )
-          }
-          const base = input.base ?? main
-          if (base === branch) {
-            throw new Refusal(
-              `The branch ${branch} is the base too. Make a branch for your work first.`,
-            )
-          }
-          return base
-        },
+      const opened = await openPullRequest({
+        pulls: pullsOf(context),
+        thread: context.caller.thread,
+        place: placeOf(context),
+        title: input.title,
+        body: input.body,
+        draft: input.draft,
+        ...(input.base === undefined ? {} : { base: input.base }),
+        signal: context.signal,
       })
-      const made = await pulls.github.create(
-        repository,
-        {
-          head: branch,
-          base,
-          title: input.title,
-          body: input.body,
-          draft: input.draft,
-        },
-        signal,
-      )
-      // The first read of the row. With no answer, what the runner knows.
-      const read = await pulls.github
-        .read(repository, made.number)
-        .catch((): PullRequestRead => ({
-          title: input.title,
-          url: made.url,
-          state: "open",
-          draft: input.draft,
-          merge: "unknown",
-          review: null,
-          checks: [],
-          autoMerge: false,
-        }))
-      await link(context, pulls, repository, made.number, read, "open")
       return ok({
-        number: made.number,
-        url: made.url,
-        state: read.state,
-        draft: read.draft,
-        ...(!tracked
+        number: opened.number,
+        url: opened.url,
+        state: opened.state,
+        draft: opened.draft,
+        ...(!opened.tracked
           ? { warning: "Git could not set the upstream of the branch." }
           : {}),
       })
@@ -299,23 +366,23 @@ export const prLink = defineTool({
       if (input.url !== undefined) {
         const named = pullRequestOfUrl(input.url)
         if (named === null) {
-          throw new Refusal(
+          throw new PrRefusal(
             "That is not a link of a pull request: https://github.com/owner/name/pull/n.",
           )
         }
         if (!sameRepository(named.repository, repository)) {
-          throw new Refusal(
+          throw new PrRefusal(
             `That pull request is in ${formatRepository(named.repository)}, not in ${formatRepository(repository)}, the repository of this thread. A thread links only pull requests of its own repository.`,
           )
         }
         if (number !== undefined && number !== named.number) {
-          throw new Refusal("The number and the link name two pull requests.")
+          throw new PrRefusal("The number and the link name two pull requests.")
         }
         number = named.number
       }
-      if (number === undefined) throw new Refusal("Give a number or a link.")
+      if (number === undefined) throw new PrRefusal("Give a number or a link.")
       const read = await pulls.github.read(repository, number)
-      await link(context, pulls, repository, number, read, "link")
+      await link(context.caller.thread, pulls, repository, number, read, "link")
       return ok(viewOf(repository, number, read))
     })
   },
@@ -428,7 +495,7 @@ export const prUpdate = defineTool({
         input.body === undefined &&
         input.ready !== true
       ) {
-        throw new Refusal("Give a title, a body, or ready true.")
+        throw new PrRefusal("Give a title, a body, or ready true.")
       }
       if (input.title !== undefined || input.body !== undefined) {
         await pulls.github.edit(repository, number, {
