@@ -1463,6 +1463,27 @@ describe("the commands of the place", () => {
     expect(existsSync(marker)).toBe(true)
   })
 
+  // The bug: an E2BIG from long filter driver names blames hooks, so the
+  // owner removes `hook.*` keys that are not the cause.
+  test("an E2BIG from long filter driver names names the filter keys", async () => {
+    const folder = repository()
+    // Each driver of 1000 bytes adds four off keys of about 1 KiB. The room
+    // of an exec is 1 MiB on macOS. On Linux it is a quarter of the stack
+    // limit, and never more than 6 MiB, though `getconf` can say more for
+    // an unlimited stack. Fill it twice over, so the exec fails on each host.
+    const said = Number(Bun.spawnSync(["getconf", "ARG_MAX"]).stdout.toString())
+    expect(said).toBeGreaterThan(0)
+    const room = Math.min(said, 6 * 1024 * 1024)
+    let drivers = ""
+    for (let i = 0; i < Math.ceil((2 * room) / 4096); i += 1) {
+      drivers += `[filter "${String(i).padStart(1000, "f")}"]\n\tclean = cat\n`
+    }
+    appendFileSync(join(folder, ".git/config"), drivers)
+    writeFileSync(join(folder, "a.txt"), "one\n")
+
+    await expect(readChanges(folder)).rejects.toThrow("`filter.*` keys")
+  })
+
   // The bug: a read of a partial clone fetches a missing object, and the
   // fetch runs the upload-pack command of the config of the place.
   test("a read fetches no missing object", async () => {

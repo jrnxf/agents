@@ -108,6 +108,49 @@ const OFF_KEY_BYTES = 82
 export const TOO_MANY_HOOKS =
   "The git config of this folder names more hooks, or longer hook names, than the runner can turn off. Remove the `hook.*` keys that you do not need."
 
+/** The refusal when the off keys of the filter drivers cause it. */
+export const TOO_MANY_FILTERS =
+  "The git config of this folder names more filter drivers, or longer filter driver names, than the runner can turn off. Remove the `filter.*` keys that you do not need."
+
+/** The refusal when the hook and the filter off keys both take room. */
+export const TOO_MANY_HOOKS_AND_FILTERS =
+  "The git config of this folder names more hooks and filter drivers than the runner can turn off. Remove the `hook.*` and `filter.*` keys that you do not need."
+
+/**
+ * The longest single environment entry that Linux takes in an exec
+ * (`MAX_ARG_STRLEN`, 32 pages of 4 KiB). One longer entry fails the exec
+ * with `E2BIG`, whatever the total.
+ */
+const ENTRY_LIMIT_BYTES = 128 * 1024
+
+/**
+ * The refusal for an exec that failed with `E2BIG` while `env` held the
+ * off keys of hooks (`hook.*`) and filter drivers (`filter.*`). It names
+ * the set that the owner must shrink: the set of an entry over
+ * `ENTRY_LIMIT_BYTES`, else the set that takes nine tenths of the room or
+ * more, else both. Each entry is `name=value` and a NUL.
+ */
+export function offKeysRefusal(env: Record<string, string | undefined>) {
+  let hooks = 0
+  let filters = 0
+  for (const [name, key] of Object.entries(env)) {
+    const count = /^GIT_CONFIG_KEY_(\d+)$/.exec(name)?.[1]
+    if (count === undefined || key === undefined) continue
+    const hook = key.startsWith("hook.")
+    if (!hook && !key.startsWith("filter.")) continue
+    const entry = name.length + Buffer.byteLength(key) + 2
+    if (entry > ENTRY_LIMIT_BYTES)
+      return hook ? TOO_MANY_HOOKS : TOO_MANY_FILTERS
+    const value = env[`GIT_CONFIG_VALUE_${count}`] ?? ""
+    const bytes = entry + name.length + 2 + Buffer.byteLength(value) + 2
+    if (hook) hooks += bytes
+    else filters += bytes
+  }
+  if (filters >= 9 * hooks) return TOO_MANY_FILTERS
+  if (hooks >= 9 * filters) return TOO_MANY_HOOKS
+  return TOO_MANY_HOOKS_AND_FILTERS
+}
+
 /**
  * The hook names of the output of `HOOK_LIST`, read chunk by chunk, so the
  * runner holds each distinct name once and never the whole output. `end`
@@ -295,9 +338,10 @@ async function gitOnce(
       throw new GitError("The calling turn ended.")
     }
     if (error instanceof MissingTool) throw new GitError(error.message)
-    // The keys of `hooksOff` passed the room that an exec gives.
+    // The off keys of hooks or filter drivers passed the room that an exec
+    // gives: 1 MiB on macOS, a quarter of the stack limit on Linux (6 MiB at most).
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
-      throw new GitError(TOO_MANY_HOOKS)
+      throw new GitError(offKeysRefusal(env))
     }
     throw new GitError("git cannot start in the folder of this thread.")
   }

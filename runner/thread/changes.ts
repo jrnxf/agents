@@ -47,7 +47,7 @@ import {
   GitError,
   HOOK_LIST,
   hookNames,
-  TOO_MANY_HOOKS,
+  offKeysRefusal,
   hooksOff,
   NO_TRACE,
   SAFE_CONFIG,
@@ -292,9 +292,10 @@ async function gitOnce(
   try {
     child = start()
   } catch (error) {
-    // The keys of `hooksOff` passed the room that an exec gives.
+    // The off keys of hooks or filter drivers passed the room that an exec
+    // gives: 1 MiB on macOS, a quarter of the stack limit on Linux (6 MiB at most).
     if (error instanceof Error && "code" in error && error.code === "E2BIG") {
-      throw new Error(TOO_MANY_HOOKS, { cause: error })
+      throw new Error(offKeysRefusal(env), { cause: error })
     }
     throw error
   }
