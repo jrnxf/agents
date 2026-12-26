@@ -1,6 +1,6 @@
 # The remote install keeps every old runner version
 
-Status: built in PR <N>. Found in the review of PR 816.
+Status: built in PR 1003. Found in the review of PR 816.
 
 ## Known gaps
 
