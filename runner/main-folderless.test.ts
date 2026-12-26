@@ -1,6 +1,6 @@
 // The Codex wiring of `runner/main.ts`, through the real runner. No other
 // test imports `main.ts`: an import starts the runner. The driver takes
-// `folderless` as an optional flag, so a lost line there type checks and
+// `holdsData` as an optional flag, so a lost line there type checks and
 // gives a thread with no folder the workspace-write sandbox again.
 import { PROTOCOL_VERSION } from "@jrnxf/tiller/chat/protocol"
 import { afterEach, expect, test } from "bun:test"

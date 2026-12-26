@@ -18,6 +18,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -537,6 +538,58 @@ describe("the owner commit", () => {
     } finally {
       mock.module("../system/tools", () => tools)
     }
+  })
+
+  // The bug: each failed `update-index` said "is a folder, or git cannot
+  // read it", so a path beyond a link or in a submodule named no cause.
+  test("a failed update-index names its cause: a link, a submodule, a folder", async () => {
+    const folder = repository()
+    mkdirSync(join(folder, "real"))
+    writeFileSync(join(folder, "real", "r.txt"), "r\n")
+    symlinkSync("real", join(folder, "link"))
+    const sub = join(folder, "sub")
+    mkdirSync(sub)
+    git(sub, "init", "-q", "-b", "main")
+    writeFileSync(join(sub, "s.txt"), "s\n")
+    git(sub, "add", "-A")
+    git(sub, "commit", "-q", "-m", "sub")
+    git(folder, "add", "sub")
+    git(folder, "commit", "-q", "-m", "submodule")
+    writeFileSync(join(sub, "new.txt"), "new\n")
+    mkdirSync(join(folder, "dir"))
+    writeFileSync(join(folder, "dir", "f.txt"), "f\n")
+    rmSync(join(folder, "c.txt"))
+    mkdirSync(join(folder, "c.txt"))
+    writeFileSync(join(folder, "c.txt", "x"), "x\n")
+    // An unreadable file whose name holds the words of another cause.
+    const tricky = "x is beyond a symbolic link"
+    writeFileSync(join(folder, tricky), "x\n")
+    chmodSync(join(folder, tricky), 0o000)
+    const before = head(folder)
+
+    expect(await commit(folder, ["b.txt", "link/r.txt"])).toEqual({
+      code: "git_failed",
+      message: "link/r.txt is beyond link, a link. Commit it from a terminal.",
+    })
+    expect(await commit(folder, ["sub/new.txt"])).toEqual({
+      code: "git_failed",
+      message:
+        "sub/new.txt is in the submodule sub. Commit it in the submodule from a terminal.",
+    })
+    expect(await commit(folder, ["dir"])).toEqual({
+      code: "git_failed",
+      message: "dir is a folder. Tick the files in it.",
+    })
+    expect(await commit(folder, ["c.txt/x"])).toEqual({
+      code: "git_failed",
+      message:
+        "c.txt/x is under a path that is a file in the last commit. Commit it from a terminal.",
+    })
+    expect(await commit(folder, [tricky])).toEqual({
+      code: "git_failed",
+      message: `git cannot read ${tricky}. Make it readable, then commit again.`,
+    })
+    expect(head(folder)).toBe(before)
   })
 
   // The bug: a reset that throws after `update-ref`, here on a config that
