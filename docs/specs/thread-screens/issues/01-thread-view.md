@@ -19,7 +19,7 @@ Wave 1. Spec: [the screens of a thread](../spec.md), sections 5.1, 5.2, 5.3 and 
 4. The thread view in `web/src/`: the top bar (repository mark, title, agent pill, place pill, state pill, panel toggle), the conversation, and the system lines of section 5.3. The agent pill does not show until the gap of the agent closes (section 5.14). The place pill says "This Mac" when the `runner` of `thread.start` is the `id` of `GET /v1/info`. The system lines include the limit line ("You hit the 5h limit. It resets at 18:00.", from the last `rate_limit.sample` with the status `rejected` before the `result`. A sample with a null `window` gives "You hit a usage limit. It resets at 18:00.") and the refusal line of a `model.refusal`. The refusal line is host only: only the model proxy of the host writes `model.refusal`, and a runner thread never has one (section 5.14). Build it on the fake source, so it shows when the host runner moves to the protocol. "You stopped this turn." shows after a `run.cancel` only when the entry right after it is not a `user.message` with no `queuedId`: on a runner thread, that pair is "Send now" (section 5.3). The composer, the cards and the panel are slots that later issues fill.
 5. The title of the thread: one function of the view model gives it. It is the `title` of `thread.start` and `thread.update`. When that is empty, it is the first line of the first `user.message` of the thread: the log of a thread that the app makes holds no title, and the runner gives its summary the same first line (spec section 5.2). The top bar reads it, and issue 10 reads it for the phone header.
 6. The repository label: one function of the view model gives it from the place of a thread. It is the `repository` of the place, else the last part of the `folder` path: a thread that "Choose a folder" started has no repository (spec sections 5.2 and 5.13). The repository mark of the top bar shows it. The phone header and the rows of issues 09 and 10, and the repository menu of issue 06, read it too.
-7. The fold: the first line of the work of a turn. It says "Working 12s" with a shimmer while the turn runs, then "Worked for 3m 40s" in the same place, with no step count (the T3 Code model). A click opens the steps in place.
+7. The fold: the first line of the work of a turn, from its first step. It says "Working 12s" with a shimmer while the turn runs, then "Worked for 3m 40s" in the same place, with no step count (the T3 Code model). A click opens the steps in place. A turn with no steps has no fold, while it runs and after it ends.
 8. The live step of a running turn: one row at the bottom, the open call or "Thinking", with a shimmer on the verb. It hides while text streams and for 750ms after a text ends. The text between calls stays in view.
 9. The scroll: the thread opens at its end, stays at the end while the owner is there, and stays put when the owner scrolled up.
 10. A skeleton in the shape of the turns while the history loads. No "Loading..." text.
@@ -45,11 +45,12 @@ Each other screen of a thread sits in this view. The fake source lets each later
 ## Tests
 
 1. "the fold counts the time the turn waited for the owner" (a unit test of the view model)
-2. "a running turn shows a fold before it ends" (a unit test of the view model)
-3. "the answer lead is the first paragraph of a step, not of the answer" (a unit test of the view model)
-4. "a resumed turn splits into two turns" (a unit test of the view model: two `run.start` entries with one `turn` id give one turn)
-5. "send now puts the next message in the old turn" (a unit test of the view model: a `run.cancel` and a `user.message` with a new `turn` id, then the `result` of the old `turn` id, give two turns, each with its own entries)
-6. "send now shows you stopped this turn" (a unit test of the view model: it plays a `run.cancel` and then the `user.message` of the interrupt, and checks that no stop line shows)
+2. "a running turn with a step shows a fold before it ends" (a unit test of the view model)
+3. "a turn of text alone has no fold, while it runs and after it ends" (a unit test of the view model)
+4. "the answer lead is the first paragraph of a step, not of the answer" (a unit test of the view model)
+5. "a resumed turn splits into two turns" (a unit test of the view model: two `run.start` entries with one `turn` id give one turn)
+6. "send now puts the next message in the old turn" (a unit test of the view model: a `run.cancel` and a `user.message` with a new `turn` id, then the `result` of the old `turn` id, give two turns, each with its own entries)
+7. "send now shows you stopped this turn" (a unit test of the view model: it plays a `run.cancel` and then the `user.message` of the interrupt, and checks that no stop line shows)
 
 ## Dependencies
 

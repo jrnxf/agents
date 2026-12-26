@@ -90,3 +90,19 @@ test("a list goes out once both parts came, and a new list replaces it", () => {
   list.rows([sdk("compact", { builtin: true })])
   expect(sent.at(-1)?.map((row) => row.name)).toEqual(["compact"])
 })
+
+// The bug (thread-screens 15): Claude Code sends a description with HTML
+// escapes, so a row showed a literal "&lt;b&gt;". A numeric escape of a
+// bidi control would turn the row around.
+test("a description shows its HTML escapes as plain characters", () => {
+  const rows = slashCommands(
+    [
+      sdk("tags", {
+        description: "Wrap in &lt;b&gt; &amp; keep AT&T&#x202e;&#x1b;",
+      }),
+    ],
+    { skills: [], terminal: [] },
+    undefined,
+  )
+  expect(rows[0]?.description).toBe("Wrap in <b> & keep AT&T")
+})

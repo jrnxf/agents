@@ -19,7 +19,7 @@ import { makeKeepAwake, type KeepAwake } from "../awake/keep-awake"
 import { sweepShellRecords } from "../drivers/claude/process"
 import { removeThreadHome } from "../drivers/claude/thread-home"
 import { repositoryKey, type GithubClient } from "../github/client"
-import { ownerCommit } from "../github/commit"
+import { draftGit, type DraftCall } from "../github/draft"
 import { EXIT_TIMEOUT_S } from "../launchd/plist"
 import { providerModes } from "../providers"
 import {
@@ -46,6 +46,7 @@ import { callerRank } from "../tools/modes"
 import { startWatch, type Watch, type WatchPace } from "../watch/watch"
 import { makeChildren, type Children } from "./children"
 import { makeThreadList, type ListFollow } from "./list"
+import { ownerGit } from "./owner-git"
 
 import type {
   ArchivedFilter,
@@ -81,6 +82,11 @@ import type {
 export type RunnerOptions = {
   /** The data folder of the store (runner spec 5.2). */
   folder: string
+  /**
+   * The root of new worktrees (runner spec 5.12). With none,
+   * `~/.tiller/worktrees`. A test passes a temp folder.
+   */
+  worktreeRoot?: string
   /**
    * Makes the driver of a thread, for the provider that it names. `records`
    * is the folder of the shell records of the Claude driver, in the data
@@ -130,6 +136,11 @@ export type RunnerOptions = {
    * `pullRequests`.
    */
   github?: GithubClient
+  /**
+   * The model call of the owner's drafts (owner git spec 5.4). With none,
+   * `git.draft` is refused with `command_unknown`.
+   */
+  draft?: DraftCall
   /** The times of the watch. A test makes them short. */
   watchPace?: Partial<WatchPace>
   /**
@@ -560,6 +571,8 @@ export function startRunner(options: RunnerOptions): Runner {
     const turn =
       hold === undefined ? (host.closed ? null : host.turn()) : hold.turn
     const tasks = host.tasks()
+    const worktree = host.worktree()
+    const pending = host.pending()
     return {
       id: host.thread,
       runner: id,
@@ -583,6 +596,8 @@ export function startRunner(options: RunnerOptions): Runner {
       limit: facts.limit,
       archived: facts.archived,
       ...(tasks.length === 0 ? {} : { tasks: [...tasks] }),
+      ...(worktree === null ? {} : { worktree }),
+      ...(pending.length === 0 ? {} : { pending: [...pending] }),
       ...pullRequestsOf(host.thread),
     }
   }
@@ -714,12 +729,22 @@ export function startRunner(options: RunnerOptions): Runner {
   function makeHost(thread: string): ThreadHost {
     const host = makeThreadHost({
       ...(watch ? { pullRequest: watch.command } : {}),
-      git: ownerCommit,
+      git: ownerGit(thread, () => pulls),
+      ...(draftCall === undefined
+        ? {}
+        : {
+            draft: (command, place, stop) =>
+              draftGit(command, place, draftCall, stop),
+          }),
       store,
       repositories,
       files: attachments,
       thread,
       copies,
+      ...(options.worktreeRoot === undefined
+        ? {}
+        : { worktreeRoot: options.worktreeRoot }),
+      setupLogs: join(options.folder, "setup-logs"),
       makeDriver(input) {
         const driver = options.makeDriver({
           ...input,
@@ -886,6 +911,7 @@ export function startRunner(options: RunnerOptions): Runner {
     return host.link(event, read).catch(() => false)
   }
 
+  const draftCall = options.draft
   const github = options.github
   const pulls: PullRequestAccess | null =
     github === undefined
