@@ -49,6 +49,7 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  QuoteIcon,
 } from "lucide-react"
 import * as React from "react"
 
@@ -628,13 +629,45 @@ function FileMark({
 }
 
 /**
- * The "quoted name" mark. It keeps its width while the name is above its
- * 40px floor, then gives way, so a quoted name with a second mark still
- * fits a 195px row. Its shrink is 1 against 100000 for the name: its share
- * of a deficit is under 1/64px while the name shrinks. A factor under 1
- * would not work: flex then takes only that part of the deficit. The mark is a button: a tap, a hover, or Enter on focus opens its meaning.
+ * The room that a quoted name row needs for the whole "quoted name" mark:
+ * the 40px floor of the name, the 74px mark, and the dot and the "new" or
+ * "deleted" mark of the row, with their gaps, plus 2px. Under it, the mark
+ * is a 24px quote pill. The class names are whole, so Tailwind finds them.
  */
-function QuotedMark() {
+const QUOTED_ROOM = {
+  plain: {
+    text: "@max-[7.75rem]/marks:hidden",
+    icon: "@max-[7.75rem]/marks:flex",
+  },
+  dot: { text: "@max-[8.5rem]/marks:hidden", icon: "@max-[8.5rem]/marks:flex" },
+  new: { text: "@max-[10rem]/marks:hidden", icon: "@max-[10rem]/marks:flex" },
+  dotNew: {
+    text: "@max-[10.75rem]/marks:hidden",
+    icon: "@max-[10.75rem]/marks:flex",
+  },
+  deleted: {
+    text: "@max-[11rem]/marks:hidden",
+    icon: "@max-[11rem]/marks:flex",
+  },
+  dotDeleted: {
+    text: "@max-[11.75rem]/marks:hidden",
+    icon: "@max-[11.75rem]/marks:flex",
+  },
+} as const
+
+function quotedRoom(dot: boolean, file: ChangedFile) {
+  if (file.isDeleted) return QUOTED_ROOM[dot ? "dotDeleted" : "deleted"]
+  if (file.isNew) return QUOTED_ROOM[dot ? "dotNew" : "new"]
+  return QUOTED_ROOM[dot ? "dot" : "plain"]
+}
+
+/**
+ * The "quoted name" mark: the words, or a 24px quote pill when the name
+ * box of the row has no room for them (a container query, so the mark is
+ * never cut). The mark is a 24px high button: a tap, a hover, or Enter on
+ * focus opens its meaning.
+ */
+function QuotedMark({ room }: { room: { text: string; icon: string } }) {
   return (
     <Popover>
       <PopoverTrigger
@@ -647,11 +680,27 @@ function QuotedMark() {
             type="button"
             aria-label="quoted name"
             title=""
-            className="block h-4 min-w-0 cursor-default truncate rounded bg-fail/12 px-1 meta-size leading-4 text-fail outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="group/mark flex h-6 min-w-6 shrink-0 cursor-default items-center justify-center outline-none"
           />
         }
       >
-        quoted name
+        <span
+          className={cn(
+            "h-4 rounded bg-fail/12 px-1 meta-size leading-4 whitespace-nowrap text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.text,
+          )}
+        >
+          quoted name
+        </span>
+        <span
+          aria-hidden
+          className={cn(
+            "hidden h-4 w-6 items-center justify-center rounded bg-fail/12 text-fail group-focus-visible/mark:ring-2 group-focus-visible/mark:ring-ring/50",
+            room.icon,
+          )}
+        >
+          <QuoteIcon className="size-3" />
+        </span>
       </PopoverTrigger>
       <PopoverContent
         fit
@@ -674,7 +723,7 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
     ? { name: file.path, folder: "" }
     : splitPath(file.path)
   // The runner leaves the mark off a row of a closed folder whose file the
-  // index holds. A staged removal there keeps it.
+  // index holds as in HEAD. A staged removal or edit there keeps it.
   const open = view === "branch" && file.uncommitted
   // The editor cannot open a file that is gone, a quoted name, or a file
   // in a folder that the runner cannot search.
@@ -683,38 +732,48 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
   // Mac. The path is relative to the top of the repository. A click on the
   // row stays free for the full-screen review.
   const openPath = React.useContext(OpenPathContext)
+  const dot = open && (
+    <span
+      role="img"
+      aria-label="not committed"
+      data-slot="thread-panel-uncommitted"
+      className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
+    />
+  )
+  const marks = (
+    <>
+      {file.isNew && <FileMark tone="pass">new</FileMark>}
+      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
+    </>
+  )
   return (
     <li
       title={open ? `${file.path} · not committed` : file.path}
       className="group/file -mx-1.5 flex h-7 items-center gap-1.5 rounded-md px-1.5"
     >
-      {/* A name with its marks can be wider than a phone row. The name
-          gives way, never the counts. A quoted name gives way first (the
-          high shrink), down to 40px, then its mark. Any name takes at
-          most 62%. */}
-      <span
-        className={cn(
-          "max-w-[62%] min-w-0 truncate font-mono text-xs",
-          file.unreadable && "min-w-10 shrink-[100000]",
-        )}
-      >
-        {name}
-      </span>
-      {open && (
-        <span
-          role="img"
-          aria-label="not committed"
-          data-slot="thread-panel-uncommitted"
-          className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
-        />
-      )}
-      {file.unreadable && (
-        <span data-slot="thread-panel-unreadable" className="contents">
-          <QuotedMark />
+      {file.unreadable ? (
+        /* A quoted name has no folder. Its name box is a container, so the
+           mark shows whole or as a pill (QUOTED_ROOM), and the name gives
+           way, never the mark or the counts. */
+        <span className="@container/marks flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate font-mono text-xs">{name}</span>
+          {dot}
+          <span data-slot="thread-panel-unreadable" className="contents">
+            <QuotedMark room={quotedRoom(open, file)} />
+          </span>
+          {marks}
         </span>
+      ) : (
+        <>
+          {/* A name with its marks can be wider than a phone row. The name
+              gives way, never the counts. It takes at most 62%. */}
+          <span className="max-w-[62%] min-w-0 truncate font-mono text-xs">
+            {name}
+          </span>
+          {dot}
+          {marks}
+        </>
       )}
-      {file.isNew && <FileMark tone="pass">new</FileMark>}
-      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
       {/* No empty folder, so its gap goes to the name and the marks. The
           folder shows a stub of at least 28px with an ellipsis, or none:
           under 28px it wraps to a second line that the box clips, so a
