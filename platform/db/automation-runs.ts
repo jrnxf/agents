@@ -1,0 +1,541 @@
+// The queries of the fire task and of the run history (automations spec 5.3
+// and 5.11). Each one works in the transaction of the fire, which holds the
+// lock of the automation row, so the claim of a due time, the next job and
+// the command of the run are written together or not at all.
+
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm"
+import { randomUUID } from "node:crypto"
+
+import {
+  AUTOMATION_MAX_ATTEMPTS,
+  AUTOMATION_TASK,
+  syncJob,
+  toRecord,
+  type AutomationRecord,
+} from "./automations"
+import { moveMailboxIn } from "./mailbox"
+import { run, type Db, type Orm } from "./pool"
+import { inTransaction, ormOf } from "./runs"
+import {
+  automationRuns,
+  automations,
+  hubRunners,
+  mailboxCommands,
+} from "./schema"
+
+import type { Refusal } from "@jrnxf/tiller/chat/protocol"
+
+/** The task of the queue that takes back a command that waited too long. */
+export const AUTOMATION_EXPIRE_TASK = "automation-expire"
+
+/** Why a due time started no run. The words of each one are in the UI. */
+export type AutomationPassReason =
+  /** Skipped: the last run of this automation still works. */
+  | "still_working"
+  /** Skipped: the last run waits on an approval or an answer. */
+  | "waits_on_you"
+  /** Skipped: a "Run now" while a command waits for the runner already. */
+  | "waits_for_runner"
+  /** Skipped: the runs of the day reached the limit. */
+  | "daily_cap"
+  /** Missed: the runner was offline. */
+  | "runner_away"
+  /** Missed: the service did not run, or its fire failed on each try. */
+  | "hub_away"
+
+/** Who started a run: the trigger, or the owner with "Run now". */
+export type AutomationRunBy = "trigger" | "owner"
+
+export type AutomationRunRow = typeof automationRuns.$inferSelect
+
+type Outcome = "ran" | "failed" | "skipped" | "missed"
+
+/** The payload of the job of a "Run now". */
+export type RunNowJob = {
+  id: string
+  by: "owner"
+  /** The id of the row in the history. */
+  run: string
+  /** When the owner asked, in ms. */
+  at: number
+}
+
+const DETAIL_MAX = 200
+
+function detailOf(text: string | undefined): string | null {
+  return text === undefined ? null : text.slice(0, DETAIL_MAX)
+}
+
+/** The end of a row: its last due time. */
+const lastDue = sql`coalesce(${automationRuns.dueTo}, ${automationRuns.dueAt})`
+
+async function addJob(
+  tx: Orm,
+  task: string,
+  payload: object,
+  runAt: Date,
+  key: string,
+): Promise<void> {
+  await run(
+    tx.execute(
+      sql`SELECT graphile_worker.add_job(
+        ${task},
+        ${JSON.stringify(payload)}::json,
+        run_at := ${runAt.toISOString()}::timestamptz,
+        max_attempts := ${AUTOMATION_MAX_ATTEMPTS}::int,
+        job_key := ${key}
+      )`,
+    ),
+  )
+}
+
+const runNowKey = (runId: string) => `automation-now:${runId}`
+
+/**
+ * Starts "Run now" of an automation, also of a paused or an ended one: a job
+ * of the fire task that is due at once. The fire makes the same checks as a
+ * due time, and it leaves the schedule alone. Returns the automation, or
+ * null for an unknown id.
+ */
+export async function runAutomationNow(
+  db: Db,
+  id: string,
+  options: { now?: Date } = {},
+): Promise<AutomationRecord | null> {
+  const { now = new Date() } = options
+  return inTransaction(db, async (client) => {
+    const tx = ormOf(client)
+    const automation = await lockAutomationIn(tx, id)
+    if (automation === null || automation.deletedAt !== null) return null
+    const runId = randomUUID()
+    const job: RunNowJob = { id, by: "owner", run: runId, at: now.getTime() }
+    await addJob(tx, AUTOMATION_TASK, job, now, runNowKey(runId))
+    return automation
+  })
+}
+
+/**
+ * Ends the job of a "Run now" in the transaction of its fire. The queue then
+ * never runs it again, also when the service stops before the job ends.
+ */
+export async function endRunNowJobIn(tx: Orm, runId: string): Promise<void> {
+  await run(
+    tx.execute(sql`SELECT graphile_worker.remove_job(${runNowKey(runId)})`),
+  )
+}
+
+/** Adds the job that takes back the command of a run at `at`. */
+export async function addExpireJobIn(
+  tx: Orm,
+  target: { id: string; run: string },
+  at: Date,
+): Promise<void> {
+  const key = `automation-expire:${target.run}`
+  await addJob(tx, AUTOMATION_EXPIRE_TASK, target, at, key)
+}
+
+/** An automation, a deleted one too, locked until the transaction ends. */
+export async function lockAutomationIn(
+  tx: Orm,
+  id: string,
+): Promise<AutomationRecord | null> {
+  const [row] = await run(
+    tx.select().from(automations).where(eq(automations.id, id)).for("update"),
+  )
+  return row ? toRecord(row) : null
+}
+
+/**
+ * Arms the next due time of an active automation with its job. With none, a
+ * "once" automation has fired, and it ends.
+ */
+export async function armNextIn(
+  tx: Orm,
+  id: string,
+  nextAt: Date | null,
+): Promise<void> {
+  await run(
+    tx
+      .update(automations)
+      .set({ nextAt, state: nextAt === null ? "ended" : "active" })
+      .where(eq(automations.id, id)),
+  )
+  await syncJob(tx, { id, nextAt })
+}
+
+export async function readRunIn(
+  tx: Orm,
+  id: string,
+): Promise<AutomationRunRow | null> {
+  const [row] = await run(
+    tx.select().from(automationRuns).where(eq(automationRuns.id, id)),
+  )
+  return row ?? null
+}
+
+/** The run of an automation that has no end yet, or null. */
+export async function readOpenRunIn(
+  tx: Orm,
+  automationId: string,
+): Promise<AutomationRunRow | null> {
+  const [row] = await run(
+    tx
+      .select()
+      .from(automationRuns)
+      .where(
+        and(
+          eq(automationRuns.automationId, automationId),
+          or(
+            isNull(automationRuns.outcome),
+            eq(automationRuns.outcome, "waits"),
+          ),
+        ),
+      )
+      .orderBy(desc(automationRuns.dueAt))
+      .limit(1),
+  )
+  return row ?? null
+}
+
+/**
+ * The command of a run in the mailbox, read in the transaction of the fire,
+ * with the refusal when it has one. Null when the mailbox does not hold it.
+ */
+export async function readCommandIn(
+  tx: Orm,
+  command: string,
+): Promise<{ runner: string; refusal: Refusal | null } | null> {
+  const [row] = await run(
+    tx
+      .select({
+        runner: mailboxCommands.runnerId,
+        state: mailboxCommands.state,
+        reason: mailboxCommands.reason,
+      })
+      .from(mailboxCommands)
+      .where(eq(mailboxCommands.id, command)),
+  )
+  if (row === undefined) return null
+  const refusal = row.state === "refused" ? (row.reason as Refusal) : null
+  return { runner: row.runner, refusal }
+}
+
+/**
+ * Makes a job for each active automation that has none that can run: the
+ * last try of its fire failed with the database away, or the service stopped
+ * during it. Without this, such an automation never fires again.
+ */
+export async function repairAutomationJobs(db: Db): Promise<void> {
+  const dead = await run(
+    db.orm
+      .select({ id: automations.id })
+      .from(automations)
+      .where(
+        and(
+          isNotNull(automations.nextAt),
+          sql`NOT EXISTS (
+            SELECT 1 FROM graphile_worker.jobs AS job
+            WHERE job.key = 'automation:' || ${automations.id}
+              AND job.attempts < job.max_attempts
+          )`,
+        ),
+      ),
+  )
+  for (const { id } of dead) {
+    await inTransaction(db, async (client) => {
+      const tx = ormOf(client)
+      const automation = await lockAutomationIn(tx, id)
+      if (automation !== null) await syncJob(tx, automation)
+    })
+  }
+}
+
+/** The due times after `since` of the runs that count for the daily cap. */
+export async function readRunTimesIn(
+  tx: Orm,
+  automationId: string,
+  since: Date,
+): Promise<Date[]> {
+  const rows = await run(
+    tx
+      .select({ dueAt: automationRuns.dueAt })
+      .from(automationRuns)
+      .where(
+        and(
+          eq(automationRuns.automationId, automationId),
+          gt(automationRuns.dueAt, since),
+          isNotNull(automationRuns.command),
+          // A run that failed before it started used nothing.
+          or(
+            isNull(automationRuns.outcome),
+            ne(automationRuns.outcome, "failed"),
+            isNotNull(automationRuns.startedAt),
+          ),
+        ),
+      ),
+  )
+  return rows.map((row) => row.dueAt)
+}
+
+/** The name of a runner, and when the hub last heard it. */
+export async function readRunnerIn(
+  tx: Orm,
+  id: string,
+): Promise<{ name: string; heardAt: Date } | null> {
+  const [row] = await run(
+    tx
+      .select({ name: hubRunners.name, heardAt: hubRunners.heardAt })
+      .from(hubRunners)
+      .where(eq(hubRunners.id, id)),
+  )
+  return row ?? null
+}
+
+/**
+ * Claims a due time with the row of its run. False when a row holds the due
+ * time already: it fired before.
+ */
+export async function claimRunIn(
+  tx: Orm,
+  claim: {
+    id: string
+    automationId: string
+    by: AutomationRunBy
+    dueAt: Date
+    slotKey: string | null
+  },
+): Promise<boolean> {
+  const rows = await run(
+    tx
+      .insert(automationRuns)
+      .values(claim)
+      .onConflictDoNothing()
+      .returning({ id: automationRuns.id }),
+  )
+  return rows.length > 0
+}
+
+/** Stores the command and the thread that a run was sent with. */
+export async function setRunCommandIn(
+  tx: Orm,
+  id: string,
+  sent: { command: string; thread: string },
+): Promise<void> {
+  await run(
+    tx.update(automationRuns).set(sent).where(eq(automationRuns.id, id)),
+  )
+}
+
+/** Ends a run as failed, with a code and a sentence. */
+export async function failRunIn(
+  tx: Orm,
+  id: string,
+  failure: Refusal,
+  at: Date,
+): Promise<void> {
+  await run(
+    tx
+      .update(automationRuns)
+      .set({
+        outcome: "failed" satisfies Outcome,
+        reason: failure.code,
+        detail: detailOf(failure.message),
+        endedAt: at,
+      })
+      .where(eq(automationRuns.id, id)),
+  )
+}
+
+/** Ends the row of a reminder: it was sent at `at`. */
+export async function endReminderIn(
+  tx: Orm,
+  id: string,
+  at: Date,
+  lateMs: number | null,
+): Promise<void> {
+  await run(
+    tx
+      .update(automationRuns)
+      .set({
+        outcome: "ran" satisfies Outcome,
+        startedAt: at,
+        endedAt: at,
+        lateMs,
+      })
+      .where(eq(automationRuns.id, id)),
+  )
+}
+
+/** Due times that started no run, for one reason. */
+export type Passed = {
+  automationId: string
+  by: AutomationRunBy
+  outcome: "skipped" | "missed"
+  reason: AutomationPassReason
+  /** The key of the first due time. Null for a "Run now". */
+  slotKey: string | null
+  from: Date
+  to: Date
+  count: number
+  detail?: string
+}
+
+function shares(row: AutomationRunRow, passed: Passed): boolean {
+  return (
+    row.by === passed.by &&
+    row.outcome === passed.outcome &&
+    row.reason === passed.reason
+  )
+}
+
+/**
+ * Adds due times that started no run. They join the newest row when that one
+ * has the same outcome and reason (spec 5.11). `waiting` is a run whose
+ * command waits for the runner: it is no break between two missed rows.
+ */
+export async function addPassedIn(
+  tx: Orm,
+  passed: Passed,
+  waiting?: string,
+): Promise<void> {
+  const { automationId, by, outcome, reason, slotKey, from, to, count } = passed
+  const [newest] = await run(
+    tx
+      .select()
+      .from(automationRuns)
+      .where(
+        and(
+          eq(automationRuns.automationId, automationId),
+          waiting === undefined ? undefined : ne(automationRuns.id, waiting),
+        ),
+      )
+      .orderBy(desc(lastDue))
+      .limit(1),
+  )
+  if (newest !== undefined && shares(newest, passed)) {
+    // A row holds the key of its first due time only, so the unique key does
+    // not guard the later ones.
+    if ((newest.dueTo ?? newest.dueAt) >= to) return
+    await run(
+      tx
+        .update(automationRuns)
+        .set({ dueTo: to, count: newest.count + count })
+        .where(eq(automationRuns.id, newest.id)),
+    )
+    return
+  }
+  await run(
+    tx
+      .insert(automationRuns)
+      .values({
+        automationId,
+        by,
+        slotKey,
+        dueAt: from,
+        dueTo: count > 1 ? to : null,
+        count,
+        outcome,
+        reason,
+        detail: detailOf(passed.detail),
+      })
+      .onConflictDoNothing(),
+  )
+}
+
+/**
+ * Takes back the command of a run that waits for its runner, and makes the
+ * run a missed due time. It joins the missed row beside it. False when the
+ * hub has sent the command, so it cannot come back.
+ */
+export async function takeBackRunIn(
+  tx: Orm,
+  row: AutomationRunRow,
+  detail: string,
+): Promise<boolean> {
+  if (row.command === null) return false
+  const move = await moveMailboxIn(tx, {
+    type: "take_back",
+    command: row.command,
+  })
+  if (move.kind === "refused") return false
+  const missed: Passed = {
+    automationId: row.automationId,
+    by: row.by as AutomationRunBy,
+    outcome: "missed",
+    reason: "runner_away",
+    slotKey: row.slotKey,
+    from: row.dueAt,
+    to: row.dueAt,
+    count: 1,
+  }
+  const beside = await readBesideIn(tx, row)
+  const joined = beside.find((other) => shares(other, missed))
+  if (joined === undefined) {
+    await run(
+      tx
+        .update(automationRuns)
+        .set({
+          outcome: missed.outcome,
+          reason: missed.reason,
+          detail: detailOf(detail),
+          command: null,
+          thread: null,
+        })
+        .where(eq(automationRuns.id, row.id)),
+    )
+    return true
+  }
+  // The row goes first: the joined row can take its slot key.
+  await run(tx.delete(automationRuns).where(eq(automationRuns.id, row.id)))
+  const first = row.dueAt < joined.dueAt ? row : joined
+  const end = joined.dueTo ?? joined.dueAt
+  await run(
+    tx
+      .update(automationRuns)
+      .set({
+        slotKey: first.slotKey,
+        dueAt: first.dueAt,
+        dueTo: end > row.dueAt ? end : row.dueAt,
+        count: joined.count + 1,
+        detail: detailOf(detail),
+      })
+      .where(eq(automationRuns.id, joined.id)),
+  )
+  return true
+}
+
+/** The rows just before and just after a row, by due time. */
+async function readBesideIn(
+  tx: Orm,
+  row: AutomationRunRow,
+): Promise<AutomationRunRow[]> {
+  const side = (before: boolean) =>
+    run(
+      tx
+        .select()
+        .from(automationRuns)
+        .where(
+          and(
+            eq(automationRuns.automationId, row.automationId),
+            ne(automationRuns.id, row.id),
+            before
+              ? lte(automationRuns.dueAt, row.dueAt)
+              : gt(automationRuns.dueAt, row.dueAt),
+          ),
+        )
+        .orderBy(before ? desc(automationRuns.dueAt) : automationRuns.dueAt)
+        .limit(1),
+    )
+  return [...(await side(true)), ...(await side(false))]
+}

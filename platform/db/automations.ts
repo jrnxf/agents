@@ -28,7 +28,7 @@ import type {
 export const AUTOMATION_TASK = "automation"
 
 // The same count as a reminder: ten tries cover about 3h35m.
-const AUTOMATION_MAX_ATTEMPTS = 10
+export const AUTOMATION_MAX_ATTEMPTS = 10
 
 const RESTORE_WINDOW_MS = 30 * 86_400_000
 
@@ -136,7 +136,7 @@ type Row = typeof automations.$inferSelect
 type Fields = Partial<typeof automations.$inferInsert>
 
 // The CHECKs of the table hold each text to its type.
-function toRecord(row: Row): AutomationRecord {
+export function toRecord(row: Row): AutomationRecord {
   return {
     ...row,
     kind: row.kind as AutomationKind,
@@ -148,9 +148,15 @@ function toRecord(row: Row): AutomationRecord {
   }
 }
 
-// Makes the job agree with `next_at` of the row. The `replace` mode of the
-// job key moves a job that waits.
-async function syncJob(tx: Orm, row: Row): Promise<void> {
+/**
+ * Makes the job agree with `next_at` of the row. The `replace` mode of the
+ * job key moves a job that waits. A job that runs now loses its key and its
+ * tries, so the queue does not run it again.
+ */
+export async function syncJob(
+  tx: Orm,
+  row: Pick<Row, "id" | "nextAt">,
+): Promise<void> {
   const key = automationJobKey(row.id)
   await run(
     tx.execute(
