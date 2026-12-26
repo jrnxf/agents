@@ -11,6 +11,7 @@ import {
   composerControls,
   copyBehindOf,
   deliveryOf,
+  waitingAgainOf,
   draftOf,
   draftProblem,
   fileDraft,
@@ -42,6 +43,7 @@ import {
   MAILBOX_REFUSAL,
   type Draft,
   type MailboxCommand,
+  type Refusal,
 } from "@jrnxf/tiller/chat/protocol"
 import { ChevronDownIcon, ShieldIcon } from "lucide-react"
 import * as React from "react"
@@ -270,10 +272,12 @@ export function ThreadComposer({
   React.useEffect(() => {
     if (handed !== "") markHanded(threadId, handed.split(" "))
   }, [threadId, handed])
-  // The ones that this tab saw sent or refused, and then waiting again:
-  // the line dropped, and the hub put them back. Kept in the tab, not in
-  // the store: a tab whose frame is behind must not undo the mark of
-  // another tab (the two would write in a loop).
+  // The ones that are waiting again after they were sent or refused: the
+  // line dropped, and the hub put them back. This tab saw both frames, or
+  // its first frame lists as waiting a command that the store marks
+  // handed (the tab opened, or came back to the thread, after the drop).
+  // Kept in the tab, not in the store: a tab whose frame is behind must
+  // not undo the mark of another tab (the two would write in a loop).
   const [waitingAgain, setWaitingAgain] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   )
@@ -282,18 +286,31 @@ export function ThreadComposer({
     const before = lastListed.current
     const now = new Map(mailbox.map((m) => [m.command.id, m.state]))
     lastListed.current = now
-    setWaitingAgain((all) => {
-      const next = new Set(all)
-      for (const [id, state] of now) {
-        const was = before.get(id)
-        if (state !== "waiting") next.delete(id)
-        else if (was !== undefined && was !== "waiting") next.add(id)
-      }
-      const same =
-        next.size === all.size && [...next].every((id) => all.has(id))
-      return same ? all : next
-    })
-  }, [mailbox])
+    setWaitingAgain((all) => waitingAgainOf(all, before, now, sentCommands))
+  }, [mailbox, sentCommands])
+  // The reason of each command that this tab last saw listed as refused,
+  // so a Remove keeps the refused line until its `DELETE` answers. Set in
+  // the render when the listed states change, as one string, so a new
+  // frame with the same states does not render again.
+  const listedKey = JSON.stringify(
+    mailbox.map((m) => [m.command.id, m.state === "refused" ? m.reason : null]),
+  )
+  const [refused, setRefused] = React.useState<{
+    key: string
+    reasons: ReadonlyMap<string, Refusal>
+  }>(() => ({ key: "", reasons: new Map() }))
+  if (refused.key !== listedKey) {
+    const reasons = new Map(refused.reasons)
+    for (const [id, reason] of JSON.parse(listedKey) as [
+      string,
+      Refusal | null,
+    ][]) {
+      if (reason === null) reasons.delete(id)
+      else reasons.set(id, reason)
+    }
+    setRefused({ key: listedKey, reasons })
+  }
+  const refusedBefore = refused.reasons
   // When a frame first listed each draft of this device in the queue, for
   // the time of "Taken by the Mac".
   const queuedDrafts = (state?.queued ?? [])
@@ -335,6 +352,7 @@ export function ThreadComposer({
     lineOpen: lineOpenOf(state),
     takingBack,
     waitingAgain,
+    refusedBefore,
     behind: copyBehindOf(state, log.entries),
   }
   // A message of this device that another device took back (hub copy spec

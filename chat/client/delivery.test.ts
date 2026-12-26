@@ -8,6 +8,7 @@ import {
   copyBehindOf,
   deliveryOf,
   restoredOutgoing,
+  waitingAgainOf,
   type SentCommand,
 } from "./delivery"
 
@@ -137,6 +138,35 @@ test("a message that waits again after a line drop can show as taken back", () =
   expect(
     deliveryOf(handed, { ...gone, waitingAgain: new Set([sent.command]) }).kind,
   ).toBe("taken_back")
+})
+
+// Bug: a page that came back to the thread after a line drop showed "Sent
+// to the Mac" for good when another device then took the message back.
+test("a page that comes back after a line drop counts a handed message as waiting again", () => {
+  const waiting = new Map([[sent.command, "waiting" as const]])
+  const again = waitingAgainOf(new Set(), new Map(), waiting, [
+    { ...sent, handed: true },
+  ])
+  expect(again.has(sent.command)).toBe(true)
+  expect(waitingAgainOf(new Set(), new Map(), waiting, [sent]).size).toBe(0)
+})
+
+// Bug: Remove on a refused message showed "Waiting for the Mac" until its
+// `DELETE` answered, as the frame without it came first.
+test("a Remove keeps the refused line until the hub answers", () => {
+  const reason = { code: "busy", message: "Busy." }
+  const delivery = deliveryOf(
+    { ...sent, handed: true },
+    {
+      mailbox: [],
+      queued: [],
+      entries: [],
+      lineOpen: true,
+      takingBack: new Set([sent.command]),
+      refusedBefore: new Map([[sent.command, reason]]),
+    },
+  )
+  expect(delivery.kind).toBe("refused")
 })
 
 // Bug: the device that pressed Take back showed "Taken back on another

@@ -112,6 +112,11 @@ export type DeliveryInput = {
    */
   waitingAgain?: ReadonlySet<string>
   /**
+   * The reason of each command that a frame of this tab listed as refused.
+   * A Remove keeps the refused line until its `DELETE` answers.
+   */
+  refusedBefore?: ReadonlyMap<string, Refusal>
+  /**
    * The latest frame names a copy entry that the log does not hold yet
    * (`copyBehindOf`). On a resume the hub sends the state before the
    * entries, so a message that the Mac took can be gone from the mailbox
@@ -149,6 +154,35 @@ export function copyBehindOf(
   return seq > (entries.at(-1)?.seq ?? 0)
 }
 
+/**
+ * The commands that are waiting again after they were sent or refused (the
+ * line dropped, and the hub put them back), from the last set, the states
+ * of the frame before (empty on a new mount) and the states of this frame.
+ * A command that the frame before did not list counts as sent when the
+ * store marks it handed: the page opened, or came back to the thread, after
+ * the drop. Returns `all` itself when nothing changed, so a frame with the
+ * same states does not render again.
+ */
+export function waitingAgainOf(
+  all: ReadonlySet<string>,
+  before: ReadonlyMap<string, MailboxCommand["state"]>,
+  now: ReadonlyMap<string, MailboxCommand["state"]>,
+  sent: readonly SentCommand[],
+): ReadonlySet<string> {
+  const next = new Set(all)
+  for (const [id, state] of now) {
+    const was =
+      before.get(id) ??
+      (sent.some((s) => s.command === id && s.handed === true)
+        ? "sent"
+        : undefined)
+    if (state !== "waiting") next.delete(id)
+    else if (was !== undefined && was !== "waiting") next.add(id)
+  }
+  const same = next.size === all.size && [...next].every((id) => all.has(id))
+  return same ? all : next
+}
+
 /** The `user.message` of a draft, by its draft id. */
 function messageOf(
   entries: readonly ThreadEntry[],
@@ -181,9 +215,13 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
       return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
     }
     // This device takes it back now: the frame without it can come before
-    // the `DELETE` answers, on an open line or a closed one.
+    // the `DELETE` answers, on an open line or a closed one. A Remove of a
+    // refused command keeps its refused line.
     if (input.takingBack?.has(sent.command) === true) {
-      return { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+      const reason = input.refusedBefore?.get(sent.command)
+      return reason === undefined
+        ? { kind: "waiting", text: `Waiting for ${MAC}`, since: null }
+        : refusedOf(reason)
     }
     const handed =
       sent.handed === true && input.waitingAgain?.has(sent.command) !== true
@@ -221,11 +259,15 @@ export function deliveryOf(sent: SentCommand, input: DeliveryInput): Delivery {
     case "sent":
       return { kind: "sent", text: `Sent to ${MAC}` }
     case "refused":
-      return {
-        kind: "refused",
-        text: `${capital(MAC)} refused it: ${held.reason.message}`,
-        reason: held.reason,
-      }
+      return refusedOf(held.reason)
+  }
+}
+
+function refusedOf(reason: Refusal): Delivery {
+  return {
+    kind: "refused",
+    text: `${capital(MAC)} refused it: ${reason.message}`,
+    reason,
   }
 }
 
