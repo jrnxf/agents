@@ -1,6 +1,6 @@
 # Waiting commands on screen
 
-Status: built in the branch t3/shell-mailbox-ui-fine-tune. Changes from the plan: the delivery line says "Waiting for the Mac · 3h", because the name of the Mac through the hub is still a gap (thread screens spec 5.14). A device row with no name shows "From your phone". "1 waiting" is muted, because the attention color means "needs you". The fixture of the sleeping Mac in the fake source holds a phone message and a waiting command, so a dev build shows each part.
+Status: built in PR 945. Changes from the plan: the delivery line says "Waiting for the Mac · 3h", because the name of the Mac through the hub is still a gap (thread screens spec 5.14). A device row with no name shows "From your phone". "1 waiting" is muted, because the attention color means "needs you". The fixture of the sleeping Mac in the fake source holds a phone message and a waiting command, so a dev build shows each part.
 
 Wave 4. Spec: [the hub copy and the mailbox](../spec.md), sections 5.8 ("How the owner sees a waiting command") and 5.12, rule 5, and the owner's pick 6.1.4.
 
