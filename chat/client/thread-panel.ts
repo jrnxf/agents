@@ -324,7 +324,7 @@ export type ChangedFile = {
   isDeleted: boolean
   /** A binary file: no line counts. */
   binary: boolean
-  /** A new file that the runner did not count: no line counts. */
+  /** A file whose lines the runner did not count, new or not: no line counts. */
   uncounted: boolean
   /** The branch view only: the file has changes that are not committed. */
   uncommitted: boolean

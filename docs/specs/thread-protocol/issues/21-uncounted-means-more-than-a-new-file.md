@@ -1,6 +1,6 @@
 # The docs of `uncounted` say "a new text file", which is no longer true
 
-Status: open. Found in fix round 1 of PR 826, and confirmed by its security re-check. The owner agreed to a follow-up issue, not a change in PR 826.
+Status: done in the PR of branch `docs/uncounted-meaning`. The four texts now say "a file whose lines the runner did not count, new or not", with the causes read in `runner/thread/changes.ts` on main 28ed344b1: over 8MB, past the byte budget, a file or folder the runner cannot read, and a name that is not UTF-8.
 
 Spec: [the thread protocol](../spec.md), section 5.3, "The changes of the place".
 
