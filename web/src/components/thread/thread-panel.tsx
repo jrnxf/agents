@@ -49,6 +49,8 @@ import {
   ExternalLinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
+  MinusIcon,
+  PlusIcon,
   QuoteIcon,
 } from "lucide-react"
 import * as React from "react"
@@ -608,31 +610,61 @@ function PullRequests({
 /** The counts of the panel: in the meta size and the UI font (round 12). */
 const COUNTS = "shrink-0 gap-1.25 font-sans meta-size"
 
-/** A small mark after the name of a file: "new" or "deleted". */
+/**
+ * A small mark after the name of a file: "new" or "deleted". In a quoted
+ * name row it takes the room of that row: under it, the words become a
+ * 24px icon pill with the same words as its name and title, as the
+ * "quoted name" mark does.
+ */
 function FileMark({
   tone,
-  children,
+  word,
+  room,
 }: {
   tone: "pass" | "fail"
-  children: string
+  word: "new" | "deleted"
+  room?: { text: string; icon: string }
 }) {
+  const color =
+    tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail"
+  const Icon = word === "new" ? PlusIcon : MinusIcon
   return (
-    <span
-      className={cn(
-        "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
-        tone === "pass" ? "bg-pass/12 text-pass" : "bg-fail/12 text-fail",
+    <>
+      <span
+        className={cn(
+          "inline-flex h-4 shrink-0 items-center rounded px-1 meta-size",
+          color,
+          room?.text,
+        )}
+      >
+        {word}
+      </span>
+      {room && (
+        <span
+          role="img"
+          aria-label={word}
+          title={word}
+          className={cn(
+            "hidden h-4 w-6 shrink-0 items-center justify-center rounded",
+            color,
+            room.icon,
+          )}
+        >
+          <Icon aria-hidden className="size-3" />
+        </span>
       )}
-    >
-      {children}
-    </span>
+    </>
   )
 }
 
 /**
- * The room that a quoted name row needs for the whole "quoted name" mark:
- * the 40px floor of the name, the 74px mark, and the dot and the "new" or
- * "deleted" mark of the row, with their gaps, plus 2px. Under it, the mark
- * is a 24px quote pill. The class names are whole, so Tailwind finds them.
+ * The room that a quoted name row needs for its marks in words: the 40px
+ * floor of the name, the 74px "quoted name" mark, and the dot and the
+ * "new" or "deleted" mark of the row, with their gaps, plus 2px. Each sum
+ * is rounded up to the 0.25rem grid, so the slack is 2px to 4px: do not
+ * take it off. Under it, every mark of the row is a 24px icon pill, so the
+ * name keeps its 40px floor there too (the widest case, dot and deleted,
+ * needs 112px). The class names are whole, so Tailwind finds them.
  */
 const QUOTED_ROOM = {
   plain: {
@@ -740,10 +772,12 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
       className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60"
     />
   )
+  // A quoted name row swaps all its marks to pills at one width.
+  const room = file.unreadable ? quotedRoom(open, file) : undefined
   const marks = (
     <>
-      {file.isNew && <FileMark tone="pass">new</FileMark>}
-      {file.isDeleted && <FileMark tone="fail">deleted</FileMark>}
+      {file.isNew && <FileMark tone="pass" word="new" room={room} />}
+      {file.isDeleted && <FileMark tone="fail" word="deleted" room={room} />}
     </>
   )
   return (
@@ -753,13 +787,13 @@ function FileRow({ file, view }: { file: ChangedFile; view: ChangesView }) {
     >
       {file.unreadable ? (
         /* A quoted name has no folder. Its name box is a container, so the
-           mark shows whole or as a pill (QUOTED_ROOM), and the name gives
-           way, never the mark or the counts. */
+           marks show whole or as pills (QUOTED_ROOM), and the name gives
+           way down to 40px, never the marks or the counts. */
         <span className="@container/marks flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 truncate font-mono text-xs">{name}</span>
+          <span className="min-w-10 truncate font-mono text-xs">{name}</span>
           {dot}
           <span data-slot="thread-panel-unreadable" className="contents">
-            <QuotedMark room={quotedRoom(open, file)} />
+            {room && <QuotedMark room={room} />}
           </span>
           {marks}
         </span>
